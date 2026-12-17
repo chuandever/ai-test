@@ -11,7 +11,9 @@ import type {
   HttpResponse,
   PageQuery,
   ResponseMatcher,
+  RowPatternOutcome,
   SelectOptionInput,
+  SeriesReadOutcome,
 } from '../src/core/caseRunner.js';
 import type {
   CapturedRequest,
@@ -414,6 +416,12 @@ export interface FakeCaseOptions {
   textsSequence?: Record<string, Array<string[] | Error>>;
   responses?: ExchangeEvidence[];
   console?: ConsoleEntry[];
+  /** 序列读取结果；只用于 assert_series_order 类用例。 */
+  series?: SeriesReadOutcome;
+  /** 行内图标格数读取结果；只用于 assert_row_pattern。 */
+  rowPatterns?: RowPatternOutcome;
+  /** 交互窗口内的匹配请求数；只用于 expect_no_request。 */
+  requestCount?: number;
 }
 
 export class FakeCaseDriver implements CaseDriver {
@@ -520,6 +528,24 @@ export class FakeCaseDriver implements CaseDriver {
       throw failedError(this.options.httpError);
     }
     return this.http[url] ?? { status: 200, body: {}, raw: '{}' };
+  }
+
+  async readSeries(): Promise<SeriesReadOutcome> {
+    return (
+      this.options.series ?? {
+        rows: [],
+        pages: 0,
+        rows_per_page: [],
+      }
+    );
+  }
+
+  async readRowPatterns(): Promise<RowPatternOutcome> {
+    return this.options.rowPatterns ?? { rows: [] };
+  }
+
+  requestCount(): number {
+    return this.options.requestCount ?? 0;
   }
 
   async texts(selector: string): Promise<string[]> {

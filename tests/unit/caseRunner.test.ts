@@ -71,7 +71,7 @@ describe('case parsing', () => {
     );
     expect(
       parseCaseDefinition({ id: 'a', title: 'b', read_only: false, steps: [{ action: 'goto' }] }).errors,
-    ).toEqual(expect.arrayContaining([expect.stringMatching(/只读用例/), '步骤 s1 需要 url 或 path']));
+    ).toEqual(expect.arrayContaining([expect.stringMatching(/read_only: false/), '步骤 s1 需要 url 或 path']));
     expect(
       parseCaseDefinition({
         id: 'a',

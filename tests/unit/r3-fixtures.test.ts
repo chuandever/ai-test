@@ -75,7 +75,7 @@ describe('R3 回归夹具：R2 问题用例由工具原生给出结论', () => {
     expect(result.status).toBe('blocked');
     expect(result.blockers[0]).toMatchObject({
       category: 'data',
-      reason_code: 'data_insufficient',
+      reason_code: 'data_not_distinct',
     });
   });
 
