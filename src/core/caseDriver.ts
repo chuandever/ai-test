@@ -365,7 +365,7 @@ export class PlaywrightCaseDriver implements CaseDriver {
     }
   }
 
-  async click(selector: string, text?: string): Promise<string> {
+  async click(selector: string, text?: string, options?: { force?: boolean }): Promise<string> {
     const page = this.session.page;
     try {
       const baseLocator = page.locator(selector);
@@ -380,7 +380,7 @@ export class PlaywrightCaseDriver implements CaseDriver {
         throw writeGuardError(`元素文案属于写操作，已拒绝点击："${label}"`);
       }
       const before = this.session.violations.length;
-      await target.click();
+      await target.click({ force: options?.force === true });
       await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => undefined);
       await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
       assertNavigationAllowed(this.session, this.project, page.url());
@@ -1160,8 +1160,8 @@ export class PlaywrightCaseDriver implements CaseDriver {
     return { rows: result };
   }
 
-  requestCount(matcher: ResponseMatcher, window?: ResponseWindow): number {
-    return this.session.network?.count(matcher, window) ?? 0;
+  requestCount(matcher: ResponseMatcher, window?: ResponseWindow): number | undefined {
+    return this.session.network?.count(matcher, window);
   }
 
   responseMark(): number {

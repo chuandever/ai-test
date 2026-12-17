@@ -420,8 +420,12 @@ export interface FakeCaseOptions {
   series?: SeriesReadOutcome;
   /** 行内图标格数读取结果；只用于 assert_row_pattern。 */
   rowPatterns?: RowPatternOutcome;
-  /** 交互窗口内的匹配请求数；只用于 expect_no_request。 */
-  requestCount?: number;
+  /** 交互窗口内的匹配请求数；只用于 expect_no_request；null 表示未开启响应捕获。 */
+  requestCount?: number | null;
+  /** 读取序列时抛错，用于模拟能力不可读。 */
+  seriesError?: string;
+  /** 读取行内图标时抛错。 */
+  rowPatternsError?: string;
 }
 
 export class FakeCaseDriver implements CaseDriver {
@@ -429,7 +433,7 @@ export class FakeCaseDriver implements CaseDriver {
   readonly actions: string[] = [];
   readonly screenshots: string[] = [];
   readonly fills: Array<{ selector: string; value: string }> = [];
-  readonly clicks: Array<{ selector: string; text?: string }> = [];
+  readonly clicks: Array<{ selector: string; text?: string; force?: boolean }> = [];
   readonly selections: SelectOptionInput[] = [];
   private readonly queries: Record<string, PageQuery>;
   private readonly querySequence: Record<string, PageQuery[]>;
@@ -480,9 +484,9 @@ export class FakeCaseDriver implements CaseDriver {
     return this.url;
   }
 
-  async click(selector: string, text?: string): Promise<string> {
+  async click(selector: string, text?: string, options?: { force?: boolean }): Promise<string> {
     this.actions.push(`click:${selector}`);
-    this.clicks.push({ selector, text });
+    this.clicks.push({ selector, text, ...(options?.force ? { force: true } : {}) });
     if (this.options.missingLink === true) {
       throw failedError(`未找到可点击元素：${selector}`);
     }
@@ -531,6 +535,9 @@ export class FakeCaseDriver implements CaseDriver {
   }
 
   async readSeries(): Promise<SeriesReadOutcome> {
+    if (this.options.seriesError) {
+      throw failedError(this.options.seriesError);
+    }
     return (
       this.options.series ?? {
         rows: [],
@@ -541,11 +548,14 @@ export class FakeCaseDriver implements CaseDriver {
   }
 
   async readRowPatterns(): Promise<RowPatternOutcome> {
+    if (this.options.rowPatternsError) {
+      throw failedError(this.options.rowPatternsError);
+    }
     return this.options.rowPatterns ?? { rows: [] };
   }
 
-  requestCount(): number {
-    return this.options.requestCount ?? 0;
+  requestCount(): number | undefined {
+    return this.options.requestCount === null ? undefined : (this.options.requestCount ?? 0);
   }
 
   async texts(selector: string): Promise<string[]> {

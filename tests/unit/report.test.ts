@@ -321,3 +321,48 @@ describe('判定门禁与证据出口报告', () => {
     expect(markdown).not.toContain('## 网络捕获');
   });
 });
+
+describe('阻塞统计自洽与未判定项', () => {
+  it('分类合计与 blocked 不一致时拒绝出报告', () => {
+    expect(() =>
+      renderReportMarkdown(
+        makeResult({
+          summary: {
+            total: 2,
+            passed: 1,
+            failed: 1,
+            blocked: 1,
+            blocked_by_category: { tool: 0 },
+          },
+        }),
+      ),
+    ).toThrow(/自洽校验失败/);
+  });
+
+  it('摘要与门禁都展示未判定项', () => {
+    const markdown = renderReportMarkdown(
+      makeResult({
+        summary: {
+          total: 2,
+          passed: 1,
+          failed: 1,
+          blocked: 0,
+          unverified: 1,
+          blocked_by_category: {},
+        },
+        verification: {
+          mode: 'strict',
+          expected_items_declared: 2,
+          expected_items: [],
+          expected_coverage: { total: 2, covered: 1, uncovered: ['e2'] },
+          evidence_gaps: [],
+          warnings: [],
+          unverified: ['e2'],
+          forced_status: false,
+        },
+      }),
+    );
+    expect(markdown).toContain('| 未判定 | 1 |');
+    expect(markdown).toContain('未判定预期（执行期已失败）：e2');
+  });
+});

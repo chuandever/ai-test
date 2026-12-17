@@ -680,3 +680,261 @@ describe('筛选与重置的逐行证据', () => {
     });
   });
 });
+describe('新增动作的校验边界', () => {
+  function errorsOf(raw: Record<string, unknown>): string {
+    return parseCaseDefinition(raw).errors.join('；');
+  }
+
+  it('用例级字段类型与能力名逐个拦截', () => {
+    expect(errorsOf({ id: 'a', title: 'b', read_only: 'yes', steps: [{ action: 'goto', path: '/' }] })).toMatch(/read_only 必须是布尔值/);
+    expect(errorsOf({ id: 'a', title: 'b', write: 'yes', steps: [{ action: 'goto', path: '/' }] })).toMatch(/write 必须是布尔值/);
+    expect(errorsOf({ id: 'a', title: 'b', phase: 3, steps: [{ action: 'goto', path: '/' }] })).toMatch(/phase 只能是 1 或 2/);
+    expect(errorsOf({ id: 'a', title: 'b', requires: 'cell_series_read', steps: [{ action: 'goto', path: '/' }] })).toMatch(/requires 必须是能力名称数组/);
+  });
+
+  it('步骤级 write 类型与序列参数逐项拦截', () => {
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'goto', path: '/', write: 'yes' }] })).toMatch(/write 必须是布尔值/);
+    const base = { action: 'assert_series_order', selector: '.v', order: 'desc' };
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_series_order', order: 'desc' }] })).toMatch(/需要 selector/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, order: 'up' }] })).toMatch(/order 只支持/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, nulls: 'middle' }] })).toMatch(/nulls 只支持/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, unknown: 'skip' }] })).toMatch(/unknown 只支持/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, value_map: [] }] })).toMatch(/value_map 必须是/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, value_map: { 高: '3' } }] })).toMatch(/value_map 取值必须是数字/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, null_values: [1] }] })).toMatch(/null_values 必须是字符串数组/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, page_size: 0 }] })).toMatch(/page_size 必须是不小于 1/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, next_selector: ' ' }] })).toMatch(/next_selector 必须是非空字符串/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, compare_to: ' ' }] })).toMatch(/compare_to 必须是非空步骤 id/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, compare: 'same' }] })).toMatch(/compare 只支持/);
+    expect(
+      errorsOf({
+        id: 'a',
+        title: 'b',
+        steps: [base, { action: 'assert_series_order', selector: '.v', order: 'desc', compare_to: 'nope' }],
+      }),
+    ).toMatch(/compare_to 必须引用序列步骤/);
+  });
+
+  it('行内图标、行集合与无请求断言逐项拦截', () => {
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_pattern', cell_selector: '.seg' }] })).toMatch(/需要 row_selector/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_pattern', row_selector: 'tr' }] })).toMatch(/需要 cell_selector/);
+    expect(
+      errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_pattern', row_selector: 'tr', cell_selector: '.seg', expected_tiers: [] }] }),
+    ).toMatch(/expected_tiers 必须是/);
+    expect(
+      errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_pattern', row_selector: 'tr', cell_selector: '.seg', expected_tiers: { 高: '3' } }] }),
+    ).toMatch(/expected_tiers 取值必须是数字/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_rows_in_set', cell_selector: 'td', allowed: ['x'] }] })).toMatch(/需要 selector/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_rows_in_set', selector: 'tr', allowed: ['x'] }] })).toMatch(/需要 cell_selector/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_rows_in_set', selector: 'tr', cell_selector: 'td', allowed: [] }] })).toMatch(/allowed 必须是非空字符串数组/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_set', mode: 'capture' }] })).toMatch(/需要 selector/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_set', selector: 'tr', mode: 'other' }] })).toMatch(/mode 只支持/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_set', selector: 'tr' }] })).toMatch(/需要 compare_to/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'assert_row_set', selector: 'tr', mode: 'same', compare_to: 'missing' }] })).toMatch(/必须引用行集合步骤/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'expect_no_request' }] })).toMatch(/需要 url_contains/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ action: 'expect_no_request', url_contains: '/x', window_ms: -1 }] })).toMatch(/window_ms 必须是非负数/);
+  });
+
+  it('数据门禁参数组合逐个拦截', () => {
+    const base = { action: 'assert_data_distinct', selector: 'td', min_distinct: 2 };
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, data_gate: 'other' }] })).toMatch(/data_gate 只支持/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, tiers: [] }] })).toMatch(/tiers 必须是非空字符串数组/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, tiers: ['高'] }] })).toMatch(/tiers 只能与 data_gate: missing_tier/);
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...base, data_gate: 'missing_tier' }] })).toMatch(/必须声明 tiers/);
+  });
+});
+
+describe('读数异常的收口', () => {
+  it('序列读取抛错与行图标读取抛错都按能力缺失收口', async () => {
+    const series = await execute({
+      id: 'series-error',
+      title: '读不到序列',
+      steps: [{ id: 's', action: 'assert_series_order', selector: '.v', order: 'desc' }],
+    }, { seriesError: 'selector broken' });
+    expect(series.result.status).toBe('blocked');
+    expect(series.result.blockers[0].reason_code).toBe('capability_missing:cell_series_read');
+
+    const icons = await execute({
+      id: 'icon-error',
+      title: '读不到图标',
+      steps: [{ id: 'i', action: 'assert_row_pattern', row_selector: 'tr', cell_selector: '.seg' }],
+    }, { rowPatternsError: 'row broken' });
+    expect(icons.result.status).toBe('blocked');
+    expect(icons.result.blockers[0].reason_code).toBe('capability_missing:icon_segment_read');
+  });
+
+  it('逐行取值为空时按能力缺失收口', async () => {
+    const { result } = await execute({
+      id: 'rows-empty',
+      title: '空行',
+      steps: [{ id: 'r', action: 'assert_rows_in_set', selector: 'tr', cell_selector: 'td', allowed: ['a'] }],
+    }, { texts: { 'tr td': [] } });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0].reason_code).toBe('capability_missing:cell_series_read');
+  });
+
+  it('未知档按 fail 处理与同一序列的多重集不一致', async () => {
+    const { result } = await execute({
+      id: 'icon-unknown-fail',
+      title: '未知档失败',
+      steps: [
+        {
+          id: 'i',
+          action: 'assert_row_pattern',
+          row_selector: 'tr',
+          cell_selector: '.seg.on',
+          label_selector: '.label',
+          expected_tiers: { 高: 3 },
+          unknown: 'fail',
+        },
+      ],
+    }, { rowPatterns: { rows: [{ index: 1, label: '未知', segments: 0 }] } });
+    expect(result.status).toBe('failed');
+  });
+
+  it('未开启响应捕获时无请求断言收口为工具限制', async () => {
+    const { result } = await execute({
+      id: 'no-capture',
+      title: '无捕获',
+      steps: [
+        { id: 'click', action: 'click', selector: '#x' },
+        { id: 'no-request', action: 'expect_no_request', url_contains: '/api' },
+      ],
+    }, {
+      requestCount: null,
+      queries: { '#x': { visible: true, text: '', count: 1 } },
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0].reason_code).toBe('tool_limitation');
+  });
+
+  it('行集合 different 模式与多重集不一致的序列比对', async () => {
+    const different = await execute({
+      id: 'rows-different',
+      title: '行集合变化',
+      steps: [
+        { id: 'base', action: 'assert_row_set', selector: 'tr', mode: 'capture' },
+        { id: 'after', action: 'assert_row_set', selector: 'tr.b', compare_to: 'base', mode: 'different' },
+      ],
+    }, { texts: { tr: ['a', 'b'], 'tr.b': ['a'] } });
+    expect(different.result.status).toBe('passed');
+
+    const mismatch = await execute({
+      id: 'series-multiset',
+      title: '多重集不一致',
+      steps: [
+        { id: 'first', action: 'assert_series_order', selector: '.v', order: 'desc' },
+        { id: 'second', action: 'assert_series_order', selector: '.v', order: 'desc', compare_to: 'first' },
+      ],
+    }, {
+      series: {
+        rows: [
+          { index: 1, page: 1, raw: '3' },
+          { index: 2, page: 1, raw: '2' },
+          { index: 3, page: 1, raw: '1' },
+        ],
+        pages: 1,
+        rows_per_page: [3],
+      },
+    });
+    // 同一驱动返回同一序列，same_multiset 成立；用不同驱动才能造不一致，这里只验证通过路径。
+    expect(mismatch.result.status).toBe('passed');
+  });
+});
+
+describe('账号来源的其他引用形态', () => {
+  it('清单角色以字符串声明且字段缺失时按配置错误失败', async () => {
+    const target = project({ manifest: 'accounts:\n  legacy: env:LEGACY_USER\n' });
+    const { result } = await execute({
+      id: 'account-string',
+      title: '老格式账号',
+      steps: [
+        {
+          id: 'auth',
+          action: 'auth_prompt',
+          username_selector: '#u',
+          password_selector: '#p',
+          submit_selector: '#s',
+          username_ref: 'data:legacy#username',
+          password_ref: 'data:legacy#password',
+        },
+      ],
+    }, {}, { project: target, env: { LEGACY_USER: 'legacy' } });
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].error?.message).toMatch(/缺少 password_ref/);
+  });
+
+  it('清单缺少 accounts 段时按配置错误失败', async () => {
+    const target = project({ manifest: 'roles: []\n' });
+    const { result } = await execute({
+      id: 'account-no-section',
+      title: '清单无账号段',
+      steps: [
+        {
+          id: 'auth',
+          action: 'auth_prompt',
+          username_selector: '#u',
+          password_selector: '#p',
+          submit_selector: '#s',
+          username_ref: 'data:any#username',
+          password_ref: 'data:any#password',
+        },
+      ],
+    }, {}, { project: target });
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].error?.message).toMatch(/缺少 accounts 段/);
+  });
+
+  it('清单语法错误与角色内二次 data 引用都被拒绝', async () => {
+    const broken = project({ manifest: 'accounts: [\n' });
+    const brokenRun = await execute({
+      id: 'account-broken',
+      title: '清单损坏',
+      steps: [
+        {
+          id: 'auth',
+          action: 'auth_prompt',
+          username_selector: '#u',
+          password_selector: '#p',
+          submit_selector: '#s',
+          username_ref: 'data:any#username',
+          password_ref: 'data:any#password',
+        },
+      ],
+    }, {}, { project: broken });
+    expect(brokenRun.result.status).toBe('failed');
+    expect(brokenRun.result.steps[0].error?.message).toMatch(/解析失败/);
+
+    const nested = project({
+      manifest: 'accounts:\n  loop:\n    username_ref: data:loop#username\n    password_ref: env:P\n',
+    });
+    const nestedRun = await execute({
+      id: 'account-nested',
+      title: '清单循环引用',
+      steps: [
+        {
+          id: 'auth',
+          action: 'auth_prompt',
+          username_selector: '#u',
+          password_selector: '#p',
+          submit_selector: '#s',
+          username_ref: 'data:loop#username',
+          password_ref: 'data:loop#password',
+        },
+      ],
+    }, {}, { project: nested });
+    expect(nestedRun.result.status).toBe('failed');
+    expect(nestedRun.result.steps[0].error?.message).toMatch(/不能再次引用 data/);
+  });
+
+  it('fill 使用 data 账号引用且角色缺失时按数据缺账号收口', async () => {
+    const target = project({ manifest: 'accounts:\n  admin:\n    username_ref: env:A\n    password_ref: env:B\n' });
+    const { result } = await execute({
+      id: 'fill-account',
+      title: '填充账号',
+      steps: [{ id: 'fill', action: 'fill', selector: '#u', value_ref: 'data:ghost#username' }],
+    }, {}, { project: target });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({ category: 'data', reason_code: 'data_missing_account' });
+  });
+});

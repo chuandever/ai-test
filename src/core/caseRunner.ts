@@ -234,7 +234,7 @@ export interface CaseDriver {
   goto: (url: string) => Promise<string>;
   login: () => Promise<string>;
   clickLink: (text: string) => Promise<string>;
-  click: (selector: string, text?: string) => Promise<string>;
+  click: (selector: string, text?: string, options?: { force?: boolean }) => Promise<string>;
   select: (input: SelectOptionInput) => Promise<string[] | void>;
   fill: (selector: string, value: string) => Promise<void>;
   /** 悬停到元素上，用于展开提示浮层或子菜单。 */
@@ -260,7 +260,7 @@ export interface CaseDriver {
   /** 行内图标格数读取；浏览器驱动实现，模拟驱动可省略。 */
   readRowPatterns?: (input: RowPatternInput) => Promise<RowPatternOutcome>;
   /** 指定窗口内匹配请求数；用于“点击无新增请求”类断言。 */
-  requestCount?: (matcher: ResponseMatcher, window?: ResponseWindow) => number;
+  requestCount?: (matcher: ResponseMatcher, window?: ResponseWindow) => number | undefined;
   httpGet: (url: string) => Promise<HttpResponse>;
   /** 当前已捕获响应数量，用于限定 expect_response 的匹配窗口。 */
   responseMark?: () => number;
@@ -1006,8 +1006,8 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       const key = asString(step.key);
       if (!key) {
         errors.push(`步骤 ${stepId} 需要 key（Enter / Escape / Tab）`);
-      } else if (!['Enter', 'Escape', 'Tab'].includes(key)) {
-        errors.push(`步骤 ${stepId} 的 key 只支持 Enter、Escape、Tab，当前为 ${key}`);
+      } else if (!['Enter', 'Escape', 'Tab'].includes(key) && !/^[A-Za-z0-9]$/.test(key)) {
+        errors.push(`步骤 ${stepId} 的 key 只支持 Enter、Escape、Tab 或单个可打印字符，当前为 ${key}`);
       }
     }
     if (action === 'expect_value') {
@@ -2134,6 +2134,7 @@ async function executeStep(
       const finalUrl = await driver.click(
         step.selector as string,
         asString(step.text),
+        step.force === true ? { force: true } : undefined,
       );
       result.readback = { url: finalUrl };
       if (probeBefore?.snapshot) {
@@ -2872,6 +2873,18 @@ async function executeStep(
         ...(asString(step.interface) ? { interfaceId: asString(step.interface) } : {}),
       };
       const count = countRequests(matcher, { sinceIndex: interactionMark });
+      if (count === undefined) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'tool_limitation',
+          message: '能力缺失：项目未开启响应捕获，无法证明交互窗口内没有新增请求',
+          hint: '在用例 capture 或项目配置中开启响应捕获；没有采样就不能宣称“无新增请求”。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
       result.readback = { matched_requests: count, since_index: interactionMark, window_ms: windowMs };
       result.assertions.push({
         kind: 'noRequest',
