@@ -1,0 +1,51 @@
+id: demo.items-write
+title: 示例记录：造数 → 回读 → 更新 → 回读 → 恢复 → 删除
+description: 覆盖写能力的完整链路，任何一步失败都会回滚已打开的句柄。
+read_only: false
+environment: local
+scope: data
+steps:
+  - id: seed
+    action: seed
+    capability: items.create
+    handle: item
+    idempotency_key: "${run.id}:seed"
+    input:
+      name: "自动造数-${run.short}"
+      status: active
+  - id: read-created
+    action: query
+    capability: items.get
+    input:
+      id: "${item.id}"
+    expect:
+      json_path: name
+      equals: "自动造数-${run.short}"
+  - id: update
+    action: save
+    capability: items.update
+    handle: item-update
+    input:
+      id: "${item.id}"
+      name: "自动造数-${run.short}-已更新"
+  - id: read-updated
+    action: query
+    capability: items.get
+    input:
+      id: "${item.id}"
+    expect:
+      json_path: name
+      equals: "自动造数-${run.short}-已更新"
+  - id: restore-name
+    action: cleanup
+    handle: item-update
+  - id: delete-item
+    action: cleanup
+    handle: item
+  - id: confirm-gone
+    action: query
+    capability: items.get
+    input:
+      id: "${item.id}"
+    expect:
+      status: 404

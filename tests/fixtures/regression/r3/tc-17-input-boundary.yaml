@@ -1,0 +1,40 @@
+schema: aitest/case@1
+id: reg-r3-tc-17-input-boundary
+title: 回归夹具：输入边界与回读（旧版只写不读）
+description: 对应 R2-09；0、100、101 三个边界值写入后都要回读实际值。
+expected_items:
+  - id: e-boundary
+    description: 边界输入的实际值可回读，超界提示可见
+steps:
+  - id: open
+    action: goto
+    path: /app/settings
+  - id: zero
+    action: fill
+    selector: "#page-size"
+    value: "0"
+  - id: zero-value
+    action: expect_value
+    selector: "#page-size"
+    equals: "0"
+  - id: hundred
+    action: fill
+    selector: "#page-size"
+    value: "100"
+  - id: hundred-value
+    action: expect_value
+    selector: "#page-size"
+    equals: "100"
+  - id: over
+    action: fill
+    selector: "#page-size"
+    value: "101"
+  - id: over-value
+    action: expect_value
+    selector: "#page-size"
+    equals: "101"
+  - id: error
+    action: expect_text
+    selector: "#range-error"
+    contains: 超出范围
+    covers: [e-boundary]

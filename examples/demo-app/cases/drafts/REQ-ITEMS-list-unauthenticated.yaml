@@ -1,0 +1,21 @@
+schema: aitest/case@1
+id: REQ-ITEMS-list-unauthenticated
+title: 异常场景：未登录访问列表跳转登录页
+description: 覆盖需求验收条件 1，不执行 login 步骤，直接访问列表地址，验证被重定向到登录页；本用例需要在无登录态时执行（先运行它，或删除 knowledge/state 后再跑）。
+read_only: true
+requirement_ids: [REQ-ITEMS]
+expected_items:
+  - id: e-primary
+    description: 需求主验收点
+steps:
+  - id: goto-list-without-session
+    covers: [e-primary]
+    action: goto
+    path: /app/items
+    readback:
+      url_contains: /login
+      visible: '#username'
+    requirement_ids: [REQ-ITEMS]
+  - id: capture
+    action: screenshot
+    name: req-items-list-unauthenticated

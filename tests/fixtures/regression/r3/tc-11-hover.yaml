@@ -1,0 +1,20 @@
+schema: aitest/case@1
+id: reg-r3-tc-11-hover
+title: 回归夹具：按钮禁用态悬停提示（旧版无 hover）
+description: 对应 R2-08；悬停后由紧随的 expect_text 承担证据。
+expected_items:
+  - id: e-tip
+    description: 悬停后显示不可保存的原因
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: hover
+    action: hover
+    selector: "#save-button"
+    tooltip_selector: "#tooltip"
+  - id: tip
+    action: expect_text
+    selector: "#tooltip"
+    contains: 不可保存
+    covers: [e-tip]

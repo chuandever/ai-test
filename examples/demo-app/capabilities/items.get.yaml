@@ -1,0 +1,19 @@
+id: items.get
+title: 读取示例记录
+effect: read
+kind: data
+operation: data.query
+scope: data
+description: 按编号读取一条示例记录，用于造数后的回读与“确认已删除”。
+inputs:
+  id:
+    type: string
+    required: true
+request:
+  method: GET
+  path: /api/items/${input.id}
+readback:
+  json_path: id
+  exists: true
+apply:
+  mode: direct

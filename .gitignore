@@ -1,0 +1,28 @@
+node_modules/
+dist/
+dist-package/
+release/
+coverage/
+*.zip
+*.log
+
+# 工作区/平台注入文件，不属于项目源码
+.claude/
+.multica/
+CLAUDE.md
+.demo-home/
+
+# 本地运行证据与凭据：不入库
+projects/
+knowledge/state/
+knowledge/audit/
+knowledge/evidence/
+iterations/*/runs/*/
+.env
+.env.*
+# 交付证据：logs/ 下的测试、覆盖、打包、演示与登录证据归日志/证据包，不随源码包提供
+!logs/
+!logs/**
+
+# 本地任务输入材料（不随工具源码分发）
+/inputs/

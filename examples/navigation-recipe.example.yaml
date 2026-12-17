@@ -1,0 +1,14 @@
+# 复制到项目 recipes/navigation.yaml
+# 用于声明进入运行态所需的按钮/悬停子菜单，核心不内置任何项目选择器。
+version: 1
+steps:
+  - action: click
+    text: 项目卡
+  - action: hover
+    text: 更多
+  - action: click
+    text: 运行
+    expect_url_contains: "/run"
+    # 页面异步渲染时，先等入口出现再点击；超时缺省沿用 explore.readiness.timeout_ms
+    wait_selector: "#run-panel"
+    wait_timeout_ms: 10000

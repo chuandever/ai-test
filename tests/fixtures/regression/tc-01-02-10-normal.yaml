@@ -1,0 +1,33 @@
+schema: aitest/case@1
+id: reg-tc-01-02-10
+title: 回归夹具：正常只读用例不被严格门禁误杀
+description: 对应 19 条中的 01/02/10；预期项全部有断言覆盖。
+expected_items:
+  - id: e-sort
+    description: 默认按更新时间排序，首行为最新记录
+  - id: e-headers
+    description: 表头包含全部 7 列
+  - id: e-reset
+    description: 重置后列表仍为 3 行
+steps:
+  - id: open
+    action: goto
+    path: /app/items
+  - id: sort
+    action: expect_text
+    selector: "#first-row"
+    contains: "31.47"
+    covers: [e-sort]
+  - id: headers
+    action: expect_count
+    selector: "thead th"
+    equals: 7
+    covers: [e-headers]
+  - id: reset
+    action: click
+    selector: "#reset"
+    readback:
+      count:
+        selector: "#rows"
+        equals: 3
+    covers: [e-reset]

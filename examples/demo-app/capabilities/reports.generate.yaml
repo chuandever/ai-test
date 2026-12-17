@@ -1,0 +1,33 @@
+id: reports.generate
+title: 生成示例报表（异步任务）
+effect: write
+kind: data
+operation: data.generate
+scope: data
+description: 创建异步任务并轮询到终态；完成后回读报表名称。
+request:
+  method: POST
+  path: /api/jobs
+  body: {}
+readback:
+  path: /api/jobs/${result.id}
+  json_path: report
+  equals: 示例报表-自动生成
+reversible: cleanup
+cleanup:
+  method: DELETE
+  path: /api/jobs/${result.id}
+  readback:
+    path: /api/jobs/${result.id}
+    status: 404
+    json_path: state
+    exists: false
+apply:
+  mode: async_job
+  status:
+    path: /api/jobs/${result.id}
+    json_path: state
+    terminal: [done, failed]
+    success: [done]
+    interval_ms: 50
+    timeout_ms: 5000

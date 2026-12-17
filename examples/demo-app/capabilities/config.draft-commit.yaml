@@ -1,0 +1,38 @@
+id: config.draft-commit
+title: 两阶段保存站点名称
+effect: write
+kind: config
+operation: config.save
+scope: config
+description: 先写草稿，再显式提交，最后读取正式配置确认生效。
+inputs:
+  site_name:
+    type: string
+    required: true
+before:
+  path: /api/settings
+  json_path: siteName
+request:
+  method: POST
+  path: /api/config/drafts
+  body:
+    siteName: "${input.site_name}"
+readback:
+  path: /api/settings
+  json_path: siteName
+  equals: "${input.site_name}"
+reversible: restore
+restore:
+  method: POST
+  path: /api/settings
+  body:
+    siteName: "${before.value}"
+  readback:
+    path: /api/settings
+    json_path: siteName
+    equals: "${before.value}"
+apply:
+  mode: two_phase
+  confirm:
+    method: POST
+    path: /api/config/drafts/${result.id}/commit

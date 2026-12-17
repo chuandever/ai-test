@@ -1,0 +1,27 @@
+schema: aitest/case@1
+id: reg-r3-tc-08-multi-select
+title: 回归夹具：级联多选只展开不勾选（旧版）
+description: 对应 R2-07；多选必须逐项勾选，选中数量与行集合都要回读。
+expected_items:
+  - id: e-multi
+    description: 多选两个区域后行集合随之变化
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: pick
+    action: select
+    selector: "#multi-trigger"
+    values:
+      - 低压区域
+      - 中压区域
+    option_selector: '[role="option"]'
+  - id: count
+    action: expect_text
+    selector: "#multi-count"
+    equals: "2"
+  - id: rows
+    action: expect_count
+    selector: "#rows"
+    equals: 7
+    covers: [e-multi]

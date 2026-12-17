@@ -1,0 +1,22 @@
+schema: aitest/case@1
+id: reg-tc-04-data-tier
+title: 回归夹具：三档数据前提只有两档样本
+description: 对应 tc-04；数据探测要求至少 3 个不同档位，实际只有高/低。
+data_preconditions:
+  - id: d-tier
+    description: 至少存在高/中/低三档样本
+    min_distinct: 3
+    dimension: 置信度档位
+expected_items:
+  - id: e-tier
+    description: 三档图标均按数据正确显示
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: tiers
+    action: assert_data_distinct
+    selector: "td.tier"
+    min_distinct: 3
+    data_precondition: d-tier
+    covers: [e-tier]

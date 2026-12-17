@@ -1,0 +1,27 @@
+schema: aitest/case@1
+id: reg-tc-06-vendor-filter
+title: 回归夹具：厂家筛选只有单一厂家（旧版假通过）
+description: 对应 tc-06；组合筛选需要至少两个厂家才能证明区分力。
+data_preconditions:
+  - id: d-vendor
+    description: 至少存在两个不同生产厂家
+    min_distinct: 2
+    dimension: 生产厂家
+expected_items:
+  - id: e-filter
+    description: 按厂家筛选后列表只剩所选厂家
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: vendors
+    action: assert_data_distinct
+    selector: "td.vendor"
+    min_distinct: 2
+    data_precondition: d-vendor
+    covers: [e-filter]
+  - id: rows
+    action: expect_count
+    selector: "#rows"
+    equals: 3
+    covers: [e-filter]

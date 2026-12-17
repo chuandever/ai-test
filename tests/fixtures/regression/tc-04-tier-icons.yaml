@@ -1,0 +1,23 @@
+schema: aitest/case@1
+id: reg-tc-04-tier-icons
+title: 回归夹具：三档图标只断言两档（旧版假通过）
+description: 对应 tc-04；用例要求高/中/低三档，步骤只覆盖高与低。
+expected_items:
+  - id: e-high
+    description: 高档图标可见
+  - id: e-mid
+    description: 中档图标可见
+  - id: e-low
+    description: 低档图标可见
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: high
+    action: expect_visible
+    selector: ".icon-high"
+    covers: [e-high]
+  - id: low
+    action: expect_visible
+    selector: ".icon-low"
+    covers: [e-low]

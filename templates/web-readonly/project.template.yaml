@@ -1,0 +1,53 @@
+# 项目档案骨架：只描述“这个项目怎么接入”，不包含任何工具内核逻辑。
+schema: aitest/project@1
+identity:
+  id: ${project_id}
+  name: ${name}
+  description: ${description}
+  created_at: ${created_at}
+status: needs_input
+environments:
+  - id: primary
+    base_url: ${base_url}
+    allowed_hosts: []
+    tls: default
+auth:
+  enabled: false
+  login_path: /login
+  selectors:
+    username: '#username'
+    password: '#password'
+    submit: '#submit'
+  storage_state_dir: knowledge/state
+policy:
+  read_post_patterns: []
+  blocked_action_texts:
+    - save
+    - submit
+    - delete
+    - create
+    - publish
+    - deploy
+    - 保存
+    - 提交
+    - 删除
+    - 新建
+    - 发布
+    - 部署
+scope:
+  modules: []
+  out_of_scope: []
+sources: []
+write_policy:
+  status: denied
+  allowed_ops: []
+  allowed_environments: []
+  allowed_scopes: []
+  rollback: auto
+  forbidden_ops: []
+  max_writes_per_run: 10
+  allow_irreversible: false
+  note: 默认拒绝写操作；需要项目负责人显式授权。
+questions:
+  open: []
+  answered: []

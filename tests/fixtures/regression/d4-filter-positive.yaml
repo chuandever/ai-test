@@ -1,0 +1,28 @@
+schema: aitest/case@1
+id: reg-d4-positive
+title: 回归夹具：目标值是真子集且过滤后集合变化
+description: 筛选目标存在于当前行集合，过滤后行集合变为目标子集，应为 passed。
+data_preconditions:
+  - id: d-vendor
+    description: 至少存在两个不同生产厂家
+    min_distinct: 2
+    dimension: 生产厂家
+expected_items:
+  - id: e-filter
+    description: 按厂家筛选后只剩所选厂家
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: filter
+    action: select
+    selector: "#vendor"
+    value: 甲
+    data_precondition: d-vendor
+    data_probe:
+      value: 甲
+      value_selector: td.vendor
+      row_selector: "#rows tr"
+      min_distinct: 2
+    covers: [e-filter]
+    timeout_ms: 20

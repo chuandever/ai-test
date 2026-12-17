@@ -1,0 +1,38 @@
+schema: aitest/case@1
+id: REQ-ITEMS-list-normal
+title: 正常场景：登录后示例列表可见且至少 3 条
+description: 覆盖需求验收条件 2，验证登录后进入示例列表，表格可见且行数达到下限。
+read_only: true
+requirement_ids: [REQ-ITEMS]
+expected_items:
+  - id: e-primary
+    description: 需求主验收点
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+    requirement_ids: [REQ-ITEMS]
+  - id: login
+    action: login
+    readback:
+      url_contains: /app
+  - id: open-list
+    action: click_link
+    text: 示例列表
+    readback:
+      url_contains: /app/items
+  - id: list-visible
+    covers: [e-primary]
+    action: expect_visible
+    selector: '#items-table'
+  - id: list-title
+    action: expect_text
+    selector: h1
+    contains: 示例列表
+  - id: list-rows
+    action: expect_count
+    selector: '#items-table tbody tr'
+    min: 3
+  - id: capture
+    action: screenshot
+    name: req-items-list-normal

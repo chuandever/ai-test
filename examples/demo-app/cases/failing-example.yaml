@@ -1,0 +1,13 @@
+id: demo-failing-example
+title: 失败示例：断言一个不存在的元素
+description: 用来说明失败时报告会给出步骤、断言期望/实际与截图，而不是笼统报错。
+read_only: true
+
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+
+  - id: missing-element
+    action: expect_visible
+    selector: '#this-element-does-not-exist'

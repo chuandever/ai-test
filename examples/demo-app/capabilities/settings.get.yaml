@@ -1,0 +1,15 @@
+id: settings.get
+title: 读取站点设置
+effect: read
+kind: config
+operation: config.query
+scope: config
+description: 读取站点配置，用于修改前后对比。
+request:
+  method: GET
+  path: /api/settings
+readback:
+  json_path: siteName
+  exists: true
+apply:
+  mode: direct

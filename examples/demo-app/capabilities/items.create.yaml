@@ -1,0 +1,40 @@
+id: items.create
+title: 创建示例记录
+effect: write
+kind: data
+operation: data.seed
+scope: data
+description: 调用本地接口新建一条示例记录，并声明用删除接口清理。
+preconditions:
+  - 已登录示例站点
+inputs:
+  name:
+    type: string
+    required: true
+    description: 记录名称
+  status:
+    type: string
+    default: active
+request:
+  method: POST
+  path: /api/items
+  headers:
+    Content-Type: application/json
+  body:
+    name: "${input.name}"
+    status: "${input.status}"
+readback:
+  path: /api/items/${result.id}
+  json_path: name
+  equals: "${input.name}"
+reversible: cleanup
+cleanup:
+  method: DELETE
+  path: /api/items/${result.id}
+  readback:
+    path: /api/items/${result.id}
+    exists: false
+apply:
+  mode: direct
+evidence:
+  response: true

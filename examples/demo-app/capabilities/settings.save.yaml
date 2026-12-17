@@ -1,0 +1,35 @@
+id: settings.save
+title: 保存站点名称
+effect: write
+kind: config
+operation: config.save
+scope: config
+description: 修改站点名称；保存后重新读取同一对象确认生效，清理时恢复原值。
+inputs:
+  site_name:
+    type: string
+    required: true
+before:
+  path: /api/settings
+  json_path: siteName
+request:
+  method: POST
+  path: /api/settings
+  body:
+    siteName: "${input.site_name}"
+readback:
+  path: /api/settings
+  json_path: siteName
+  equals: "${input.site_name}"
+reversible: restore
+restore:
+  method: POST
+  path: /api/settings
+  body:
+    siteName: "${before.value}"
+  readback:
+    path: /api/settings
+    json_path: siteName
+    equals: "${before.value}"
+apply:
+  mode: direct

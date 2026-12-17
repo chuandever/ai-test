@@ -1,0 +1,31 @@
+schema: aitest/case@1
+id: REQ-ITEMS-list-boundary
+title: 边界场景：演示数据下列表恰好 3 条
+description: 覆盖需求验收条件 3，按数量下限做精确断言，避免只验证“大于等于”掩盖空表或重复行。
+read_only: true
+requirement_ids: [REQ-ITEMS]
+expected_items:
+  - id: e-primary
+    description: 需求主验收点
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+  - id: login
+    action: login
+    readback:
+      url_contains: /app
+  - id: open-list
+    action: click_link
+    text: 示例列表
+    readback:
+      url_contains: /app/items
+  - id: rows-exactly-three
+    covers: [e-primary]
+    action: expect_count
+    selector: '#items-table tbody tr'
+    equals: 3
+    requirement_ids: [REQ-ITEMS]
+  - id: capture
+    action: screenshot
+    name: req-items-list-boundary

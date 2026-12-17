@@ -1,0 +1,22 @@
+id: ops.unknown
+title: 生效方式未知的操作
+effect: write
+kind: data
+operation: ops.unknown
+scope: ops
+description: 演示 apply.mode=unknown：无法确认是否生效时拒绝执行。
+request:
+  method: POST
+  path: /api/items
+  body:
+    name: 未知生效
+readback:
+  path: /api/items/${result.id}
+  json_path: name
+  equals: 未知生效
+reversible: cleanup
+cleanup:
+  method: DELETE
+  path: /api/items/${result.id}
+apply:
+  mode: unknown

@@ -1,0 +1,62 @@
+id: demo-items-readonly
+title: 示例站点：登录、列表、详情与接口回读
+description: 登录示例站点，进入示例列表，验证列表有数据、详情页可见，并通过只读接口回读确认数据一致。
+read_only: true
+
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+
+  - id: login
+    action: login
+    readback:
+      url_contains: /app
+
+  - id: open-list
+    action: click_link
+    text: 示例列表
+    readback:
+      url_contains: /app/items
+
+  - id: list-table-visible
+    action: expect_visible
+    selector: '#items-table'
+
+  - id: list-title
+    action: expect_text
+    selector: h1
+    contains: 示例列表
+
+  - id: list-has-rows
+    action: expect_count
+    selector: '#items-table tbody tr'
+    min: 3
+
+  - id: api-readback
+    action: http_get
+    path: /api/items
+    expect:
+      status: 200
+      json_path: $.items
+      min_length: 3
+      contains: 示例记录
+
+  - id: open-detail
+    action: click_link
+    text: 查看详情
+    readback:
+      url_contains: /app/items/1
+
+  - id: detail-visible
+    action: expect_visible
+    selector: '#item-name'
+
+  - id: detail-status
+    action: expect_text
+    selector: '#item-status'
+    contains: active
+
+  - id: capture-detail
+    action: screenshot
+    name: items-detail

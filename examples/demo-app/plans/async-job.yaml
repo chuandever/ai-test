@@ -1,0 +1,13 @@
+id: demo.async-job
+title: 异步任务：触发 → 轮询到终态 → 回读 → 清理
+read_only: false
+environment: local
+scope: data
+steps:
+  - id: generate-report
+    action: seed
+    capability: reports.generate
+    handle: job
+  - id: cleanup-job
+    action: cleanup
+    handle: job

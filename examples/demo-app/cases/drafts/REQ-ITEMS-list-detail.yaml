@@ -1,0 +1,37 @@
+schema: aitest/case@1
+id: REQ-ITEMS-list-detail
+title: 正常场景：列表进入详情并显示 active 状态
+description: 覆盖需求验收条件 4，验证详情页地址、名称与状态字段。
+read_only: true
+requirement_ids: [REQ-ITEMS]
+expected_items:
+  - id: e-primary
+    description: 需求主验收点
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+  - id: login
+    action: login
+    readback:
+      url_contains: /app
+  - id: open-list
+    action: click_link
+    text: 示例列表
+  - id: open-detail
+    action: click_link
+    text: 查看详情
+    readback:
+      url_contains: /app/items/1
+  - id: detail-name
+    covers: [e-primary]
+    action: expect_visible
+    selector: '#item-name'
+  - id: detail-status
+    action: expect_text
+    selector: '#item-status'
+    contains: active
+    requirement_ids: [REQ-ITEMS]
+  - id: capture
+    action: screenshot
+    name: req-items-list-detail

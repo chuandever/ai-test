@@ -1,0 +1,30 @@
+schema: aitest/case@1
+id: REQ-ITEMS-list-api
+title: 正常场景：只读接口回读至少 3 条记录
+description: 覆盖需求验收条件 5，通过接口回读核对列表数据，而不是只依赖页面文案。
+read_only: true
+requirement_ids: [REQ-ITEMS]
+expected_items:
+  - id: e-primary
+    description: 需求主验收点
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+  - id: login
+    action: login
+    readback:
+      url_contains: /app
+  - id: api-items
+    covers: [e-primary]
+    action: http_get
+    path: /api/items
+    expect:
+      status: 200
+      json_path: $.items
+      min_length: 3
+      contains: 示例记录
+    requirement_ids: [REQ-ITEMS]
+  - id: capture
+    action: screenshot
+    name: req-items-list-api

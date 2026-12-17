@@ -1,0 +1,21 @@
+id: demo.two-phase
+title: 两阶段写：草稿 → 提交 → 回读 → 恢复
+read_only: false
+environment: local
+scope: config
+steps:
+  - id: save-draft
+    action: save
+    capability: config.draft-commit
+    handle: settings
+    input:
+      site_name: "两阶段站点-${run.short}"
+  - id: read-settings
+    action: query
+    capability: settings.get
+    expect:
+      json_path: siteName
+      equals: "两阶段站点-${run.short}"
+  - id: restore-settings
+    action: cleanup
+    handle: settings

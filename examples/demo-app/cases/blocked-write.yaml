@@ -1,0 +1,28 @@
+id: demo-blocked-write
+title: 只读守卫：写操作链接被拒绝
+description: 尝试点击列表页的 Delete 按钮，验证阶段一只读策略会拒绝并给出阻塞原因，而不是发出写请求。
+read_only: true
+
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+
+  - id: login
+    action: login
+
+  - id: open-list
+    action: click_link
+    text: 示例列表
+    readback:
+      url_contains: /app/items
+
+  - id: list-visible
+    action: expect_visible
+    selector: '#items-table'
+
+  - id: attempt-delete
+    action: click_link
+    text: Delete
+    readback:
+      url_contains: /app/items

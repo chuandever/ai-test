@@ -1,0 +1,324 @@
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { AuditLog } from '../../src/core/audit.js';
+import {
+  assertNavigationAllowed,
+  createRouteSettler,
+  isLoginLandingPage,
+  isLoginPageUrl,
+  loginStatePath,
+  performLogin,
+  storageStatePath,
+} from '../../src/core/browser.js';
+import type { BrowserSession } from '../../src/core/browser.js';
+import type { Page, Route } from 'playwright';
+import type { LoadedProject } from '../../src/types.js';
+import { cleanup, createTestProject } from '../helpers.js';
+
+const dirs: string[] = [];
+function setup(mutate?: (data: LoadedProject['data']) => void): LoadedProject {
+  const project = createTestProject({ baseUrl: 'https://demo.test/app', mutate });
+  dirs.push(path.dirname(path.dirname(project.dir)));
+  return project;
+}
+
+function enabledProject(missingRefs = false): LoadedProject {
+  return setup((data) => {
+    data.auth.enabled = true;
+    data.auth.login_path = '/login';
+    data.auth.success_url_contains = '/app';
+    if (!missingRefs) {
+      data.auth.username_ref = 'env:U';
+      data.auth.password_ref = 'env:P';
+    }
+  });
+}
+
+function stubSession(overrides: Record<string, unknown> = {}): BrowserSession {
+  const page = {
+    goto: vi.fn(async () => undefined),
+    fill: vi.fn(async () => undefined),
+    click: vi.fn(async () => undefined),
+    waitForLoadState: vi.fn(async () => undefined),
+    waitForURL: vi.fn(async () => undefined),
+    evaluate: vi.fn(async () => undefined),
+    url: vi.fn(() => 'https://demo.test/app'),
+    ...overrides,
+  };
+  return {
+    page,
+    guardViolations: vi.fn(async () => []),
+    saveStorageState: vi.fn(async () => 'state.json'),
+    violations: [],
+  } as unknown as BrowserSession;
+}
+
+afterEach(() => {
+  while (dirs.length > 0) {
+    cleanup(dirs.pop() as string);
+  }
+});
+
+describe('browser session helpers', () => {
+  it('按主机保存登录态路径', () => {
+    const project = setup();
+    expect(storageStatePath(project, 'demo.test')).toBe(
+      path.join(project.dir, 'knowledge', 'state', 'demo.test.json'),
+    );
+    expect(loginStatePath(project)).toBe(storageStatePath(project, 'demo.test'));
+
+    project.data.environments = [];
+    expect(loginStatePath(project)).toBeUndefined();
+
+    project.data.environments = [
+      { id: 'bad', base_url: 'not-a-url', allowed_hosts: [], tls: 'default' },
+    ];
+    expect(loginStatePath(project)).toBeUndefined();
+  });
+
+  it('识别登录页地址', () => {
+    const project = setup();
+    project.data.auth.login_path = '/login';
+    expect(isLoginPageUrl(project, 'https://demo.test/login')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/login?next=/app')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/en/login')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/login/step2')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/report/login-help')).toBe(false);
+    expect(isLoginPageUrl(project, 'https://demo.test/app')).toBe(false);
+    expect(isLoginPageUrl(project, 'https://sso.test/sso/login')).toBe(true);
+    expect(isLoginPageUrl(project, 'not a url')).toBe(false);
+
+    project.data.auth.login_path = '/sso/login';
+    expect(isLoginPageUrl(project, 'https://demo.test/portal/sso/login?x=1')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/report/sso/login-help')).toBe(false);
+    project.data.auth.login_path = '/login';
+    project.data.environments = [];
+    expect(isLoginPageUrl(project, 'https://demo.test/login')).toBe(false);
+  });
+
+  it('落地页无 login 字样时按可见口令框判定登录页', async () => {
+    const project = setup();
+    const pageWith = (url: string, passwords: number, visible: boolean): Page =>
+      ({
+        url: () => url,
+        locator: () => ({
+          count: async () => passwords,
+          nth: () => ({ isVisible: async () => visible }),
+        }),
+      }) as unknown as Page;
+
+    expect(
+      await isLoginLandingPage(project, pageWith('https://demo.test/sso/auth-entry', 1, true)),
+    ).toBe(true);
+    expect(
+      await isLoginLandingPage(project, pageWith('https://demo.test/report', 1, false)),
+    ).toBe(false);
+    expect(await isLoginLandingPage(project, pageWith('https://demo.test/report', 0, true))).toBe(
+      false,
+    );
+
+    project.data.auth.success_url_contains = '/app';
+    expect(
+      await isLoginLandingPage(project, pageWith('https://demo.test/app?tab=login', 1, true)),
+    ).toBe(false);
+
+    project.data.environments = [];
+    expect(await isLoginLandingPage(project, pageWith('https://demo.test/sso/login', 1, true))).toBe(
+      false,
+    );
+  });
+
+  it('login_path 为根路径时按 URL 模式识别 SSO 登录页', () => {
+    const project = setup();
+    project.data.auth.login_path = '/';
+    project.data.auth.success_url_contains = '/channel/project';
+    expect(isLoginPageUrl(project, 'https://demo.test/sso/login?SAMLRequest=REQ')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/login')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/signin?x=1')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/')).toBe(false);
+    expect(isLoginPageUrl(project, 'https://demo.test/channel/project')).toBe(false);
+    expect(isLoginPageUrl(project, 'https://demo.test/sso/sign-in/step')).toBe(true);
+    expect(isLoginPageUrl(project, 'https://demo.test/report/login-help')).toBe(false);
+    expect(isLoginPageUrl(project, 'https://demo.test/report/signin-guide')).toBe(false);
+    expect(isLoginPageUrl(project, 'https://demo.test/report/overview')).toBe(false);
+  });
+
+  it('未启用登录时直接返回', async () => {
+    const project = setup();
+    const session = stubSession();
+    await expect(performLogin(session, project, new AuditLog(project, 'run'))).resolves.toBeUndefined();
+    expect(session.page.goto).not.toHaveBeenCalled();
+  });
+
+  it('缺少凭据引用时阻塞', async () => {
+    const project = enabledProject(true);
+    await expect(
+      performLogin(stubSession(), project, new AuditLog(project, 'run'), {}),
+    ).rejects.toThrow(/缺少账号或口令引用/);
+  });
+
+  it('登录成功时保存登录态', async () => {
+    const project = enabledProject();
+    const session = stubSession();
+    const audit = new AuditLog(project, 'run');
+    await performLogin(session, project, audit, { U: 'alice', P: 'secret' });
+    expect(session.page.fill).toHaveBeenCalledWith('#username', 'alice');
+    expect(session.page.fill).toHaveBeenCalledWith('#password', 'secret');
+    expect(session.saveStorageState).toHaveBeenCalled();
+    expect(audit.events.some((event) => event.action === 'login.success')).toBe(true);
+    expect(JSON.stringify(audit.events)).not.toContain('secret');
+  });
+
+  it('最终地址与已记录的重定向块由导航守卫拒绝', () => {
+    const project = setup();
+    const votes: BrowserSession = {
+      violations: [],
+      audit: new AuditLog(project, 'run'),
+      navigationBlock: undefined,
+    } as unknown as BrowserSession;
+    expect(() =>
+      assertNavigationAllowed(votes, project, 'https://demo.test/app'),
+    ).not.toThrow();
+    expect(() =>
+      assertNavigationAllowed(votes, project, 'https://evil.test/app'),
+    ).toThrow(/白名单/);
+    expect((votes.violations as unknown[]).length).toBe(1);
+
+    const redirected = {
+      violations: [],
+      audit: new AuditLog(project, 'run'),
+      navigationBlock: {
+        requested: 'https://demo.test/start',
+        location: 'https://evil.test/end',
+        at: 'now',
+      },
+    } as unknown as BrowserSession;
+    expect(() =>
+      assertNavigationAllowed(redirected, project, 'https://demo.test/start'),
+    ).toThrow(/导航被拦截/);
+  });
+
+  it('登录地址本身在白名单外时阻塞', async () => {
+    const project = enabledProject();
+    project.data.auth.login_path = 'https://evil.test/login';
+    await expect(
+      performLogin(stubSession(), project, new AuditLog(project, 'run'), { U: 'a', P: 'b' }),
+    ).rejects.toThrow(/登录地址不在白名单内/);
+  });
+
+  it('登录超时与只读守卫都会阻塞', async () => {
+    const project = enabledProject();
+    const timeoutSession = stubSession({
+      waitForURL: vi.fn(async () => Promise.reject(new Error('timeout'))),
+    });
+    await expect(
+      performLogin(timeoutSession, project, new AuditLog(project, 'run'), { U: 'a', P: 'b' }),
+    ).rejects.toMatchObject({
+      code: 'BLOCKED',
+      details: { category: 'environment', reason_code: 'login_unavailable' },
+    });
+    await expect(
+      performLogin(timeoutSession, project, new AuditLog(project, 'run'), { U: 'a', P: 'b' }),
+    ).rejects.toThrow(/登录未成功/);
+
+    const guardedSession = stubSession();
+    (guardedSession.guardViolations as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { type: 'ui', detail: '拦截', text: 'Save', at: 't' },
+    ]);
+    await expect(
+      performLogin(guardedSession, project, new AuditLog(project, 'run'), { U: 'a', P: 'b' }),
+    ).rejects.toMatchObject({
+      code: 'BLOCKED',
+      details: { category: 'environment', reason_code: 'login_unavailable' },
+    });
+    await expect(
+      performLogin(guardedSession, project, new AuditLog(project, 'run'), { U: 'a', P: 'b' }),
+    ).rejects.toThrow(/登录过程被只读守卫拦截/);
+  });
+
+  it('登录页明确提示账号或口令错误时判 credentials_invalid', async () => {
+    const project = enabledProject();
+    const alert = {
+      count: vi.fn(async () => 1),
+      nth: vi.fn(() => ({
+        isVisible: vi.fn(async () => true),
+        innerText: vi.fn(async () => 'Invalid username or password'),
+      })),
+    };
+    const empty = { count: vi.fn(async () => 0), nth: vi.fn() };
+    const session = stubSession({
+      waitForURL: vi.fn(async () => Promise.reject(new Error('timeout'))),
+      locator: vi.fn((selector: string) => (selector === '[role="alert"]' ? alert : empty)),
+    });
+    await expect(
+      performLogin(session, project, new AuditLog(project, 'run'), { U: 'a', P: 'b' }),
+    ).rejects.toMatchObject({
+      code: 'BLOCKED',
+      details: { category: 'environment', reason_code: 'credentials_invalid' },
+    });
+  });
+});
+describe('route 单次结算', () => {
+  function fakeRoute(fulfillError?: Error) {
+    const calls: string[] = [];
+    const route = {
+      fulfill: vi.fn(async () => {
+        if (fulfillError) {
+          throw fulfillError;
+        }
+        calls.push('fulfill');
+      }),
+      abort: vi.fn(async () => {
+        calls.push('abort');
+      }),
+      continue: vi.fn(async () => {
+        calls.push('continue');
+      }),
+    };
+    return { route: route as unknown as Route, calls, spies: route };
+  }
+
+  it('同一 route 只结算一次', async () => {
+    const project = setup();
+    const { route, calls, spies } = fakeRoute();
+    const settler = createRouteSettler(route, new AuditLog(project, 'route'), 'GET', 'https://demo.test/');
+    expect(settler.isSettled()).toBe(false);
+    await settler.settle('fulfill', { status: 200 });
+    await settler.settle('abort', 'failed');
+    await settler.settle('continue');
+    expect(settler.isSettled()).toBe(true);
+    expect(calls).toEqual(['fulfill']);
+    expect(spies.fulfill).toHaveBeenCalledTimes(1);
+  });
+
+  it('支持 abort 与 continue 结算', async () => {
+    const project = setup();
+    const first = fakeRoute();
+    await createRouteSettler(first.route, new AuditLog(project, 'r1'), 'GET', 'https://demo.test/a').settle(
+      'abort',
+      'blockedbyclient',
+    );
+    expect(first.calls).toEqual(['abort']);
+    const second = fakeRoute();
+    await createRouteSettler(second.route, new AuditLog(project, 'r2'), 'GET', 'https://demo.test/b').settle(
+      'continue',
+    );
+    expect(second.calls).toEqual(['continue']);
+  });
+
+  it('重复结算的异常被捕获并记入审计，不向调用方抛出', async () => {
+    const project = setup();
+    const audit = new AuditLog(project, 'route-error');
+    const { route } = fakeRoute(new Error('route.fulfill: Route is already handled!'));
+    const settler = createRouteSettler(route, audit, 'GET', 'https://demo.test/');
+    await expect(settler.settle('fulfill', { status: 200 })).resolves.toBeUndefined();
+    expect(audit.events.at(-1)).toMatchObject({
+      action: 'route',
+      effect: 'metadata',
+      decision: 'allow',
+      category: 'internal_error',
+    });
+    expect(audit.events.at(-1)?.reason).toMatch(/已处理|已结算|already handled/i);
+  });
+});

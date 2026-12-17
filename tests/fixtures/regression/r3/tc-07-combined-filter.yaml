@@ -1,0 +1,34 @@
+schema: aitest/case@1
+id: reg-r3-tc-07-combined-filter
+title: 回归夹具：组合筛选第二个下拉（旧版选项串台）
+description: 对应 R2-06；先选厂家，再打开型号下拉，必须只看到并勾选当前下拉的选项。
+expected_items:
+  - id: e-combined
+    description: 组合筛选后行集合只剩交集
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: vendor
+    action: select
+    selector: "#vendor-trigger"
+    text: 厂家A
+    option_selector: '[role="option"]'
+  - id: vendor-label
+    action: expect_text
+    selector: "#vendor-label"
+    contains: 厂家A
+  - id: model
+    action: select
+    selector: "#model-trigger"
+    text: 型号2
+    option_selector: '[role="option"]'
+  - id: model-label
+    action: expect_text
+    selector: "#model-label"
+    contains: 型号2
+  - id: rows
+    action: expect_count
+    selector: "#rows"
+    equals: 1
+    covers: [e-combined]

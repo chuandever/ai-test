@@ -1,0 +1,45 @@
+id: demo-items-expectations
+title: 严格判定与接口捕获示例
+description: 每个预期项都绑定断言，并捕获列表页加载时调用的只读查询接口响应。
+read_only: true
+capture:
+  response: declared
+  interfaces:
+    - id: items-query
+      method: POST
+      url_contains: /api/items/query
+expected_items:
+  - id: e-list
+    description: 列表至少 3 条
+  - id: e-api
+    description: 只读查询接口返回 3 条记录
+steps:
+  - id: open-login
+    action: goto
+    path: /login
+
+  - id: login
+    action: login
+    readback:
+      url_contains: /app
+
+  - id: open-list
+    action: click_link
+    text: 示例列表
+    readback:
+      url_contains: /app/items
+
+  - id: rows
+    action: expect_count
+    selector: '#items-table tbody tr'
+    min: 3
+    covers: [e-list]
+
+  - id: query
+    action: wait_for_response
+    interface: items-query
+    expect:
+      status: 200
+      json_path: $.items
+      min_length: 3
+    covers: [e-api]

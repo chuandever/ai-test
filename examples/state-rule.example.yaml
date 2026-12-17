@@ -1,0 +1,8 @@
+# 复制到项目 project.yaml 的 explore.state_rule
+# 命中 URL 正则时判为 edit/view；也可用选择器文本映射
+url_regex: "/edit/"
+value: edit
+selector: ".mode-label"
+map:
+  编辑态: edit
+  运行态: view

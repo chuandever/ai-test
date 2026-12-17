@@ -1,0 +1,27 @@
+schema: aitest/case@1
+id: reg-tc-07-vendor-model
+title: 回归夹具：厂家+型号组合筛选缺少多型号数据（旧版假通过）
+description: 对应 tc-07；型号维度只有单一值，行数不变不能证明筛选生效。
+data_preconditions:
+  - id: d-model
+    description: 至少存在两个不同型号
+    min_distinct: 2
+    dimension: 型号
+expected_items:
+  - id: e-filter
+    description: 厂家与型号组合筛选后行数符合预期
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: models
+    action: assert_data_distinct
+    selector: "td.model"
+    min_distinct: 2
+    data_precondition: d-model
+    covers: [e-filter]
+  - id: rows
+    action: expect_count
+    selector: "#rows"
+    equals: 3
+    covers: [e-filter]

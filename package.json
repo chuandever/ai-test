@@ -1,0 +1,49 @@
+{
+  "name": "aitest",
+  "version": "0.5.3",
+  "private": true,
+  "type": "module",
+  "description": "通用 AI 网页测试工具：只读探索、知识库、只读用例与授权写能力",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "aitest": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "scripts",
+    "README.md",
+    "QUICKSTART.md",
+    "PROJECT_LAYOUT.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "coverage": "vitest run --coverage",
+    "package": "npm run build && node scripts/package.mjs",
+    "check:generic": "node scripts/check-generic.mjs",
+    "demo": "node examples/demo-app/server.mjs",
+    "coverage:diff": "node scripts/diff-coverage.mjs"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "playwright": "^1.65.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "eslint": "^9.24.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^4.1.12"
+  }
+}

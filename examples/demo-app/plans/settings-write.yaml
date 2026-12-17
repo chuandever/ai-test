@@ -1,0 +1,21 @@
+id: demo.settings-write
+title: 配置写：保存 → 重新读取确认生效 → 恢复原值
+read_only: false
+environment: local
+scope: config
+steps:
+  - id: save-settings
+    action: save
+    capability: settings.save
+    handle: settings
+    input:
+      site_name: "演示站点-${run.short}"
+  - id: read-settings
+    action: query
+    capability: settings.get
+    expect:
+      json_path: siteName
+      equals: "演示站点-${run.short}"
+  - id: restore-settings
+    action: cleanup
+    handle: settings

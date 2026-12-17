@@ -1,0 +1,38 @@
+id: items.update
+title: 更新示例记录名称
+effect: write
+kind: data
+operation: data.update
+scope: data
+description: 修改记录名称；写前读取原值，清理时恢复原值。
+inputs:
+  id:
+    type: string
+    required: true
+  name:
+    type: string
+    required: true
+before:
+  path: /api/items/${input.id}
+  json_path: name
+request:
+  method: PUT
+  path: /api/items/${input.id}
+  body:
+    name: "${input.name}"
+readback:
+  path: /api/items/${input.id}
+  json_path: name
+  equals: "${input.name}"
+reversible: restore
+restore:
+  method: PUT
+  path: /api/items/${input.id}
+  body:
+    name: "${before.value}"
+  readback:
+    path: /api/items/${input.id}
+    json_path: name
+    equals: "${before.value}"
+apply:
+  mode: direct

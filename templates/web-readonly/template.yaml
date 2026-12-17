@@ -1,0 +1,9 @@
+schema: aitest/project-template@1
+name: web-readonly
+description: 通用 Web 系统只读接入模板：项目档案、需求与用例目录占位；不含任何具体项目名词。
+variables:
+  - name
+  - base_url
+  - description
+  - project_id
+  - created_at

@@ -1,0 +1,34 @@
+schema: aitest/case@1
+id: reg-tc-08-name-vendor
+title: 回归夹具：资产名称+厂家组合筛选的厂家分支无区分力（旧版假通过）
+description: 对应 tc-08；名称分支可区分，但厂家分支只有单一厂家。
+data_preconditions:
+  - id: d-name
+    description: 至少存在两个不同资产名称
+    min_distinct: 2
+    dimension: 资产名称
+  - id: d-vendor
+    description: 至少存在两个不同生产厂家
+    min_distinct: 2
+    dimension: 生产厂家
+expected_items:
+  - id: e-name
+    description: 资产名称分支可区分
+  - id: e-vendor
+    description: 厂家分支可区分
+steps:
+  - id: open
+    action: goto
+    path: /app/assets
+  - id: names
+    action: assert_data_distinct
+    selector: "td.name"
+    min_distinct: 2
+    data_precondition: d-name
+    covers: [e-name]
+  - id: vendors
+    action: assert_data_distinct
+    selector: "td.vendor"
+    min_distinct: 2
+    data_precondition: d-vendor
+    covers: [e-vendor]
