@@ -1,0 +1,893 @@
+{
+  "run_id": "r3-fixture-tc-03-confidence-sort-default",
+  "kind": "case",
+  "project": "r3cases",
+  "started_at": "2026-12-17T04:10:52.437Z",
+  "finished_at": "2026-12-17T04:10:53.908Z",
+  "status": "passed",
+  "state": {
+    "value": "unknown",
+    "source": "unknown"
+  },
+  "environment": {
+    "id": "local",
+    "base_url": "http://127.0.0.1:43313"
+  },
+  "version": {
+    "tool": "0.5.3",
+    "sources": [],
+    "environment": "http://127.0.0.1:43313"
+  },
+  "tool_version": "0.5.3",
+  "resource_hash": {
+    "algorithm": "sha256",
+    "scope": "snapshot+requests",
+    "value": "8165950dc7abee14bfb3169d474a4657b86a3f265a4358efc0d518fbd8d4e936"
+  },
+  "summary": {
+    "total": 9,
+    "passed": 9,
+    "failed": 0,
+    "blocked": 0,
+    "unverified": 0,
+    "blocked_by_category": {}
+  },
+  "case": {
+    "id": "r3-tc-03-confidence-sort",
+    "title": "tc-03 置信度排序：首次进入排序态升序、再点降序、再点升序",
+    "file": "cases/confirmed/tc-03-confidence-sort.yaml",
+    "read_only": true
+  },
+  "steps": [
+    {
+      "index": 1,
+      "id": "open-aging",
+      "action": "goto",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:52.437Z",
+      "duration_ms": 531,
+      "target": "goto /aging",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "url": "http://127.0.0.1:43313/aging"
+      }
+    },
+    {
+      "index": 2,
+      "id": "rows-loaded",
+      "action": "expect_count",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:52.968Z",
+      "duration_ms": 24,
+      "target": "expect_count .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "count",
+          "expected": "不少于 1",
+          "actual": "5",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row",
+          "attempts": 1,
+          "elapsed_ms": 23
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "count": 5
+      }
+    },
+    {
+      "index": 3,
+      "id": "conf-distinct",
+      "action": "assert_data_distinct",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:52.992Z",
+      "duration_ms": 17,
+      "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+      "assertions": [
+        {
+          "kind": "dataDistinct",
+          "expected": "至少 2 个不同值",
+          "actual": "3 个（高 / 低 / 中）",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+        "row_count": 5,
+        "distinct_count": 3,
+        "samples": [
+          "高",
+          "低",
+          "中"
+        ]
+      }
+    },
+    {
+      "index": 4,
+      "id": "click-conf-header",
+      "action": "click",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:53.009Z",
+      "duration_ms": 44,
+      "target": "click .ant4-table thead th:nth-child(7)",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "url": "http://127.0.0.1:43313/aging"
+      }
+    },
+    {
+      "index": 5,
+      "id": "s1-asc",
+      "action": "assert_series_order",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:53.053Z",
+      "duration_ms": 273,
+      "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+      "assertions": [
+        {
+          "kind": "seriesOrder",
+          "expected": "non-decreasing（空值 exclude，未知档 exclude）",
+          "actual": "10 个已知值按 non-decreasing 排列；空值 0 个，未知档 2 个",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+        "order": "non-decreasing",
+        "nulls_policy": "exclude",
+        "unknown_policy": "exclude",
+        "series": [
+          {
+            "index": 1,
+            "page": 1,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 2,
+            "page": 1,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 3,
+            "page": 1,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 4,
+            "page": 1,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 5,
+            "page": 1,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 6,
+            "page": 2,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 7,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 8,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 9,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 10,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 11,
+            "page": 3,
+            "raw": "未标注",
+            "kind": "unknown"
+          },
+          {
+            "index": 12,
+            "page": 3,
+            "raw": "未标注",
+            "kind": "unknown"
+          }
+        ],
+        "known_count": 10,
+        "distinct_count": 3,
+        "nulls": {
+          "count": 0,
+          "positions": []
+        },
+        "unknowns": {
+          "count": 2,
+          "positions": [
+            11,
+            12
+          ]
+        },
+        "pages": 3,
+        "rows_per_page": [
+          5,
+          5,
+          2
+        ],
+        "page_size": 5,
+        "total_observed": 12
+      }
+    },
+    {
+      "index": 6,
+      "id": "click-conf-header-again",
+      "action": "click",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:53.326Z",
+      "duration_ms": 25,
+      "target": "click .ant4-table thead th:nth-child(7)",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "url": "http://127.0.0.1:43313/aging"
+      }
+    },
+    {
+      "index": 7,
+      "id": "s2-desc",
+      "action": "assert_series_order",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:53.351Z",
+      "duration_ms": 274,
+      "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+      "assertions": [
+        {
+          "kind": "seriesOrder",
+          "expected": "non-increasing（空值 exclude，未知档 exclude）",
+          "actual": "10 个已知值按 non-increasing 排列；空值 0 个，未知档 2 个",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+        "order": "non-increasing",
+        "nulls_policy": "exclude",
+        "unknown_policy": "exclude",
+        "series": [
+          {
+            "index": 1,
+            "page": 1,
+            "raw": "未标注",
+            "kind": "unknown"
+          },
+          {
+            "index": 2,
+            "page": 1,
+            "raw": "未标注",
+            "kind": "unknown"
+          },
+          {
+            "index": 3,
+            "page": 1,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 4,
+            "page": 1,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 5,
+            "page": 1,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 6,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 7,
+            "page": 2,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 8,
+            "page": 2,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 9,
+            "page": 2,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 10,
+            "page": 2,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 11,
+            "page": 3,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 12,
+            "page": 3,
+            "raw": "低",
+            "value": 1
+          }
+        ],
+        "known_count": 10,
+        "distinct_count": 3,
+        "nulls": {
+          "count": 0,
+          "positions": []
+        },
+        "unknowns": {
+          "count": 2,
+          "positions": [
+            1,
+            2
+          ]
+        },
+        "pages": 3,
+        "rows_per_page": [
+          5,
+          5,
+          2
+        ],
+        "page_size": 5,
+        "total_observed": 12
+      }
+    },
+    {
+      "index": 8,
+      "id": "click-conf-header-third",
+      "action": "click",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:53.625Z",
+      "duration_ms": 25,
+      "target": "click .ant4-table thead th:nth-child(7)",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "url": "http://127.0.0.1:43313/aging"
+      }
+    },
+    {
+      "index": 9,
+      "id": "s3-asc",
+      "action": "assert_series_order",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:53.650Z",
+      "duration_ms": 258,
+      "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+      "assertions": [
+        {
+          "kind": "seriesOrder",
+          "expected": "non-decreasing（空值 exclude，未知档 exclude）",
+          "actual": "10 个已知值按 non-decreasing 排列；空值 0 个，未知档 2 个",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+        "order": "non-decreasing",
+        "nulls_policy": "exclude",
+        "unknown_policy": "exclude",
+        "series": [
+          {
+            "index": 1,
+            "page": 1,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 2,
+            "page": 1,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 3,
+            "page": 1,
+            "raw": "低",
+            "value": 1
+          },
+          {
+            "index": 4,
+            "page": 1,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 5,
+            "page": 1,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 6,
+            "page": 2,
+            "raw": "中",
+            "value": 2
+          },
+          {
+            "index": 7,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 8,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 9,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 10,
+            "page": 2,
+            "raw": "高",
+            "value": 3
+          },
+          {
+            "index": 11,
+            "page": 3,
+            "raw": "未标注",
+            "kind": "unknown"
+          },
+          {
+            "index": 12,
+            "page": 3,
+            "raw": "未标注",
+            "kind": "unknown"
+          }
+        ],
+        "known_count": 10,
+        "distinct_count": 3,
+        "nulls": {
+          "count": 0,
+          "positions": []
+        },
+        "unknowns": {
+          "count": 2,
+          "positions": [
+            11,
+            12
+          ]
+        },
+        "pages": 3,
+        "rows_per_page": [
+          5,
+          5,
+          2
+        ],
+        "page_size": 5,
+        "total_observed": 12
+      }
+    }
+  ],
+  "blockers": [],
+  "secondary_blockers": [],
+  "policy": {
+    "session_patterns": [],
+    "auth_post_patterns": [],
+    "read_post_patterns": []
+  },
+  "evidence_dir": "",
+  "audit_file": "",
+  "verification": {
+    "mode": "strict",
+    "expected_items_declared": 3,
+    "expected_items": [
+      {
+        "id": "e-s1-asc",
+        "description": "S1 置信度列非递减，未知档已单列且不参与方向比较",
+        "criterion": "machine",
+        "step_ids": [
+          "s1-asc"
+        ],
+        "assertions": [
+          {
+            "kind": "seriesOrder",
+            "expected": "non-decreasing（空值 exclude，未知档 exclude）",
+            "actual": "10 个已知值按 non-decreasing 排列；空值 0 个，未知档 2 个",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+          }
+        ],
+        "readback": {
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+          "order": "non-decreasing",
+          "nulls_policy": "exclude",
+          "unknown_policy": "exclude",
+          "series": [
+            {
+              "index": 1,
+              "page": 1,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 2,
+              "page": 1,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 3,
+              "page": 1,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 4,
+              "page": 1,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 5,
+              "page": 1,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 6,
+              "page": 2,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 7,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 8,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 9,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 10,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 11,
+              "page": 3,
+              "raw": "未标注",
+              "kind": "unknown"
+            },
+            {
+              "index": 12,
+              "page": 3,
+              "raw": "未标注",
+              "kind": "unknown"
+            }
+          ],
+          "known_count": 10,
+          "distinct_count": 3,
+          "nulls": {
+            "count": 0,
+            "positions": []
+          },
+          "unknowns": {
+            "count": 2,
+            "positions": [
+              11,
+              12
+            ]
+          },
+          "pages": 3,
+          "rows_per_page": [
+            5,
+            5,
+            2
+          ],
+          "page_size": 5,
+          "total_observed": 12
+        },
+        "covered": true
+      },
+      {
+        "id": "e-s2-desc",
+        "description": "S2 置信度列非递增，且与 S1 相比档位发生换序",
+        "criterion": "machine",
+        "step_ids": [
+          "s2-desc"
+        ],
+        "assertions": [
+          {
+            "kind": "seriesOrder",
+            "expected": "non-increasing（空值 exclude，未知档 exclude）",
+            "actual": "10 个已知值按 non-increasing 排列；空值 0 个，未知档 2 个",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+          }
+        ],
+        "readback": {
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+          "order": "non-increasing",
+          "nulls_policy": "exclude",
+          "unknown_policy": "exclude",
+          "series": [
+            {
+              "index": 1,
+              "page": 1,
+              "raw": "未标注",
+              "kind": "unknown"
+            },
+            {
+              "index": 2,
+              "page": 1,
+              "raw": "未标注",
+              "kind": "unknown"
+            },
+            {
+              "index": 3,
+              "page": 1,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 4,
+              "page": 1,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 5,
+              "page": 1,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 6,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 7,
+              "page": 2,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 8,
+              "page": 2,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 9,
+              "page": 2,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 10,
+              "page": 2,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 11,
+              "page": 3,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 12,
+              "page": 3,
+              "raw": "低",
+              "value": 1
+            }
+          ],
+          "known_count": 10,
+          "distinct_count": 3,
+          "nulls": {
+            "count": 0,
+            "positions": []
+          },
+          "unknowns": {
+            "count": 2,
+            "positions": [
+              1,
+              2
+            ]
+          },
+          "pages": 3,
+          "rows_per_page": [
+            5,
+            5,
+            2
+          ],
+          "page_size": 5,
+          "total_observed": 12
+        },
+        "covered": true
+      },
+      {
+        "id": "e-s3-asc",
+        "description": "S3 置信度列非递减，已知档多重集与 S1 一致",
+        "criterion": "machine",
+        "step_ids": [
+          "s3-asc"
+        ],
+        "assertions": [
+          {
+            "kind": "seriesOrder",
+            "expected": "non-decreasing（空值 exclude，未知档 exclude）",
+            "actual": "10 个已知值按 non-decreasing 排列；空值 0 个，未知档 2 个",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+          }
+        ],
+        "readback": {
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+          "order": "non-decreasing",
+          "nulls_policy": "exclude",
+          "unknown_policy": "exclude",
+          "series": [
+            {
+              "index": 1,
+              "page": 1,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 2,
+              "page": 1,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 3,
+              "page": 1,
+              "raw": "低",
+              "value": 1
+            },
+            {
+              "index": 4,
+              "page": 1,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 5,
+              "page": 1,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 6,
+              "page": 2,
+              "raw": "中",
+              "value": 2
+            },
+            {
+              "index": 7,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 8,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 9,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 10,
+              "page": 2,
+              "raw": "高",
+              "value": 3
+            },
+            {
+              "index": 11,
+              "page": 3,
+              "raw": "未标注",
+              "kind": "unknown"
+            },
+            {
+              "index": 12,
+              "page": 3,
+              "raw": "未标注",
+              "kind": "unknown"
+            }
+          ],
+          "known_count": 10,
+          "distinct_count": 3,
+          "nulls": {
+            "count": 0,
+            "positions": []
+          },
+          "unknowns": {
+            "count": 2,
+            "positions": [
+              11,
+              12
+            ]
+          },
+          "pages": 3,
+          "rows_per_page": [
+            5,
+            5,
+            2
+          ],
+          "page_size": 5,
+          "total_observed": 12
+        },
+        "covered": true
+      }
+    ],
+    "expected_coverage": {
+      "total": 3,
+      "covered": 3,
+      "uncovered": []
+    },
+    "evidence_gaps": [],
+    "warnings": [],
+    "forced_status": false
+  },
+  "failure_policy": "stop"
+}

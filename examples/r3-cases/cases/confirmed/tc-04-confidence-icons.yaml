@@ -1,0 +1,41 @@
+schema: aitest/case@1
+id: r3-tc-04-confidence-icons
+title: tc-04 置信度图标：高 3 格、中 2 格、低 1 格，未知档单列
+description: 依据 T-R3-04；档位不足由数据门禁产出 data_missing_tier，图标格数逐行读取。
+read_only: true
+expected_items:
+  - id: e-tiers-present
+    description: 置信度列同时存在高、中、低三个档位
+    criterion: machine
+    step_ids: [three-tiers-present]
+  - id: e-icon-segments
+    description: 每行图标格数与置信度档位一致（高=3、中=2、低=1），未知档单列不判
+    criterion: machine
+    step_ids: [icon-segments]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: three-tiers-present
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7)
+    min_distinct: 3
+    data_gate: missing_tier
+    tiers:
+      - 高
+      - 中
+      - 低
+  - id: icon-segments
+    action: assert_row_pattern
+    row_selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: .conf-icon .seg.on
+    label_selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7) .conf-label
+    expected_tiers:
+      高: 3
+      中: 2
+      低: 1
+    unknown: exclude

@@ -1,0 +1,66 @@
+schema: aitest/case@1
+id: r3-tc-07-manufacturer-model-filter
+title: tc-07 生产厂家 + 断路器型号组合筛选
+description: 依据 T-R3-07；两列分别确认区分力，勾选后逐行核对两列取值。
+read_only: true
+expected_items:
+  - id: e-vendor-distinct
+    description: 生产厂家列至少有两个不同取值
+    criterion: machine
+    step_ids: [vendor-distinct]
+  - id: e-model-distinct
+    description: 断路器型号列至少有两个不同取值
+    criterion: machine
+    step_ids: [model-distinct]
+  - id: e-chips
+    description: 依次勾选后共出现 2 个筛选 chip
+    criterion: machine
+    step_ids: [vendor-chip, filter-chips]
+  - id: e-rows-model
+    description: 筛选后每一行的型号都属于型号勾选集
+    criterion: machine
+    step_ids: [rows-model]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: vendor-distinct
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(5)
+    min_distinct: 2
+    data_gate: not_distinct
+  - id: model-distinct
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(6)
+    min_distinct: 2
+    data_gate: not_distinct
+  - id: select-vendor
+    action: select
+    selector: '#vendor-trigger'
+    values:
+      - 施耐德
+    option_selector: '[role="option"]'
+  - id: vendor-chip
+    action: expect_count
+    selector: .ant4-select-selection-item
+    min: 1
+  - id: select-model
+    action: select
+    selector: '#model-trigger'
+    values:
+      - Compact NSX
+    option_selector: '[role="option"]'
+  - id: filter-chips
+    action: expect_count
+    selector: .ant4-select-selection-item
+    min: 2
+  - id: rows-model
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(6)
+    allowed:
+      - Compact NSX

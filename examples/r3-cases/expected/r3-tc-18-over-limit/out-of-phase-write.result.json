@@ -1,0 +1,123 @@
+{
+  "run_id": "r3-fixture-tc-18-over-limit-out-of-phase-write",
+  "kind": "case",
+  "project": "r3cases",
+  "started_at": "2026-12-17T04:12:49.172Z",
+  "finished_at": "2026-12-17T04:12:49.172Z",
+  "status": "blocked",
+  "state": {
+    "value": "unknown",
+    "source": "unknown"
+  },
+  "environment": {
+    "id": "local",
+    "base_url": "http://127.0.0.1:43313"
+  },
+  "version": {
+    "tool": "0.5.3",
+    "sources": [],
+    "environment": "http://127.0.0.1:43313"
+  },
+  "tool_version": "0.5.3",
+  "resource_hash": {
+    "algorithm": "sha256",
+    "scope": "snapshot+requests",
+    "value": "3af5fbedffd2a5b5c54fbe4ea0ee66a7be66e9e45477fe07fe707002031ff7bb"
+  },
+  "summary": {
+    "total": 1,
+    "passed": 0,
+    "failed": 0,
+    "blocked": 1,
+    "unverified": 0,
+    "blocked_by_category": {
+      "tool": 1
+    }
+  },
+  "case": {
+    "id": "r3-tc-18-over-limit",
+    "title": "tc-18 修正后超出最大值与最小值",
+    "file": "cases/confirmed/tc-18-over-limit.yaml",
+    "read_only": false,
+    "write": true
+  },
+  "steps": [
+    {
+      "index": 0,
+      "id": "preflight",
+      "action": "preflight",
+      "status": "blocked",
+      "started_at": "2026-12-17T04:12:49.172Z",
+      "duration_ms": 0,
+      "target": "preflight r3-tc-18-over-limit",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "case_id": "r3-tc-18-over-limit",
+        "phase": 2,
+        "first_write_step": "fill-over"
+      },
+      "error": {
+        "code": "OUT_OF_PHASE_WRITE",
+        "category": "tool",
+        "reason_code": "out_of_phase_write",
+        "message": "阶段外写：用例 r3-tc-18-over-limit 声明了写动作（首个写步骤 fill-over），只读轮不执行写用例",
+        "hint": "写用例只能在获得授权的写能力阶段执行；只读轮不发出任何写请求。"
+      }
+    }
+  ],
+  "blockers": [
+    {
+      "step_id": "preflight",
+      "code": "OUT_OF_PHASE_WRITE",
+      "category": "tool",
+      "reason_code": "out_of_phase_write",
+      "message": "阶段外写：用例 r3-tc-18-over-limit 声明了写动作（首个写步骤 fill-over），只读轮不执行写用例",
+      "hint": "写用例只能在获得授权的写能力阶段执行；只读轮不发出任何写请求。"
+    }
+  ],
+  "primary_blocker": {
+    "step_id": "preflight",
+    "code": "OUT_OF_PHASE_WRITE",
+    "category": "tool",
+    "reason_code": "out_of_phase_write",
+    "message": "阶段外写：用例 r3-tc-18-over-limit 声明了写动作（首个写步骤 fill-over），只读轮不执行写用例",
+    "hint": "写用例只能在获得授权的写能力阶段执行；只读轮不发出任何写请求。"
+  },
+  "secondary_blockers": [],
+  "policy": {
+    "session_patterns": [],
+    "auth_post_patterns": [],
+    "read_post_patterns": []
+  },
+  "evidence_dir": "",
+  "audit_file": "",
+  "verification": {
+    "mode": "strict",
+    "expected_items_declared": 1,
+    "expected_items": [
+      {
+        "id": "e-over-limit",
+        "description": "修正值超出上下限时被拒绝或钳制，引擎配置不越界",
+        "criterion": "machine",
+        "step_ids": [
+          "confirm-over-limit"
+        ],
+        "assertions": [],
+        "covered": false,
+        "reason": "step_not_executed"
+      }
+    ],
+    "expected_coverage": {
+      "total": 1,
+      "covered": 0,
+      "uncovered": [
+        "e-over-limit"
+      ]
+    },
+    "evidence_gaps": [],
+    "warnings": [],
+    "forced_status": false
+  },
+  "failure_policy": "stop"
+}

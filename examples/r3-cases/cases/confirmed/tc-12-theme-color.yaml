@@ -1,0 +1,22 @@
+schema: aitest/case@1
+id: r3-tc-12-theme-color
+title: tc-12 个性化主题色与寿命修正按钮颜色一致
+description: 配置写用例；只读轮在保存主题之前整条收口。
+write: true
+expected_items:
+  - id: e-theme-saved
+    description: 保存主题色后寿命修正按钮使用主题色渲染
+    criterion: machine
+    step_ids: [save-theme]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: correction-visible
+    action: expect_count
+    selector: .aging-analyse__correction:visible
+    equals: 1
+  - id: save-theme
+    action: click
+    selector: '#theme-save'
+    write: true

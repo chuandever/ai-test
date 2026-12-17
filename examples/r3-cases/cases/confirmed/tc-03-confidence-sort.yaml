@@ -1,0 +1,82 @@
+schema: aitest/case@1
+id: r3-tc-03-confidence-sort
+title: tc-03 置信度排序：首次进入排序态升序、再点降序、再点升序
+description: 依据 T-R3-03 / T-R3-v3；未知档单列且不折算数值，首载态不计入本项判决。
+read_only: true
+expected_items:
+  - id: e-s1-asc
+    description: S1 置信度列非递减，未知档已单列且不参与方向比较
+    criterion: machine
+    step_ids: [s1-asc]
+  - id: e-s2-desc
+    description: S2 置信度列非递增，且与 S1 相比档位发生换序
+    criterion: machine
+    step_ids: [s2-desc]
+  - id: e-s3-asc
+    description: S3 置信度列非递减，已知档多重集与 S1 一致
+    criterion: machine
+    step_ids: [s3-asc]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: conf-distinct
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7)
+    min_distinct: 2
+  - id: click-conf-header
+    action: click
+    selector: .ant4-table thead th:nth-child(7)
+  - id: s1-asc
+    action: assert_series_order
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7)
+    order: non-decreasing
+    nulls: exclude
+    unknown: exclude
+    value_map:
+      高: 3
+      中: 2
+      低: 1
+    page_size: 5
+    next_selector: .ant4-pagination-next
+    total_selector: .ant4-pagination-total-text
+  - id: click-conf-header-again
+    action: click
+    selector: .ant4-table thead th:nth-child(7)
+  - id: s2-desc
+    action: assert_series_order
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7)
+    order: non-increasing
+    nulls: exclude
+    unknown: exclude
+    value_map:
+      高: 3
+      中: 2
+      低: 1
+    page_size: 5
+    next_selector: .ant4-pagination-next
+    total_selector: .ant4-pagination-total-text
+    compare_to: s1-asc
+    compare: reordered
+  - id: click-conf-header-third
+    action: click
+    selector: .ant4-table thead th:nth-child(7)
+  - id: s3-asc
+    action: assert_series_order
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7)
+    order: non-decreasing
+    nulls: exclude
+    unknown: exclude
+    value_map:
+      高: 3
+      中: 2
+      低: 1
+    page_size: 5
+    next_selector: .ant4-pagination-next
+    total_selector: .ant4-pagination-total-text
+    compare_to: s1-asc
+    compare: same_multiset

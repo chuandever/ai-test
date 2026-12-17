@@ -1,0 +1,56 @@
+schema: aitest/case@1
+id: r3-tc-10-filter-reset
+title: tc-10 筛选后点击重置清空筛选并恢复全量
+description: 依据 T-R3-10；先建立筛选态并记录基线行集合，重置后 chips 清空且行集合与基线一致。
+read_only: true
+expected_items:
+  - id: e-precondition
+    description: 重置前已建立筛选态（至少 1 个 chip）
+    criterion: machine
+    step_ids: [chips-before]
+  - id: e-reset-chips
+    description: 点击重置后筛选 chips 清空
+    criterion: machine
+    step_ids: [chips-after]
+  - id: e-reset-rows
+    description: 重置后行集合与筛选前基线一致
+    criterion: machine
+    step_ids: [rows-restored]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: rows-baseline
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+  - id: select-vendor
+    action: select
+    selector: '#vendor-trigger'
+    values:
+      - 施耐德
+    option_selector: '[role="option"]'
+  - id: chips-before
+    action: expect_count
+    selector: .ant4-select-selection-item
+    min: 1
+  - id: rows-filtered
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+  - id: click-reset
+    action: click
+    selector: .poae-table__header-reset
+  - id: chips-after
+    action: expect_count
+    selector: .ant4-select-selection-item
+    equals: 0
+  - id: rows-restored
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: rows-baseline
+    mode: same

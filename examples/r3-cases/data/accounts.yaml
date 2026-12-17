@@ -1,0 +1,9 @@
+# 账号来源示例：只保存引用，不保存明文口令。
+# 用例可写 username_ref: data:<角色>#username / password_ref: data:<角色>#password。
+accounts:
+  positive-user:
+    username_ref: env:AITEST_USER
+    password_ref: env:AITEST_PASS
+  negative-user:
+    username_ref: env:AITEST_NEGATIVE_USER
+    password_ref: env:AITEST_NEGATIVE_PASS

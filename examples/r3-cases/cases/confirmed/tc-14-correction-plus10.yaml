@@ -1,0 +1,48 @@
+schema: aitest/case@1
+id: r3-tc-14-correction-plus10
+title: tc-14 寿命修正 +10 后引擎配置初始老化状态增加 10%
+description: 写用例；只读轮在确认修正之前整条收口，不执行任何输入或提交。
+write: true
+expected_items:
+  - id: e-plus10
+    description: 提交 +10 后引擎配置的初始老化状态增加 10%
+    criterion: machine
+    step_ids: [confirm-plus10]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: select-row
+    action: click
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(2) .ant4-checkbox
+  - id: open-correction
+    action: click
+    selector: .aging-analyse__correction:visible
+  - id: dialog-visible
+    action: expect_visible
+    selector: .ant4-modal
+  - id: auth
+    action: auth_prompt
+    username_selector: '#auth-user'
+    password_selector: '#auth-pass'
+    submit_selector: '#auth-submit'
+    username_ref: env:AITEST_USER
+    password_ref: env:AITEST_PASS
+    success_selector: '#rate'
+  - id: fill-ten
+    action: fill
+    selector: '#rate'
+    value: '10'
+    write: true
+  - id: confirm-plus10
+    action: click
+    selector: '#rate-confirm'
+    write: true
+  - id: readback
+    action: expect_value
+    selector: '#rate'
+    equals: '10'

@@ -1,0 +1,51 @@
+schema: aitest/case@1
+id: r3-tc-16-cancel-correction
+title: tc-16 修正弹窗取消后引擎配置值与趋势预览不变
+description: 前后态比对需要 temporal_compare 能力；能力缺失时整条用例收口，不用弹窗关闭代替取值不变。
+read_only: true
+requires:
+  - temporal_compare
+expected_items:
+  - id: e-unchanged
+    description: 取消前后引擎配置值与趋势预览取值不变
+    criterion: machine
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: select-row
+    action: click
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(2) .ant4-checkbox
+  - id: open-correction
+    action: click
+    selector: .aging-analyse__correction:visible
+  - id: dialog-visible
+    action: expect_visible
+    selector: .ant4-modal
+  - id: auth
+    action: auth_prompt
+    username_selector: '#auth-user'
+    password_selector: '#auth-pass'
+    submit_selector: '#auth-submit'
+    username_ref: env:AITEST_USER
+    password_ref: env:AITEST_PASS
+    success_selector: '#rate'
+  - id: value-before
+    action: expect_value
+    selector: '#rate'
+    equals: '0'
+  - id: fill-ten
+    action: fill
+    selector: '#rate'
+    value: '10'
+  - id: click-cancel
+    action: click
+    selector: '.ant4-modal button.ant4-btn-default'
+  - id: dialog-closed
+    action: expect_count
+    selector: '#rate:visible'
+    equals: 0

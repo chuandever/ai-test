@@ -1,0 +1,19 @@
+schema: aitest/case@1
+id: r3-tc-05-aging-vs-asset-model
+title: tc-05 老化列表资产名/厂家/型号与资产模型配置一致
+description: 跨来源字段比对需要 cross_source_compare 能力；能力缺失时整条用例收口，不执行页面探针。
+read_only: true
+requires:
+  - cross_source_compare
+expected_items:
+  - id: e-cross-source
+    description: 列表逐行的资产名、厂家、型号与资产模型配置逐项一致
+    criterion: machine
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1

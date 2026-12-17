@@ -1,0 +1,65 @@
+schema: aitest/case@1
+id: r3-tc-08-asset-manufacturer-filter
+title: tc-08 资产名称 + 生产厂家组合筛选
+description: 依据 T-R3-08；资产名称先确认区分力，生产厂家无区分力时以 data_not_distinct 收口。
+read_only: true
+expected_items:
+  - id: e-asset-distinct
+    description: 资产名称列至少有两个不同取值
+    criterion: machine
+    step_ids: [asset-distinct]
+  - id: e-vendor-distinct
+    description: 生产厂家列至少有两个不同取值
+    criterion: machine
+    step_ids: [vendor-distinct]
+  - id: e-chips
+    description: 组合筛选后出现 2 个筛选 chip
+    criterion: machine
+    step_ids: [asset-chip, filter-chips]
+  - id: e-rows-vendor
+    description: 筛选后每一行的生产厂家都属于勾选集
+    criterion: machine
+    step_ids: [rows-vendor]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: asset-distinct
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(4)
+    min_distinct: 2
+    data_gate: not_distinct
+  - id: vendor-distinct
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(5)
+    min_distinct: 2
+    data_gate: not_distinct
+  - id: select-asset
+    action: select
+    selector: '#asset-trigger'
+    text: 低压L1 低压区域/低压厂站/1#进线柜
+    option_selector: '[role="option"]'
+  - id: asset-chip
+    action: expect_count
+    selector: .ant4-select-selection-item
+    min: 1
+  - id: select-vendor
+    action: select
+    selector: '#vendor-trigger'
+    values:
+      - 施耐德
+    option_selector: '[role="option"]'
+  - id: filter-chips
+    action: expect_count
+    selector: .ant4-select-selection-item
+    min: 2
+  - id: rows-vendor
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(5)
+    allowed:
+      - 施耐德

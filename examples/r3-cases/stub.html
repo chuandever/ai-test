@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>老化分析桩页面</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; font-size: 13px; }
+  th { cursor: pointer; background: #fafafa; }
+  .ant4-checkbox { display: inline-block; width: 14px; height: 14px; border: 1px solid #999; cursor: pointer; }
+  .ant4-checkbox-checked { background: #1677ff; border-color: #1677ff; }
+  .ant4-table-row-selected { background: #e6f4ff; }
+  .conf-icon { display: inline-flex; gap: 2px; vertical-align: middle; margin-right: 6px; }
+  .conf-icon .seg { width: 4px; height: 10px; background: #d9d9d9; display: inline-block; }
+  .conf-icon .seg.on { background: #52c41a; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .ant4-tooltip { display: none; position: absolute; background: #333; color: #fff; padding: 4px 8px; font-size: 12px; }
+  .ant4-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.35); }
+  .ant4-modal.open { display: block; }
+  .ant4-modal-body { background: #fff; width: 420px; margin: 80px auto; padding: 16px; }
+  .ant4-select-selection-item { display: inline-block; background: #f0f0f0; padding: 2px 8px; margin-right: 4px; }
+  .dropdown { display: none; position: absolute; background: #fff; border: 1px solid #ddd; z-index: 5; }
+  .dropdown.open { display: block; }
+  .dropdown [role=option] { padding: 4px 10px; cursor: pointer; }
+  .dropdown [role=option].selected { background: #e6f4ff; }
+  .ant4-pagination-next { display: inline-block; padding: 2px 8px; border: 1px solid #ddd; cursor: pointer; }
+  .ant4-pagination-next.ant4-pagination-disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+<h2>老化分析</h2>
+<div>
+  <select id="asset-trigger-wrap" style="display:none"></select>
+  <span id="asset-trigger" role="button">资产名称</span>
+  <span id="vendor-trigger" role="button">生产厂家</span>
+  <span id="model-trigger" role="button">断路器型号</span>
+  <div id="vendor-dropdown" class="dropdown" data-for="vendor"><span role="option" data-value="施耐德">施耐德</span><span role="option" data-value="ABB">ABB</span></div>
+  <div id="model-dropdown" class="dropdown" data-for="model"><span role="option" data-value="Compact NSX">Compact NSX</span><span role="option" data-value="iC65">iC65</span></div>
+  <div id="asset-dropdown" class="dropdown" data-for="asset"><span role="option" data-value="低压L3 低压区域/低压厂站/1#进线柜">低压L3 低压区域/低压厂站/1#进线柜</span><span role="option" data-value="低压L1 低压区域/低压厂站/1#进线柜">低压L1 低压区域/低压厂站/1#进线柜</span></div>
+  <div id="chips"></div>
+  <button class="poae-table__header-reset" type="button">重置</button>
+  <button class="aging-analyse__correction" type="button" disabled>寿命修正</button>
+  <button class="aging-analyse__card-body-summary-bar-export" type="button">导出健康报告</button>
+</div>
+<div class="ant4-tooltip">请勾选数据后操作</div>
+<table class="ant4-table">
+  <thead>
+    <tr>
+      <th></th>
+      <th>老化排名</th>
+      <th>设备老化率</th>
+      <th>资产名称</th>
+      <th>生产厂家</th>
+      <th>断路器型号</th>
+      <th>置信度</th>
+      <th>操作</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+<div>
+  <span class="ant4-pagination-total-text"></span>
+  <span class="ant4-pagination-next">下一页</span>
+</div>
+
+<div class="ant4-modal" id="correction-modal">
+  <div class="ant4-modal-body">
+    <div id="auth-step">
+      <label>账号 <input id="auth-user" /></label>
+      <label>口令 <input id="auth-pass" type="password" /></label>
+      <button id="auth-submit" type="button">确定</button>
+    </div>
+    <div id="rate-step" style="display:none">
+      <label>修正值 <input id="rate" value="0" /></label>
+      <span class="ant4-input-number-handler-up">▲</span>
+      <span class="ant4-input-number-handler-down">▼</span>
+      <button id="rate-confirm" type="button">提交</button>
+    </div>
+    <button class="ant4-btn-default" type="button">取消</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  const params = new URLSearchParams(location.search);
+  for (const [key, value] of new URLSearchParams(window.R3_VARIANT || '')) params.set(key, value);
+  const vendorsSingle = params.get('vendors') === 'single';
+  const modelsSingle = params.get('models') === 'single';
+  const tiersLimited = params.get('tiers') === '2';
+  const pageSize = Number(params.get('page_size') || 5);
+
+  const seed = [
+    ['0.28', '低压L1 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
+    ['0.13', '低压L2 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
+    ['0.01', '低压L3 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 2],
+    ['0.00', '低压L4 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 2],
+    ['0.05', '低压L5 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 1],
+    ['0.07', '低压L6 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 1],
+    ['0.10', '低压L7 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
+    ['0.15', '低压L8 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 2],
+    ['0.20', '低压L9 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 1],
+    ['0.25', '低压L10 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
+    ['-', '低压L11 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 0],
+    ['-', '低压L12 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 0],
+  ];
+
+  let rows = seed.map((item, index) => ({
+    key: index + 1,
+    aging: item[0],
+    asset: item[1],
+    vendor: vendorsSingle ? '施耐德' : item[2],
+    model: modelsSingle ? 'Compact NSX' : item[3],
+    level: tiersLimited && item[4] === 2 ? 1 : item[4],
+  }));
+
+  let agingDir = 'desc';   // 默认降序
+  let confDir = null;      // 置信度列首次进入排序态为升序
+  let page = 1;
+  const selected = new Set();
+  const filters = { vendor: new Set(), model: new Set(), asset: new Set() };
+  const tierLabel = { 3: '高', 2: '中', 1: '低', 0: '未标注' };
+
+  const tbody = document.querySelector('tbody');
+  const chips = document.getElementById('chips');
+  const next = document.querySelector('.ant4-pagination-next');
+  const total = document.querySelector('.ant4-pagination-total-text');
+  const correction = document.querySelector('.aging-analyse__correction');
+
+  function numeric(value) {
+    const parsed = Number(String(value).replace('%', '').trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function filtered() {
+    return rows.filter((row) => {
+      if (filters.vendor.size && !filters.vendor.has(row.vendor)) return false;
+      if (filters.model.size && !filters.model.has(row.model)) return false;
+      if (filters.asset.size && !filters.asset.has(row.asset)) return false;
+      return true;
+    });
+  }
+
+  function sorted(list) {
+    const copy = [...list];
+    if (agingDir) {
+      copy.sort((a, b) => {
+        const left = numeric(a.aging);
+        const right = numeric(b.aging);
+        if (left === null && right === null) return 0;
+        if (left === null) return 1;
+        if (right === null) return 1;
+        return agingDir === 'asc' ? left - right : right - left;
+      });
+    } else if (confDir) {
+      copy.sort((a, b) => {
+        const left = a.level === 0 ? 99 : a.level;
+        const right = b.level === 0 ? 99 : b.level;
+        return confDir === 'asc' ? left - right : right - left;
+      });
+    }
+    return copy;
+  }
+
+  function render() {
+    const list = sorted(filtered());
+    const pages = Math.max(1, Math.ceil(list.length / pageSize));
+    if (page > pages) page = pages;
+    const start = (page - 1) * pageSize;
+    const slice = list.slice(start, start + pageSize);
+    tbody.innerHTML = '';
+    for (const row of slice) {
+      const tr = document.createElement('tr');
+      tr.className = 'ant4-table-row' + (selected.has(row.key) ? ' ant4-table-row-selected' : '');
+      tr.innerHTML =
+        '<td><span class="ant4-checkbox' + (selected.has(row.key) ? ' ant4-checkbox-checked' : '') + '" data-key="' + row.key + '"></span></td>' +
+        '<td>' + (rows.indexOf(row) + 1) + '</td>' +
+        '<td>' + row.aging + '</td>' +
+        '<td>' + row.asset + '</td>' +
+        '<td>' + row.vendor + '</td>' +
+        '<td>' + row.model + '</td>' +
+        '<td><span class="conf-icon">' +
+        [0, 1, 2].map((index) => '<span class="seg' + (index < Math.min(row.level, 3) ? ' on' : '') + '"></span>').join('') +
+        '</span><span class="conf-label">' + (tierLabel[row.level] || '未标注') + '</span></td>' +
+        '<td>-</td>';
+      tbody.appendChild(tr);
+    }
+    total.textContent = '共 ' + list.length + ' 条';
+    next.classList.toggle('ant4-pagination-disabled', page >= pages);
+    next.setAttribute('aria-disabled', page >= pages ? 'true' : 'false');
+    chips.innerHTML = [...filters.vendor, ...filters.model, ...filters.asset]
+      .map((value) => '<span class="ant4-select-selection-item">' + value + '</span>')
+      .join('');
+    correction.disabled = selected.size === 0;
+  }
+
+  tbody.addEventListener('click', (event) => {
+    const box = event.target.closest('.ant4-checkbox');
+    if (!box) return;
+    const key = Number(box.dataset.key);
+    if (selected.has(key)) selected.delete(key); else selected.add(key);
+    render();
+  });
+
+  document.querySelector('.ant4-table thead').addEventListener('click', (event) => {
+    const cell = event.target.closest('th');
+    if (!cell) return;
+    const index = Array.from(cell.parentElement.children).indexOf(cell);
+    if (index === 2) {
+      agingDir = agingDir === 'desc' ? 'asc' : 'desc';
+      confDir = null;
+      page = 1;
+      render();
+    } else if (index === 6) {
+      confDir = confDir === null || confDir === 'desc' ? 'asc' : 'desc';
+      agingDir = null;
+      page = 1;
+      render();
+    }
+  });
+
+  for (const trigger of ['vendor', 'model', 'asset']) {
+    const button = document.getElementById(trigger + '-trigger');
+    const dropdown = document.getElementById(trigger + '-dropdown');
+    button.addEventListener('click', () => {
+      for (const other of document.querySelectorAll('.dropdown')) {
+        if (other !== dropdown) other.classList.remove('open');
+      }
+      dropdown.classList.toggle('open');
+    });
+    dropdown.addEventListener('click', (event) => {
+      const option = event.target.closest('[role=option]');
+      if (!option) return;
+      const value = option.dataset.value;
+      if (filters[trigger].has(value)) filters[trigger].delete(value); else filters[trigger].add(value);
+      option.classList.toggle('selected');
+      page = 1;
+      render();
+    });
+  }
+
+  document.querySelector('.poae-table__header-reset').addEventListener('click', () => {
+    filters.vendor.clear();
+    filters.model.clear();
+    filters.asset.clear();
+    selected.clear();
+    for (const option of document.querySelectorAll('[role=option]')) option.classList.remove('selected');
+    page = 1;
+    render();
+  });
+
+  next.addEventListener('click', () => {
+    if (next.classList.contains('ant4-pagination-disabled')) return;
+    page += 1;
+    render();
+  });
+
+  document.querySelector('.ant4-tooltip').style.display = 'none';
+  correction.addEventListener('mouseenter', () => {
+    if (correction.disabled) document.querySelector('.ant4-tooltip').style.display = 'block';
+  });
+  correction.addEventListener('mouseleave', () => {
+    document.querySelector('.ant4-tooltip').style.display = 'none';
+  });
+
+  const modal = document.getElementById('correction-modal');
+  correction.addEventListener('click', () => {
+    if (correction.disabled) return;
+    document.getElementById('auth-step').style.display = 'block';
+    document.getElementById('rate-step').style.display = 'none';
+    modal.classList.add('open');
+  });
+  document.getElementById('auth-submit').addEventListener('click', () => {
+    const user = document.getElementById('auth-user').value;
+    const pass = document.getElementById('auth-pass').value;
+    if (!user || !pass) return;
+    document.getElementById('auth-step').style.display = 'none';
+    const step = document.getElementById('rate-step');
+    step.style.display = 'block';
+    document.getElementById('rate').value = '0';
+  });
+  modal.querySelector('.ant4-btn-default').addEventListener('click', () => {
+    modal.classList.remove('open');
+  });
+
+  const rate = document.getElementById('rate');
+  const clamp = () => {
+    const value = Math.round(Number(rate.value));
+    rate.value = String(Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0);
+  };
+  document.querySelector('.ant4-input-number-handler-up').addEventListener('click', () => {
+    const value = Math.min(100, Math.max(0, Math.round(Number(rate.value) || 0) + 1));
+    rate.value = String(value);
+  });
+  document.querySelector('.ant4-input-number-handler-down').addEventListener('click', () => {
+    const value = Math.min(100, Math.max(0, Math.round(Number(rate.value) || 0) - 1));
+    rate.value = String(value);
+  });
+  rate.addEventListener('blur', clamp);
+  rate.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab' || event.key === 'Enter') clamp();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

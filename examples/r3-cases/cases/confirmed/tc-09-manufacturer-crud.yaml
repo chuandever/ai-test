@@ -1,0 +1,52 @@
+schema: aitest/case@1
+id: r3-tc-09-manufacturer-crud
+title: tc-09 资产模型编辑厂家后筛选下拉的增/改/删反映
+description: 写用例；只读轮在首个写步骤之前整条收口为 out_of_phase_write。
+write: true
+expected_items:
+  - id: e-add-vendor
+    description: 在资产模型中新增厂家后，筛选下拉出现该厂家
+    criterion: machine
+    step_ids: [add-vendor]
+  - id: e-modify-vendor
+    description: 修改厂家名称后，筛选下拉同步更新
+    criterion: machine
+    step_ids: [modify-vendor]
+  - id: e-delete-vendor
+    description: 删除厂家后，筛选下拉不再出现该厂家
+    criterion: machine
+    step_ids: [delete-vendor]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: open-asset-model
+    action: click
+    selector: '#asset-model-link'
+  - id: add-vendor
+    action: fill
+    selector: '#vendor-name'
+    value: 新增厂家
+    write: true
+  - id: save-add
+    action: click
+    selector: '#vendor-save'
+    write: true
+  - id: modify-vendor
+    action: fill
+    selector: '#vendor-name'
+    value: 修改后的厂家
+    write: true
+  - id: delete-vendor
+    action: click
+    selector: '#vendor-delete'
+    write: true
+  - id: verify-filter
+    action: select
+    selector: '#vendor-trigger'
+    text: 修改后的厂家
+    option_selector: '[role="option"]'

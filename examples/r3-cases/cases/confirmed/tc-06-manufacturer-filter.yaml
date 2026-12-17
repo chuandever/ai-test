@@ -1,0 +1,47 @@
+schema: aitest/case@1
+id: r3-tc-06-manufacturer-filter
+title: tc-06 生产厂家下拉多选筛选
+description: 依据 T-R3-06；先确认厂家列有区分力，再勾选并逐行核对取值属于勾选集。
+read_only: true
+expected_items:
+  - id: e-vendor-distinct
+    description: 生产厂家列至少有两个不同取值，筛选才具区分力
+    criterion: machine
+    step_ids: [vendor-distinct]
+  - id: e-chip-readback
+    description: 勾选后出现 1 个厂家筛选 chip
+    criterion: machine
+    step_ids: [vendor-chips]
+  - id: e-rows-vendor
+    description: 筛选后每一行的生产厂家都属于勾选集
+    criterion: machine
+    step_ids: [rows-vendor]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: vendor-distinct
+    action: assert_data_distinct
+    selector: .ant4-table tbody tr.ant4-table-row td:nth-child(5)
+    min_distinct: 2
+    data_gate: not_distinct
+  - id: select-vendor
+    action: select
+    selector: '#vendor-trigger'
+    values:
+      - 施耐德
+    option_selector: '[role="option"]'
+  - id: vendor-chips
+    action: expect_count
+    selector: .ant4-select-selection-item
+    equals: 1
+  - id: rows-vendor
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(5)
+    allowed:
+      - 施耐德

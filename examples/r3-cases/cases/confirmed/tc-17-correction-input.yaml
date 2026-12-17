@@ -1,0 +1,167 @@
+schema: aitest/case@1
+id: r3-tc-17-correction-input
+title: tc-17 寿命修正输入框：默认 0、箭头、手动输入、0/100 边界、失焦钳制
+description: 依据 T-R3-17；边界一律用点击后取值不变证明，不用 disabled 样式代替。
+read_only: true
+expected_items:
+  - id: e-default-zero
+    description: 输入框默认值为 0
+    criterion: machine
+    step_ids: [default-zero]
+  - id: e-arrow-up
+    description: 0 时点击上箭头数值变为 1
+    criterion: machine
+    step_ids: [after-up]
+  - id: e-down-at-zero
+    description: 0 时点击下箭头后取值仍为 0
+    criterion: machine
+    step_ids: [still-zero]
+  - id: e-manual-input
+    description: 清空后键入 5、0，失焦回读为 50
+    criterion: machine
+    step_ids: [read-50]
+  - id: e-up-at-hundred
+    description: 100 时点击上箭头后取值仍为 100
+    criterion: machine
+    step_ids: [still-100]
+  - id: e-negative-clamp
+    description: 输入 −5 失焦后取值钳制为 0
+    criterion: machine
+    step_ids: [read-negative]
+  - id: e-over-clamp
+    description: 输入 101 失焦后取值钳制为 100
+    criterion: machine
+    step_ids: [read-over]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: select-row
+    action: click
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(2) .ant4-checkbox
+  - id: row-checked
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(2) .ant4-checkbox-checked
+    equals: 1
+  - id: open-correction
+    action: click
+    selector: .aging-analyse__correction:visible
+  - id: dialog-visible
+    action: expect_visible
+    selector: .ant4-modal
+  - id: auth
+    action: auth_prompt
+    username_selector: '#auth-user'
+    password_selector: '#auth-pass'
+    submit_selector: '#auth-submit'
+    username_ref: env:AITEST_USER
+    password_ref: env:AITEST_PASS
+    success_selector: '#rate'
+  - id: default-zero
+    action: expect_value
+    selector: '#rate'
+    equals: '0'
+  - id: click-down-at-zero
+    action: click
+    selector: .ant4-input-number-handler-down
+  - id: still-zero
+    action: expect_value
+    selector: '#rate'
+    equals: '0'
+  - id: click-up
+    action: click
+    selector: .ant4-input-number-handler-up
+  - id: after-up
+    action: expect_value
+    selector: '#rate'
+    equals: '1'
+  - id: clear-input
+    action: fill
+    selector: '#rate'
+    value: ''
+  - id: clear-read
+    action: expect_value
+    selector: '#rate'
+    equals: ''
+  - id: type-five
+    action: press
+    key: '5'
+    selector: '#rate'
+  - id: after-five
+    action: expect_value
+    selector: '#rate'
+    equals: '5'
+  - id: type-zero
+    action: press
+    key: '0'
+    selector: '#rate'
+  - id: after-zero
+    action: expect_value
+    selector: '#rate'
+    equals: '50'
+  - id: blur-50
+    action: press
+    key: Tab
+    selector: '#rate'
+  - id: read-50
+    action: expect_value
+    selector: '#rate'
+    equals: '50'
+  - id: type-100
+    action: fill
+    selector: '#rate'
+    value: '100'
+  - id: after-100
+    action: expect_value
+    selector: '#rate'
+    equals: '100'
+  - id: click-up-at-100
+    action: click
+    selector: .ant4-input-number-handler-up
+  - id: still-100
+    action: expect_value
+    selector: '#rate'
+    equals: '100'
+  - id: type-negative
+    action: fill
+    selector: '#rate'
+    value: '-5'
+  - id: after-negative
+    action: expect_value
+    selector: '#rate'
+    equals: '-5'
+  - id: blur-negative
+    action: press
+    key: Tab
+    selector: '#rate'
+  - id: read-negative
+    action: expect_value
+    selector: '#rate'
+    equals: '0'
+  - id: type-over
+    action: fill
+    selector: '#rate'
+    value: '101'
+  - id: after-over
+    action: expect_value
+    selector: '#rate'
+    equals: '101'
+  - id: blur-over
+    action: press
+    key: Tab
+    selector: '#rate'
+  - id: read-over
+    action: expect_value
+    selector: '#rate'
+    equals: '100'
+  - id: close-dialog
+    action: click
+    selector: '.ant4-modal button.ant4-btn-default'
+  - id: closed
+    action: expect_count
+    selector: '#rate:visible'
+    equals: 0

@@ -1,0 +1,69 @@
+schema: aitest/case@1
+id: r3-tc-11-correction-button
+title: tc-11 老化修正按钮：置灰、悬停提示、勾选后可用
+description: 依据 T-R3-11；置灰态用强制点击后的状态与请求证据判定，勾选后补高亮断言。
+read_only: true
+expected_items:
+  - id: e-disabled
+    description: 未勾选时修正按钮置灰，强制点击不弹窗且无新增修正请求
+    criterion: machine
+    step_ids: [button-disabled, no-dialog, no-request]
+  - id: e-hover-tip
+    description: 悬停置灰按钮显示提示"请勾选数据后操作"
+    criterion: machine
+    step_ids: [hover-tip]
+  - id: e-highlight
+    description: 勾选数据行后该行出现选中高亮
+    criterion: machine
+    step_ids: [row-highlight]
+  - id: e-enabled
+    description: 勾选数据行后修正按钮可用
+    criterion: machine
+    step_ids: [button-enabled]
+steps:
+  - id: open-aging
+    action: goto
+    path: /aging
+  - id: rows-loaded
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row
+    min: 1
+  - id: button-disabled
+    action: expect_count
+    selector: .aging-analyse__correction:visible:disabled
+    equals: 1
+  - id: click-disabled
+    action: click
+    selector: .aging-analyse__correction:visible
+    force: true
+  - id: no-dialog
+    action: expect_count
+    selector: .ant4-modal.open
+    equals: 0
+  - id: no-request
+    action: expect_no_request
+    url_contains: /correction
+    window_ms: 500
+  - id: hover-button
+    action: hover
+    selector: .aging-analyse__correction:visible
+    tooltip_selector: .ant4-tooltip
+  - id: hover-tip
+    action: expect_text
+    selector: .ant4-tooltip
+    equals: 请勾选数据后操作
+  - id: select-row
+    action: click
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(3) .ant4-checkbox
+  - id: row-checked
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(3) .ant4-checkbox-checked
+    equals: 1
+  - id: row-highlight
+    action: expect_count
+    selector: .ant4-table tbody tr.ant4-table-row:nth-child(3).ant4-table-row-selected
+    equals: 1
+  - id: button-enabled
+    action: expect_count
+    selector: .aging-analyse__correction:visible:not(:disabled)
+    equals: 1

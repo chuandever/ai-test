@@ -1,0 +1,331 @@
+{
+  "run_id": "r3-fixture-tc-04-confidence-icons-all-tiers",
+  "kind": "case",
+  "project": "r3cases",
+  "started_at": "2026-12-17T04:10:54.215Z",
+  "finished_at": "2026-12-17T04:12:34.798Z",
+  "status": "passed",
+  "state": {
+    "value": "unknown",
+    "source": "unknown"
+  },
+  "environment": {
+    "id": "local",
+    "base_url": "http://127.0.0.1:43313"
+  },
+  "version": {
+    "tool": "0.5.3",
+    "sources": [],
+    "environment": "http://127.0.0.1:43313"
+  },
+  "tool_version": "0.5.3",
+  "resource_hash": {
+    "algorithm": "sha256",
+    "scope": "snapshot+requests",
+    "value": "53481394e11eebdd1b62a909703bf33036b315a0a1122a27d45cad5c0c570950"
+  },
+  "summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "blocked": 0,
+    "unverified": 0,
+    "blocked_by_category": {}
+  },
+  "case": {
+    "id": "r3-tc-04-confidence-icons",
+    "title": "tc-04 置信度图标：高 3 格、中 2 格、低 1 格，未知档单列",
+    "file": "cases/confirmed/tc-04-confidence-icons.yaml",
+    "read_only": true
+  },
+  "steps": [
+    {
+      "index": 1,
+      "id": "open-aging",
+      "action": "goto",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:54.215Z",
+      "duration_ms": 532,
+      "target": "goto /aging",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "url": "http://127.0.0.1:43313/aging"
+      }
+    },
+    {
+      "index": 2,
+      "id": "rows-loaded",
+      "action": "expect_count",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:54.747Z",
+      "duration_ms": 24,
+      "target": "expect_count .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "count",
+          "expected": "不少于 1",
+          "actual": "5",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row",
+          "attempts": 1,
+          "elapsed_ms": 23
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "count": 5
+      }
+    },
+    {
+      "index": 3,
+      "id": "three-tiers-present",
+      "action": "assert_data_distinct",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:54.771Z",
+      "duration_ms": 16,
+      "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+      "assertions": [
+        {
+          "kind": "dataDistinct",
+          "expected": "档位齐全：高 / 中 / 低",
+          "actual": "缺少 0 档（无），已知 高 / 低 / 中",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+        "row_count": 5,
+        "distinct_count": 3,
+        "samples": [
+          "高",
+          "低",
+          "中"
+        ],
+        "data_gate": "missing_tier",
+        "tiers": [
+          "高",
+          "中",
+          "低"
+        ],
+        "missing_tiers": []
+      }
+    },
+    {
+      "index": 4,
+      "id": "icon-segments",
+      "action": "assert_row_pattern",
+      "status": "passed",
+      "started_at": "2026-12-17T04:10:54.787Z",
+      "duration_ms": 100011,
+      "target": "assert_row_pattern",
+      "assertions": [
+        {
+          "kind": "rowIconPattern",
+          "expected": "高=3 格 / 中=2 格 / 低=1 格",
+          "actual": "5 行一致；未知档 5 行",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "row_selector": ".ant4-table tbody tr.ant4-table-row",
+        "cell_selector": ".conf-icon .seg.on",
+        "rows": [
+          {
+            "index": 1,
+            "label": "",
+            "segments": 3
+          },
+          {
+            "index": 2,
+            "label": "",
+            "segments": 3
+          },
+          {
+            "index": 3,
+            "label": "",
+            "segments": 1
+          },
+          {
+            "index": 4,
+            "label": "",
+            "segments": 2
+          },
+          {
+            "index": 5,
+            "label": "",
+            "segments": 3
+          }
+        ],
+        "expected_tiers": {
+          "高": 3,
+          "中": 2,
+          "低": 1
+        },
+        "unknown_rows": [
+          {
+            "index": 1,
+            "label": ""
+          },
+          {
+            "index": 2,
+            "label": ""
+          },
+          {
+            "index": 3,
+            "label": ""
+          },
+          {
+            "index": 4,
+            "label": ""
+          },
+          {
+            "index": 5,
+            "label": ""
+          }
+        ],
+        "mismatches": []
+      }
+    }
+  ],
+  "blockers": [],
+  "secondary_blockers": [],
+  "policy": {
+    "session_patterns": [],
+    "auth_post_patterns": [],
+    "read_post_patterns": []
+  },
+  "evidence_dir": "",
+  "audit_file": "",
+  "verification": {
+    "mode": "strict",
+    "expected_items_declared": 2,
+    "expected_items": [
+      {
+        "id": "e-tiers-present",
+        "description": "置信度列同时存在高、中、低三个档位",
+        "criterion": "machine",
+        "step_ids": [
+          "three-tiers-present"
+        ],
+        "assertions": [
+          {
+            "kind": "dataDistinct",
+            "expected": "档位齐全：高 / 中 / 低",
+            "actual": "缺少 0 档（无），已知 高 / 低 / 中",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)"
+          }
+        ],
+        "readback": {
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(7)",
+          "row_count": 5,
+          "distinct_count": 3,
+          "samples": [
+            "高",
+            "低",
+            "中"
+          ],
+          "data_gate": "missing_tier",
+          "tiers": [
+            "高",
+            "中",
+            "低"
+          ],
+          "missing_tiers": []
+        },
+        "covered": true
+      },
+      {
+        "id": "e-icon-segments",
+        "description": "每行图标格数与置信度档位一致（高=3、中=2、低=1），未知档单列不判",
+        "criterion": "machine",
+        "step_ids": [
+          "icon-segments"
+        ],
+        "assertions": [
+          {
+            "kind": "rowIconPattern",
+            "expected": "高=3 格 / 中=2 格 / 低=1 格",
+            "actual": "5 行一致；未知档 5 行",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row"
+          }
+        ],
+        "readback": {
+          "row_selector": ".ant4-table tbody tr.ant4-table-row",
+          "cell_selector": ".conf-icon .seg.on",
+          "rows": [
+            {
+              "index": 1,
+              "label": "",
+              "segments": 3
+            },
+            {
+              "index": 2,
+              "label": "",
+              "segments": 3
+            },
+            {
+              "index": 3,
+              "label": "",
+              "segments": 1
+            },
+            {
+              "index": 4,
+              "label": "",
+              "segments": 2
+            },
+            {
+              "index": 5,
+              "label": "",
+              "segments": 3
+            }
+          ],
+          "expected_tiers": {
+            "高": 3,
+            "中": 2,
+            "低": 1
+          },
+          "unknown_rows": [
+            {
+              "index": 1,
+              "label": ""
+            },
+            {
+              "index": 2,
+              "label": ""
+            },
+            {
+              "index": 3,
+              "label": ""
+            },
+            {
+              "index": 4,
+              "label": ""
+            },
+            {
+              "index": 5,
+              "label": ""
+            }
+          ],
+          "mismatches": []
+        },
+        "covered": true
+      }
+    ],
+    "expected_coverage": {
+      "total": 2,
+      "covered": 2,
+      "uncovered": []
+    },
+    "evidence_gaps": [],
+    "warnings": [],
+    "forced_status": false
+  },
+  "failure_policy": "stop"
+}

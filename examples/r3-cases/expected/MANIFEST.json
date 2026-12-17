@@ -1,0 +1,138 @@
+{
+  "generated_at": "2026-12-17T04:12:49.539Z",
+  "base_url": "http://127.0.0.1:43313",
+  "runs": [
+    {
+      "id": "r3-tc-01-aging-sort",
+      "name": "default",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-03-confidence-sort",
+      "name": "default",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-04-confidence-icons",
+      "name": "all-tiers",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-04-confidence-icons",
+      "name": "missing-tier",
+      "status": "blocked",
+      "reason": "data_missing_tier"
+    },
+    {
+      "id": "r3-tc-05-aging-vs-asset-model",
+      "name": "capability-missing",
+      "status": "blocked",
+      "reason": "capability_missing:cross_source_compare"
+    },
+    {
+      "id": "r3-tc-06-manufacturer-filter",
+      "name": "positive",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-06-manufacturer-filter",
+      "name": "single-vendor",
+      "status": "blocked",
+      "reason": "data_not_distinct"
+    },
+    {
+      "id": "r3-tc-07-manufacturer-model-filter",
+      "name": "positive",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-07-manufacturer-model-filter",
+      "name": "single-model",
+      "status": "blocked",
+      "reason": "data_not_distinct"
+    },
+    {
+      "id": "r3-tc-08-asset-manufacturer-filter",
+      "name": "positive",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-08-asset-manufacturer-filter",
+      "name": "single-vendor",
+      "status": "blocked",
+      "reason": "data_not_distinct"
+    },
+    {
+      "id": "r3-tc-09-manufacturer-crud",
+      "name": "out-of-phase-write",
+      "status": "blocked",
+      "reason": "out_of_phase_write"
+    },
+    {
+      "id": "r3-tc-10-filter-reset",
+      "name": "reset-blocked",
+      "status": "blocked",
+      "reason": "write_guard"
+    },
+    {
+      "id": "r3-tc-10-filter-reset",
+      "name": "reset-allowed",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-11-correction-button",
+      "name": "default",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-12-theme-color",
+      "name": "out-of-phase-write",
+      "status": "blocked",
+      "reason": "out_of_phase_write"
+    },
+    {
+      "id": "r3-tc-14-correction-plus10",
+      "name": "out-of-phase-write",
+      "status": "blocked",
+      "reason": "out_of_phase_write"
+    },
+    {
+      "id": "r3-tc-15-correction-minus10",
+      "name": "out-of-phase-write",
+      "status": "blocked",
+      "reason": "out_of_phase_write"
+    },
+    {
+      "id": "r3-tc-16-cancel-correction",
+      "name": "capability-missing",
+      "status": "blocked",
+      "reason": "capability_missing:temporal_compare"
+    },
+    {
+      "id": "r3-tc-17-correction-input",
+      "name": "default",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-18-over-limit",
+      "name": "out-of-phase-write",
+      "status": "blocked",
+      "reason": "out_of_phase_write"
+    },
+    {
+      "id": "r3-tc-19-health-report",
+      "name": "out-of-phase-write",
+      "status": "blocked",
+      "reason": "out_of_phase_write"
+    }
+  ]
+}
