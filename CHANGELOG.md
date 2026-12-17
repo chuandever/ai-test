@@ -1,5 +1,35 @@
 # 变更记录
 
+## v0.6.0（2026-12-17）
+
+按 baseline-v24 / T-R3-v3 补齐判定出口并重写 17 条只读用例；不放宽只读守卫，不新增真实写能力。
+
+### 新增能力出口
+
+- **`requires` 能力声明**：用例可声明 `cell_series_read`、`icon_segment_read`、`cross_source_compare`、`temporal_compare`、`trend_compare`、`export_read`；执行前对账能力注册表，缺任一能力时整条用例在第一步之前收口为 `blocked:tool / capability_missing:<code>`，不执行后续步骤；未登记能力名按校验错误拒绝。
+- **`write: true` / `phase: 2` 阶段声明**：用例级或步骤级声明写动作后，只读轮在写步骤执行之前整条收口为 `blocked:tool / out_of_phase_write`，运行期仍不发出写请求；`read_only: false` 必须与写声明同时出现。
+- **`assert_series_order`**：整列序列读取（含跨页合并）、`asc|desc|non-increasing|non-decreasing`、空值 `first|last|exclude`、未知档 `fail|exclude`、`value_map` 档位映射与 `compare_to` 状态多重集/换序比对；读不到整列时收口为 `capability_missing:cell_series_read`。
+- **`assert_row_pattern`**：按行读取图标格数并与档位文案比对；读不到时收口为 `capability_missing:icon_segment_read`。
+- **`assert_rows_in_set` / `assert_row_set`**：逐行取值集合校验与重置前后行集合比对。
+- **`expect_no_request`**：交互窗口内的匹配请求计数；未开启响应捕获时按工具能力缺失收口，不用空采样证明“无请求”。
+
+### 原因码
+
+- 数据门禁拆分为 `data_not_backfilled`、`data_not_distinct`、`data_missing_tier`、`data_missing_threshold`；不再产出笼统的 `data_insufficient`。
+- 账号来源支持 `data:<角色>#username|password`：清单缺少角色时产出 `blocked:data / data_missing_account`；`env:` 未配置仍为 `blocked:environment / credentials_missing`；清单未加载按配置错误处理，不猜成数据缺失。
+
+### 统计与报告
+
+- 执行期已失败时，未覆盖预期项不再推成 `primary_blocker`，改记 `verification.unverified`，`summary.unverified` 同步计数。
+- `blocked_by_category` 只统计真正进入 blocked 的步骤；分类合计与 `blocked` 不一致时拒绝出报告。
+- `report.md` 摘要增加“未判定”一行与未判定预期项清单。
+
+### 用例与夹具
+
+- `examples/r3-cases/cases/confirmed/` 重建 17 条用例（tc-01/03/04/05/06/07/08/09/10/11/12/14/15/16/17/18/19），每条声明 `expected_items` 并绑定真实步骤。
+- `examples/r3-cases/expected/` 提供每条用例的本地桩页面运行结果，覆盖能力缺失、阶段外写、数据缺口与正常通过分支。
+- 新增 `scripts/r3-fixtures.mjs` 与 `examples/r3-cases/server.mjs`，可在不访问内网的前提下重放夹具。
+
 ## v0.5.3（2026-12-17）
 
 仅展示层与测试补齐，判定逻辑无行为变化；不新增原因码，不放宽守卫。
