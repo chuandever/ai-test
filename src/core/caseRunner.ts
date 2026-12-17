@@ -26,6 +26,11 @@ import {
   normalizeBlocker,
   splitBlockers,
 } from './blocked.js';
+import {
+  CASE_CAPABILITIES,
+  isCaseCapability,
+  missingCapabilities,
+} from './caseCapabilities.js';
 import { isSecretRef, resolveSecretRef } from './secrets.js';
 import { parseDocument } from './document.js';
 import type {
@@ -71,6 +76,11 @@ export const CASE_ACTIONS = [
   'expect_count',
   'expect_url',
   'assert_data_distinct',
+  'assert_series_order',
+  'assert_row_pattern',
+  'assert_rows_in_set',
+  'assert_row_set',
+  'expect_no_request',
   'http_get',
   'wait_for_response',
   'expect_response',
@@ -89,6 +99,51 @@ export interface PageQuery {
   visible: boolean;
   text: string;
   count: number;
+}
+
+/** 整列序列读取：跨页合并后的完整读数。 */
+export interface SeriesReadInput {
+  selector: string;
+  /** 每页行数；声明后按翻页读取全部数据行。 */
+  page_size?: number;
+  /** 下一页控件；与 page_size 同时声明才会翻页。 */
+  next_selector?: string;
+  /** 总数文本（可选）；用于核对页数与总数是否一致。 */
+  total_selector?: string;
+  max_pages?: number;
+}
+
+export interface SeriesRow {
+  index: number;
+  page: number;
+  raw: string;
+}
+
+export interface SeriesReadOutcome {
+  rows: SeriesRow[];
+  pages: number;
+  rows_per_page: number[];
+  page_size?: number;
+  total_observed?: number;
+  total_mismatch?: boolean;
+}
+
+/** 行内图标格数读取：按行给出档位文案与格数。 */
+export interface RowPatternInput {
+  row_selector: string;
+  cell_selector: string;
+  label_selector?: string;
+}
+
+export interface RowPatternRow {
+  index: number;
+  label: string;
+  segments: number;
+  raw?: string;
+}
+
+export interface RowPatternOutcome {
+  rows: RowPatternRow[];
 }
 
 export interface HttpResponse {
@@ -200,6 +255,12 @@ export interface CaseDriver {
   query: (selector: string) => Promise<PageQuery>;
   /** 批量读取同一选择器命中的文本，用于数据区分力探测。 */
   texts: (selector: string) => Promise<string[]>;
+  /** 整列序列读取；浏览器驱动实现，模拟驱动可省略（省略时按能力缺失收口）。 */
+  readSeries?: (input: SeriesReadInput) => Promise<SeriesReadOutcome>;
+  /** 行内图标格数读取；浏览器驱动实现，模拟驱动可省略。 */
+  readRowPatterns?: (input: RowPatternInput) => Promise<RowPatternOutcome>;
+  /** 指定窗口内匹配请求数；用于“点击无新增请求”类断言。 */
+  requestCount?: (matcher: ResponseMatcher, window?: ResponseWindow) => number;
   httpGet: (url: string) => Promise<HttpResponse>;
   /** 当前已捕获响应数量，用于限定 expect_response 的匹配窗口。 */
   responseMark?: () => number;
@@ -339,6 +400,11 @@ export function stepHasExpectation(step: CaseStep): boolean {
       'expect_file',
       'expect_document',
       'assert_data_distinct',
+      'assert_series_order',
+      'assert_row_pattern',
+      'assert_rows_in_set',
+      'assert_row_set',
+      'expect_no_request',
     ].includes(step.action)
   ) {
     return true;
@@ -811,8 +877,39 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
   const requirementIds = parseIdList(record.requirement_ids, 'requirement_ids', errors, '用例');
   const knowledgeRefs = parseIdList(record.knowledge_refs, 'knowledge_refs', errors, '用例');
   const readOnly = record.read_only;
-  if (readOnly !== undefined && readOnly !== true) {
-    errors.push('阶段一只支持只读用例，read_only 必须为 true（或省略）');
+  if (readOnly !== undefined && typeof readOnly !== 'boolean') {
+    errors.push('read_only 必须是布尔值');
+  }
+  const writeDeclared = record.write === true || record.phase === 2;
+  if (record.write !== undefined && typeof record.write !== 'boolean') {
+    errors.push('write 必须是布尔值');
+  }
+  if (record.phase !== undefined && record.phase !== 1 && record.phase !== 2) {
+    errors.push('phase 只能是 1 或 2');
+  }
+  if (writeDeclared && readOnly === true) {
+    errors.push('write: true / phase: 2 与 read_only: true 冲突：写用例不能同时声明只读');
+  }
+  if (!writeDeclared && readOnly === false) {
+    errors.push('read_only: false 必须同时声明 write: true 或 phase: 2');
+  }
+  const rawRequires = record.requires;
+  let requires: string[] | undefined;
+  if (rawRequires !== undefined) {
+    if (!Array.isArray(rawRequires) || rawRequires.some((item) => typeof item !== 'string')) {
+      errors.push(`requires 必须是能力名称数组（可选：${CASE_CAPABILITIES.join(', ')}）`);
+    } else {
+      const seen = new Set<string>();
+      for (const item of rawRequires as string[]) {
+        const name = item.trim();
+        if (!isCaseCapability(name)) {
+          errors.push(`requires 含未登记能力：${item}（可用：${CASE_CAPABILITIES.join(', ')}）`);
+          continue;
+        }
+        seen.add(name);
+      }
+      requires = [...seen];
+    }
   }
   const rawSteps = record.steps;
   if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
@@ -1046,6 +1143,31 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       if (minDistinct === undefined || minDistinct < 2) {
         errors.push(`步骤 ${stepId} 的 min_distinct 必须是不小于 2 的整数`);
       }
+      if (step.data_gate !== undefined) {
+        const gate = asString(step.data_gate);
+        if (
+          !gate ||
+          !['not_backfilled', 'not_distinct', 'missing_tier', 'missing_threshold'].includes(gate)
+        ) {
+          errors.push(
+            `步骤 ${stepId} 的 data_gate 只支持 not_backfilled、not_distinct、missing_tier、missing_threshold`,
+          );
+        } else {
+          step.data_gate = gate as CaseStep['data_gate'];
+        }
+      }
+      if (step.tiers !== undefined) {
+        const tiers = step.tiers;
+        if (!Array.isArray(tiers) || tiers.length === 0 || tiers.some((item) => !asString(item))) {
+          errors.push(`步骤 ${stepId} 的 tiers 必须是非空字符串数组`);
+        }
+        if (step.data_gate !== 'missing_tier') {
+          errors.push(`步骤 ${stepId} 的 tiers 只能与 data_gate: missing_tier 同时使用`);
+        }
+      }
+      if (step.data_gate === 'missing_tier' && step.tiers === undefined) {
+        errors.push(`步骤 ${stepId} 使用 data_gate: missing_tier 时必须声明 tiers`);
+      }
     }
     if (action === 'wait_for_response' || action === 'expect_response') {
       const hasMatcher =
@@ -1105,6 +1227,114 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
     if (stepRecord.data_probe !== undefined && stepRecord.data_precondition === undefined) {
       errors.push(`步骤 ${stepId} 的 data_probe 必须同时声明 data_precondition`);
     }
+    if (stepRecord.write !== undefined) {
+      if (typeof stepRecord.write !== 'boolean') {
+        errors.push(`步骤 ${stepId} 的 write 必须是布尔值`);
+      } else if (stepRecord.write) {
+        step.write = true;
+      }
+    }
+    if (action === 'assert_series_order') {
+      if (!asString(step.selector)) {
+        errors.push(`步骤 ${stepId} 需要 selector（列选择器）`);
+      }
+      const order = asString(step.order);
+      if (!order || !['asc', 'desc', 'non-increasing', 'non-decreasing'].includes(order)) {
+        errors.push(`步骤 ${stepId} 的 order 只支持 asc、desc、non-increasing、non-decreasing`);
+      }
+      const nulls = asString(step.nulls) ?? 'last';
+      if (!['first', 'last', 'exclude'].includes(nulls)) {
+        errors.push(`步骤 ${stepId} 的 nulls 只支持 first、last、exclude`);
+      }
+      const unknown = asString(step.unknown) ?? 'fail';
+      if (!['fail', 'exclude'].includes(unknown)) {
+        errors.push(`步骤 ${stepId} 的 unknown 只支持 fail、exclude`);
+      }
+      if (step.value_map !== undefined) {
+        const map = step.value_map;
+        if (!map || typeof map !== 'object' || Array.isArray(map)) {
+          errors.push(`步骤 ${stepId} 的 value_map 必须是“文案: 数值”的对象`);
+        } else if (Object.values(map as Record<string, unknown>).some((item) => typeof item !== 'number')) {
+          errors.push(`步骤 ${stepId} 的 value_map 取值必须是数字`);
+        }
+      }
+      for (const field of ['null_values', 'unknown_values']) {
+        if (step[field] !== undefined) {
+          const list = step[field];
+          if (!Array.isArray(list) || list.some((item) => typeof item !== 'string')) {
+            errors.push(`步骤 ${stepId} 的 ${field} 必须是字符串数组`);
+          }
+        }
+      }
+      for (const field of ['page_size', 'max_pages']) {
+        if (step[field] !== undefined) {
+          const value = asNumberValue(step[field]);
+          if (value === undefined || value < 1) {
+            errors.push(`步骤 ${stepId} 的 ${field} 必须是不小于 1 的整数`);
+          }
+        }
+      }
+      if (step.next_selector !== undefined && !asString(step.next_selector)) {
+        errors.push(`步骤 ${stepId} 的 next_selector 必须是非空字符串`);
+      }
+      if (step.compare_to !== undefined && !asString(step.compare_to)) {
+        errors.push(`步骤 ${stepId} 的 compare_to 必须是非空步骤 id`);
+      }
+      if (step.compare !== undefined && !['same_multiset', 'reordered'].includes(String(step.compare))) {
+        errors.push(`步骤 ${stepId} 的 compare 只支持 same_multiset、reordered`);
+      }
+    }
+    if (action === 'assert_row_pattern') {
+      if (!asString(step.row_selector) && !asString(step.selector)) {
+        errors.push(`步骤 ${stepId} 需要 row_selector（或 selector）`);
+      }
+      if (!asString(step.cell_selector)) {
+        errors.push(`步骤 ${stepId} 需要 cell_selector`);
+      }
+      if (step.expected_tiers !== undefined) {
+        const tiers = step.expected_tiers;
+        if (!tiers || typeof tiers !== 'object' || Array.isArray(tiers)) {
+          errors.push(`步骤 ${stepId} 的 expected_tiers 必须是“档位: 格数”的对象`);
+        } else if (Object.values(tiers as Record<string, unknown>).some((item) => typeof item !== 'number')) {
+          errors.push(`步骤 ${stepId} 的 expected_tiers 取值必须是数字`);
+        }
+      }
+    }
+    if (action === 'assert_rows_in_set') {
+      if (!asString(step.selector)) {
+        errors.push(`步骤 ${stepId} 需要 selector（行选择器）`);
+      }
+      if (!asString(step.cell_selector)) {
+        errors.push(`步骤 ${stepId} 需要 cell_selector`);
+      }
+      if (!Array.isArray(step.allowed) || step.allowed.length === 0 || step.allowed.some((item) => typeof item !== 'string')) {
+        errors.push(`步骤 ${stepId} 的 allowed 必须是非空字符串数组`);
+      }
+    }
+    if (action === 'assert_row_set') {
+      if (!asString(step.selector)) {
+        errors.push(`步骤 ${stepId} 需要 selector（行选择器）`);
+      }
+      const mode = asString(step.mode) ?? 'same';
+      if (!['capture', 'same', 'different'].includes(mode)) {
+        errors.push(`步骤 ${stepId} 的 mode 只支持 capture、same、different`);
+      }
+      if (mode !== 'capture' && !asString(step.compare_to)) {
+        errors.push(`步骤 ${stepId} 需要 compare_to（基线步骤 id）`);
+      }
+    }
+    if (action === 'expect_no_request') {
+      const hasMatcher = asString(step.url_contains) || asString(step.url_regex) || asString(step.interface);
+      if (!hasMatcher) {
+        errors.push(`步骤 ${stepId} 需要 url_contains、url_regex 或 interface 之一`);
+      }
+      if (step.window_ms !== undefined) {
+        const value = asNumberValue(step.window_ms);
+        if (value === undefined || value < 0) {
+          errors.push(`步骤 ${stepId} 的 window_ms 必须是非负数`);
+        }
+      }
+    }
     step.readback = parseReadback(stepRecord.readback, errors, stepId) as CaseStep['readback'];
     steps.push(step);
   });
@@ -1122,6 +1352,21 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
   const expectedItems = parseExpectedItems(record.expected_items, errors);
   const dataPreconditions = parseDataPreconditions(record.data_preconditions, errors);
   const capture = parseCapture(record.capture, errors);
+  const seriesStepIds = new Set(
+    steps.filter((step) => step.action === 'assert_series_order').map((step) => step.id ?? ''),
+  );
+  const rowSetStepIds = new Set(
+    steps.filter((step) => step.action === 'assert_row_set').map((step) => step.id ?? ''),
+  );
+  for (const step of steps) {
+    const compareTo = asString(step.compare_to);
+    if (compareTo && step.action === 'assert_series_order' && !seriesStepIds.has(compareTo)) {
+      errors.push(`步骤 ${step.id} 的 compare_to 必须引用序列步骤：${compareTo}`);
+    }
+    if (compareTo && step.action === 'assert_row_set' && !rowSetStepIds.has(compareTo)) {
+      errors.push(`步骤 ${step.id} 的 compare_to 必须引用行集合步骤：${compareTo}`);
+    }
+  }
   const expectedIds = new Set((expectedItems ?? []).map((item) => item.id));
   const preconditionIds = new Set((dataPreconditions ?? []).map((item) => item.id));
   for (const step of steps) {
@@ -1153,7 +1398,10 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       id: id as string,
       title: title as string,
       description: asString(record.description),
-      read_only: true,
+      read_only: !writeDeclared,
+      ...(writeDeclared ? { write: true } : {}),
+      ...(record.phase === 1 || record.phase === 2 ? { phase: record.phase } : {}),
+      ...(requires && requires.length > 0 ? { requires } : {}),
       ...(requirementIds && requirementIds.length > 0 ? { requirement_ids: requirementIds } : {}),
       ...(knowledgeRefs && knowledgeRefs.length > 0 ? { knowledge_refs: knowledgeRefs } : {}),
       ...(expectedItems && expectedItems.length > 0 ? { expected_items: expectedItems } : {}),
@@ -1441,7 +1689,8 @@ async function captureDataProbe(
     return {
       failure: {
         code: 'blocked:data',
-        message: `数据不足：列「${probe.value_selector}」只有 ${distinct.length} 个不同值，要求至少 ${minDistinct} 个`,
+        reason_code: 'data_not_distinct',
+        message: `数据不可区分：列「${probe.value_selector}」只有 ${distinct.length} 个不同值，要求至少 ${minDistinct} 个`,
         hint: '补充多值样本后重跑；不得用单一值的“操作成功”代替数据区分力证明。',
       },
     };
@@ -1450,6 +1699,7 @@ async function captureDataProbe(
     return {
       failure: {
         code: 'blocked:data',
+        reason_code: 'data_not_distinct',
         message: `数据无区分力：筛选目标「${probe.value}」不在当前行集合中（可选值：${distinct
           .slice(0, 8)
           .join(' / ')}）`,
@@ -1562,6 +1812,7 @@ async function judgeDataProbe(
       readback,
       failure: {
         code: 'blocked:data',
+        reason_code: 'data_not_distinct',
         message: `数据无区分力：筛选「${snapshot.target}」前后行集合一致（${afterRows.length} 行），无法证明筛选生效`,
         hint: '补充能让筛选结果变化的样本，或换一个真实可区分的筛选值。',
       },
@@ -1573,6 +1824,130 @@ async function judgeDataProbe(
 interface StepContext {
   /** 本次运行已下载的文件，按步骤 id 索引；绝对路径只在进程内使用。 */
   downloads: Map<string, { record: DownloadRecord; file: string }>;
+  /** 序列类步骤的已判定读数，供后续状态比对（如首末态多重集一致）。 */
+  series: Map<string, { values: number[]; raws: string[] }>;
+  /** 行集合类步骤的读数，供重置后与基线比对。 */
+  rowSets: Map<string, string[]>;
+}
+
+const DEFAULT_NULL_VALUES = ['', '-', '—', '--', 'N/A', 'n/a', '/'];
+
+interface SeriesEntry {
+  index: number;
+  page: number;
+  raw: string;
+  kind: 'value' | 'null' | 'unknown';
+  value?: number;
+}
+
+function parseNumericValue(raw: string): number | undefined {
+  const normalized = raw.replace(/[,\s%]/g, '');
+  if (!/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(normalized)) {
+    return undefined;
+  }
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+const ORDER_PREDICATES: Record<string, (previous: number, current: number) => boolean> = {
+  asc: (previous, current) => current > previous,
+  desc: (previous, current) => current < previous,
+  'non-decreasing': (previous, current) => current >= previous,
+  'non-increasing': (previous, current) => current <= previous,
+};
+
+interface SeriesJudgement {
+  entries: SeriesEntry[];
+  kept: SeriesEntry[];
+  nulls: { count: number; positions: number[] };
+  unknowns: { count: number; positions: number[] };
+  violations: Array<{ index: number; previous?: string; actual: string; reason: string }>;
+  distinct: number;
+}
+
+function judgeSeries(
+  rows: SeriesRow[],
+  options: {
+    order: string;
+    nulls: string;
+    unknown: string;
+    valueMap: Record<string, number>;
+    nullValues: string[];
+  },
+): SeriesJudgement {
+  const nullSet = new Set(options.nullValues.map((item) => item.trim()));
+  const entries: SeriesEntry[] = rows.map((row) => {
+    const raw = row.raw.trim();
+    const normalized = raw.replace(/\s+/g, ' ');
+    if (nullSet.has(normalized)) {
+      return { index: row.index, page: row.page, raw, kind: 'null' };
+    }
+    const mapped = options.valueMap[normalized];
+    const value = mapped !== undefined ? mapped : parseNumericValue(normalized);
+    return value === undefined
+      ? { index: row.index, page: row.page, raw, kind: 'unknown' }
+      : { index: row.index, page: row.page, raw, kind: 'value', value };
+  });
+  const nulls = entries.filter((entry) => entry.kind === 'null');
+  const unknowns = entries.filter((entry) => entry.kind === 'unknown');
+  const kept = entries.filter((entry) => entry.kind === 'value');
+  const violations: SeriesJudgement['violations'] = [];
+
+  if (options.nulls === 'exclude' || options.nulls === 'last' || options.nulls === 'first') {
+    if (options.nulls !== 'exclude' && nulls.length > 0) {
+      const nullPositions = nulls.map((entry) => entry.index);
+      const start = options.nulls === 'first' ? 1 : Math.max(entries.length - nulls.length + 1, 1);
+      const contiguous = nullPositions.every(
+        (position, offset) => position === start + offset,
+      );
+      if (!contiguous) {
+        for (const entry of nulls) {
+          violations.push({
+            index: entry.index,
+            actual: entry.raw,
+            reason: `空值未按 nulls=${options.nulls} 集中排列`,
+          });
+        }
+      }
+    }
+  }
+  if (options.unknown === 'fail') {
+    for (const entry of unknowns) {
+      violations.push({ index: entry.index, actual: entry.raw, reason: '未知档不能参与顺序判定' });
+    }
+  }
+  const predicate = ORDER_PREDICATES[options.order];
+  if (predicate) {
+    for (let index = 1; index < kept.length; index += 1) {
+      const previous = kept[index - 1];
+      const current = kept[index];
+      if (!previous || !current || previous.value === undefined || current.value === undefined) {
+        continue;
+      }
+      if (!predicate(previous.value, current.value)) {
+        violations.push({
+          index: current.index,
+          previous: previous.raw,
+          actual: current.raw,
+          reason: `${previous.value} → ${current.value} 不满足 ${options.order}`,
+        });
+        break;
+      }
+    }
+  }
+  violations.sort((left, right) => left.index - right.index);
+  return {
+    entries,
+    kept,
+    nulls: { count: nulls.length, positions: nulls.map((entry) => entry.index) },
+    unknowns: { count: unknowns.length, positions: unknowns.map((entry) => entry.index) },
+    violations,
+    distinct: new Set(kept.map((entry) => entry.value)).size,
+  };
+}
+
+function normalizeRowText(text: string): string {
+  return text.trim().replace(/\s+/g, ' ');
 }
 
 function normalizeTableRow(text: string): string[] {
@@ -1709,6 +2084,19 @@ async function executeStep(
         return finish();
       } catch (error) {
         // 缺少凭据属于“等人补输入”，不是用例失败：判 blocked 并给出稳定原因码。
+        if (error instanceof AitestError && error.code === 'DATA_MISSING_ACCOUNT') {
+          const classification = classifyBlockedCode('DATA_MISSING_ACCOUNT');
+          result.status = 'blocked';
+          result.duration_ms = Date.now() - startedAt;
+          result.error = {
+            code: 'blocked:data',
+            category: classification.category,
+            reason_code: classification.reason_code,
+            message: error.message,
+            hint: error.hint,
+          };
+          return result;
+        }
         if (error instanceof AitestError && error.code === 'CONFIG_MISSING_INPUT') {
           result.status = 'blocked';
           result.duration_ms = Date.now() - startedAt;
@@ -1815,6 +2203,19 @@ async function executeStep(
             baseDir: project.dir,
           });
         } catch (error) {
+          if (error instanceof AitestError && error.code === 'DATA_MISSING_ACCOUNT') {
+            const classification = classifyBlockedCode('DATA_MISSING_ACCOUNT');
+            result.status = 'blocked';
+            result.duration_ms = Date.now() - startedAt;
+            result.error = {
+              code: 'blocked:data',
+              category: classification.category,
+              reason_code: classification.reason_code,
+              message: error.message,
+              hint: error.hint,
+            };
+            return result;
+          }
           if (error instanceof AitestError && error.code === 'CONFIG_MISSING_INPUT') {
             const classification = classifyBlockedCode('credentials_missing');
             result.status = 'blocked';
@@ -1887,6 +2288,19 @@ async function executeStep(
         username = resolveSecretRef(usernameRef, { env: optionsEnv, baseDir: project.dir });
         password = resolveSecretRef(passwordRef, { env: optionsEnv, baseDir: project.dir });
       } catch (error) {
+        if (error instanceof AitestError && error.code === 'DATA_MISSING_ACCOUNT') {
+          const classification = classifyBlockedCode('DATA_MISSING_ACCOUNT');
+          result.status = 'blocked';
+          result.duration_ms = Date.now() - startedAt;
+          result.error = {
+            code: 'blocked:data',
+            category: classification.category,
+            reason_code: classification.reason_code,
+            message: error.message,
+            hint: error.hint,
+          };
+          return result;
+        }
         if (error instanceof AitestError && error.code === 'CONFIG_MISSING_INPUT') {
           const classification = classifyBlockedCode('credentials_missing');
           result.status = 'blocked';
@@ -2047,17 +2461,52 @@ async function executeStep(
     case 'assert_data_distinct': {
       const selector = step.selector as string;
       const minDistinct = asNumberValue(step.min_distinct) as number;
+      const tiers = Array.isArray(step.tiers)
+        ? (step.tiers as unknown[]).filter((item): item is string => typeof item === 'string')
+        : [];
       const texts = await driver.texts(selector);
-      const normalized = texts
-        .map((text) => text.trim().replace(/\s+/g, ' '))
-        .filter((text) => text.length > 0);
-      const distinct = [...new Set(normalized)];
-      const passed = distinct.length >= minDistinct;
+      const normalized = texts.map(normalizeRowText).filter((text) => text.length > 0);
+      const filled = normalized.filter((text) => !DEFAULT_NULL_VALUES.includes(text));
+      const distinct = [...new Set(filled)];
+      const gate = asString(step.data_gate) as CaseStep['data_gate'];
+      const missingTiers =
+        gate === 'missing_tier'
+          ? tiers.filter((tier) => !filled.some((text) => text === tier))
+          : [];
+      const allEmpty = filled.length === 0;
+      let failed = false;
+      let reasonCode = 'data_not_distinct';
+      let message = `数据不可区分：${selector} 只有 ${distinct.length} 个不同值，要求至少 ${minDistinct} 个`;
+      if (gate === 'missing_tier') {
+        failed = missingTiers.length > 0;
+        reasonCode = 'data_missing_tier';
+        message = `档位不足：${selector} 缺少档位 ${missingTiers.join(', ')}`;
+      } else if (gate === 'missing_threshold') {
+        failed = distinct.length < minDistinct;
+        reasonCode = 'data_missing_threshold';
+        message = `样本阈值不足：${selector} 只有 ${distinct.length} 个不同值，要求至少 ${minDistinct} 个`;
+      } else if (gate === 'not_backfilled') {
+        failed = allEmpty;
+        reasonCode = 'data_not_backfilled';
+        message = `数据未回填：${selector} 没有任何非空取值`;
+      } else {
+        failed = distinct.length < minDistinct;
+        reasonCode = allEmpty ? 'data_not_backfilled' : 'data_not_distinct';
+        if (allEmpty) {
+          message = `数据未回填：${selector} 没有任何非空取值`;
+        }
+      }
       result.assertions.push({
         kind: 'dataDistinct',
-        expected: `至少 ${minDistinct} 个不同值`,
-        actual: `${distinct.length} 个（${distinct.slice(0, 8).join(' / ')}）`,
-        passed,
+        expected:
+          gate === 'missing_tier'
+            ? `档位齐全：${tiers.join(' / ')}`
+            : `至少 ${minDistinct} 个不同值`,
+        actual:
+          gate === 'missing_tier'
+            ? `缺少 ${missingTiers.length} 档（${missingTiers.join(' / ') || '无'}），已知 ${distinct.slice(0, 8).join(' / ')}`
+            : `${distinct.length} 个（${distinct.slice(0, 8).join(' / ')}）`,
+        passed: !failed,
         selector,
       });
       result.readback = {
@@ -2065,19 +2514,372 @@ async function executeStep(
         row_count: normalized.length,
         distinct_count: distinct.length,
         samples: distinct.slice(0, 8),
+        ...(gate ? { data_gate: gate } : {}),
+        ...(tiers.length > 0 ? { tiers, missing_tiers: missingTiers } : {}),
       };
-      if (!passed) {
+      if (failed) {
         result.status = 'blocked';
         result.error = {
           code: 'blocked:data',
           category: 'data',
-          reason_code: 'data_insufficient',
-          message: `数据不足：${selector} 只有 ${distinct.length} 个不同值，要求至少 ${minDistinct} 个`,
-          hint: '补充多值样本后重跑；不得用单一值的“操作成功”代替数据区分力证明。',
+          reason_code: reasonCode,
+          message,
+          hint: '补充满足判据的数据后重跑；数据缺口不能退化成页面可达或断言通过。',
         };
         result.duration_ms = Date.now() - startedAt;
         return result;
       }
+      return finish();
+    }
+    case 'assert_series_order': {
+      const selector = step.selector as string;
+      const order = asString(step.order) as string;
+      const nullsPolicy = asString(step.nulls) ?? 'last';
+      const unknownPolicy = asString(step.unknown) ?? 'fail';
+      const valueMap =
+        step.value_map && typeof step.value_map === 'object' && !Array.isArray(step.value_map)
+          ? (step.value_map as Record<string, number>)
+          : {};
+      const nullValues = Array.isArray(step.null_values)
+        ? (step.null_values as unknown[]).filter((item): item is string => typeof item === 'string')
+        : DEFAULT_NULL_VALUES;
+      const readSeries = driver.readSeries?.bind(driver);
+      if (!readSeries) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:cell_series_read',
+          message: `能力缺失：当前驱动不能读取整列序列（用例 ${stepId}）`,
+          hint: '列序判定需要逐页读取完整列序列；不得改用单格或行数断言收口。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      let series: SeriesReadOutcome;
+      try {
+        series = await readSeries({
+          selector,
+          ...(asNumberValue(step.page_size) ? { page_size: asNumberValue(step.page_size) } : {}),
+          ...(asString(step.next_selector) ? { next_selector: asString(step.next_selector) } : {}),
+          ...(asString(step.total_selector) ? { total_selector: asString(step.total_selector) } : {}),
+          ...(asNumberValue(step.max_pages) ? { max_pages: asNumberValue(step.max_pages) } : {}),
+        });
+      } catch (error) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:cell_series_read',
+          message: `能力缺失：无法读取整列序列「${selector}」：${(error as Error).message}`,
+          hint: '确认列选择器可读；读不到整列时不得判 pass 或 fail。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      if (series.rows.length === 0) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:cell_series_read',
+          message: `能力缺失：列选择器「${selector}」没有读到任何单元格`,
+          hint: '换用能覆盖数据行的列选择器；空读数不能当作顺序成立。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      const judged = judgeSeries(series.rows, {
+        order,
+        nulls: nullsPolicy,
+        unknown: unknownPolicy,
+        valueMap,
+        nullValues,
+      });
+      const minDistinct = asNumberValue(step.min_distinct) ?? 2;
+      result.readback = {
+        selector,
+        order,
+        nulls_policy: nullsPolicy,
+        unknown_policy: unknownPolicy,
+        series: judged.entries.map((entry) => ({
+          index: entry.index,
+          page: entry.page,
+          raw: entry.raw,
+          ...(entry.value !== undefined ? { value: entry.value } : { kind: entry.kind }),
+        })),
+        known_count: judged.kept.length,
+        distinct_count: judged.distinct,
+        nulls: judged.nulls,
+        unknowns: judged.unknowns,
+        pages: series.pages,
+        rows_per_page: series.rows_per_page,
+        ...(series.page_size !== undefined ? { page_size: series.page_size } : {}),
+        ...(series.total_observed !== undefined ? { total_observed: series.total_observed } : {}),
+        ...(series.total_mismatch ? { total_mismatch: true } : {}),
+      };
+      let compareViolation: string | undefined;
+      const compareTo = asString(step.compare_to);
+      if (compareTo) {
+        const baseline = stepContext.series.get(compareTo);
+        if (!baseline) {
+          compareViolation = `compare_to 引用的步骤 ${compareTo} 没有可用序列读数`;
+        } else {
+          const mode = asString(step.compare) ?? 'same_multiset';
+          const currentValues = [...judged.kept.map((entry) => entry.value as number)].sort(
+            (left, right) => left - right,
+          );
+          const baselineValues = [...baseline.values].sort((left, right) => left - right);
+          const sameMultiset =
+            currentValues.length === baselineValues.length &&
+            currentValues.every((value, index) => value === baselineValues[index]);
+          const sameSequence =
+            judged.kept.length === baseline.raws.length &&
+            judged.kept.every((entry, index) => entry.raw === baseline.raws[index]);
+          if (mode === 'reordered') {
+            if (!sameMultiset) {
+              compareViolation = `与步骤 ${compareTo} 的已知值多重集不一致，不能证明换序`;
+            } else if (sameSequence) {
+              compareViolation = `与步骤 ${compareTo} 的序列完全相同，未观察到换序`;
+            }
+          } else if (!sameMultiset) {
+            compareViolation = `与步骤 ${compareTo} 的已知值多重集不一致`;
+          }
+        }
+      }
+      stepContext.series.set(stepId, {
+        values: judged.kept.map((entry) => entry.value as number),
+        raws: judged.kept.map((entry) => entry.raw),
+      });
+      if (compareViolation) {
+        result.assertions.push({
+          kind: 'seriesCompare',
+          expected: `与步骤 ${compareTo} 的序列关系符合 ${asString(step.compare) ?? 'same_multiset'}`,
+          actual: compareViolation,
+          passed: false,
+          selector,
+        });
+      }
+      if (judged.distinct < minDistinct) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:data',
+          category: 'data',
+          reason_code: 'data_not_distinct',
+          message: `数据不可区分：${selector} 只有 ${judged.distinct} 个已知取值，无法证明排序生效`,
+          hint: '补充多值样本后重跑；单一取值的顺序成立不能作为排序证据。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      const firstViolation = judged.violations[0];
+      result.assertions.push({
+        kind: 'seriesOrder',
+        expected: `${order}（空值 ${nullsPolicy}，未知档 ${unknownPolicy}）`,
+        actual: firstViolation
+          ? `第 ${firstViolation.index} 位${firstViolation.previous ? `（${firstViolation.previous} → ${firstViolation.actual}）` : `（${firstViolation.actual}）`}：${firstViolation.reason}`
+          : `${judged.kept.length} 个已知值按 ${order} 排列；空值 ${judged.nulls.count} 个，未知档 ${judged.unknowns.count} 个`,
+        passed: judged.violations.length === 0,
+        selector,
+      });
+      return finish();
+    }
+    case 'assert_rows_in_set': {
+      const selector = step.selector as string;
+      const cellSelector = asString(step.cell_selector) as string;
+      const allowed = new Set(
+        (step.allowed as unknown[])
+          .filter((item): item is string => typeof item === 'string')
+          .map(normalizeRowText),
+      );
+      const combined = `${selector} ${cellSelector}`;
+      const texts = await driver.texts(combined).catch(() => undefined);
+      if (!texts || texts.length === 0) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:cell_series_read',
+          message: `能力缺失：无法读取「${combined}」的逐行取值`,
+          hint: '确认行与单元格选择器可读；读不到逐行值时不得判 pass。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      const violations = texts
+        .map((text, index) => ({ index: index + 1, value: normalizeRowText(text) }))
+        .filter((entry) => !allowed.has(entry.value));
+      result.readback = {
+        selector: combined,
+        row_count: texts.length,
+        allowed: [...allowed],
+        violations: violations.slice(0, 20),
+        samples: texts.slice(0, 10).map(normalizeRowText),
+      };
+      result.assertions.push({
+        kind: 'rowsInSet',
+        expected: `每行取值属于勾选集（${[...allowed].join(' / ')}）`,
+        actual:
+          violations.length === 0
+            ? `${texts.length} 行全部命中`
+            : `${violations.length} 行越界，首个：第 ${violations[0]?.index} 行「${violations[0]?.value}」`,
+        passed: violations.length === 0,
+        selector: combined,
+      });
+      return finish();
+    }
+    case 'assert_row_pattern': {
+      const rowSelector = (asString(step.row_selector) ?? asString(step.selector)) as string;
+      const cellSelector = asString(step.cell_selector) as string;
+      const readPatterns = driver.readRowPatterns?.bind(driver);
+      if (!readPatterns) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:icon_segment_read',
+          message: `能力缺失：当前驱动不能按行读取图标格数（用例 ${stepId}）`,
+          hint: '图标格数需要在行作用域内计数；不能用单格文案或截图收口。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      let outcome: RowPatternOutcome;
+      try {
+        outcome = await readPatterns({
+          row_selector: rowSelector,
+          cell_selector: cellSelector,
+          ...(asString(step.label_selector) ? { label_selector: asString(step.label_selector) } : {}),
+        });
+      } catch (error) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:icon_segment_read',
+          message: `能力缺失：无法读取行内图标格数：${(error as Error).message}`,
+          hint: '读不到格数时不得判 pass 或 fail。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      if (outcome.rows.length === 0) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'capability_missing:icon_segment_read',
+          message: `能力缺失：行选择器「${rowSelector}」没有读到数据行`,
+          hint: '确认行选择器覆盖数据行；空读数不能当作图标一致。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      const expectedTiers =
+        step.expected_tiers && typeof step.expected_tiers === 'object' && !Array.isArray(step.expected_tiers)
+          ? (step.expected_tiers as Record<string, number>)
+          : {};
+      const unknownPolicy = asString(step.unknown) ?? 'exclude';
+      const mismatches: Array<{ index: number; label: string; segments: number; expected: number }> = [];
+      const unknownRows: Array<{ index: number; label: string }> = [];
+      for (const row of outcome.rows) {
+        const label = normalizeRowText(row.label);
+        const expected = expectedTiers[label];
+        if (expected === undefined) {
+          unknownRows.push({ index: row.index, label });
+          if (unknownPolicy === 'fail') {
+            mismatches.push({ index: row.index, label, segments: row.segments, expected: 0 });
+          }
+          continue;
+        }
+        if (row.segments !== expected) {
+          mismatches.push({ index: row.index, label, segments: row.segments, expected });
+        }
+      }
+      result.readback = {
+        row_selector: rowSelector,
+        cell_selector: cellSelector,
+        rows: outcome.rows,
+        expected_tiers: expectedTiers,
+        unknown_rows: unknownRows,
+        mismatches,
+      };
+      result.assertions.push({
+        kind: 'rowIconPattern',
+        expected: Object.entries(expectedTiers)
+          .map(([tier, count]) => `${tier}=${count} 格`)
+          .join(' / '),
+        actual:
+          mismatches.length === 0
+            ? `${outcome.rows.length} 行一致；未知档 ${unknownRows.length} 行`
+            : `${mismatches.length} 行不一致，首个：第 ${mismatches[0]?.index} 行「${mismatches[0]?.label}」${mismatches[0]?.segments} 格（期望 ${mismatches[0]?.expected}）`,
+        passed: mismatches.length === 0,
+        selector: rowSelector,
+      });
+      return finish();
+    }
+    case 'assert_row_set': {
+      const selector = step.selector as string;
+      const rows = (await driver.texts(selector)).map(normalizeRowText).filter(Boolean);
+      const mode = asString(step.mode) ?? 'same';
+      stepContext.rowSets.set(stepId, rows);
+      result.readback = { selector, row_count: rows.length, mode };
+      if (mode === 'capture') {
+        result.assertions.push({
+          kind: 'rowSetCaptured',
+          expected: '记录基线行集合',
+          actual: `${rows.length} 行`,
+          passed: true,
+          selector,
+        });
+        return finish();
+      }
+      const baseline = stepContext.rowSets.get(asString(step.compare_to) as string);
+      const same =
+        baseline !== undefined &&
+        baseline.length === rows.length &&
+        baseline.every((text, index) => text === rows[index]);
+      result.assertions.push({
+        kind: 'rowSetCompare',
+        expected: `行集合与步骤 ${asString(step.compare_to)} ${mode === 'same' ? '一致' : '不同'}`,
+        actual: !baseline ? '基线行集合不可用' : same ? '一致' : '不一致',
+        passed: mode === 'same' ? same : !same,
+        selector,
+      });
+      return finish();
+    }
+    case 'expect_no_request': {
+      const countRequests = driver.requestCount?.bind(driver);
+      if (!countRequests) {
+        result.status = 'blocked';
+        result.error = {
+          code: 'blocked:tool',
+          category: 'tool',
+          reason_code: 'tool_limitation',
+          message: '能力缺失：当前驱动不能统计交互窗口内的请求数',
+          hint: '确认项目已开启响应捕获；不能在不采样的前提下宣称“无新增请求”。',
+        };
+        result.duration_ms = Date.now() - startedAt;
+        return result;
+      }
+      const windowMs = asNumberValue(step.window_ms) ?? 800;
+      if (windowMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, windowMs));
+      }
+      const matcher: ResponseMatcher = {
+        ...(asString(step.url_contains) ? { url_contains: asString(step.url_contains) } : {}),
+        ...(asString(step.url_regex) ? { url_regex: asString(step.url_regex) } : {}),
+        ...(asString(step.interface) ? { interfaceId: asString(step.interface) } : {}),
+      };
+      const count = countRequests(matcher, { sinceIndex: interactionMark });
+      result.readback = { matched_requests: count, since_index: interactionMark, window_ms: windowMs };
+      result.assertions.push({
+        kind: 'noRequest',
+        expected: '交互窗口内无匹配请求',
+        actual: `${count} 条匹配请求`,
+        passed: count === 0,
+        selector: undefined,
+      });
       return finish();
     }
     case 'wait_for_response': {
@@ -2543,9 +3345,11 @@ export async function runCase(options: RunCaseOptions): Promise<RunResult> {
   const startedAt = options.startedAt ?? nowIso();
   const steps: StepResult[] = [];
   const blockers: RunResult['blockers'] = [];
-  const stepContext: StepContext = { downloads: new Map() };
+  const stepContext: StepContext = { downloads: new Map(), series: new Map(), rowSets: new Map() };
   let hasFailed = false;
   let hasBlocked = false;
+  /** 能力/阶段前置校验一旦收口，后续证据门禁不再叠加阻断。 */
+  let preflightBlocked = false;
   const continueOnFailure =
     options.continueOnFailure === true || definition.on_failure === 'continue_readonly';
   const failurePolicy: 'stop' | 'continue_readonly' = continueOnFailure
@@ -2609,6 +3413,54 @@ export async function runCase(options: RunCaseOptions): Promise<RunResult> {
       'host_not_allowed',
     ].includes(result.error?.reason_code ?? '');
   };
+
+  // 阶段与能力前置校验：必须在执行任何步骤之前收口，不能先执行再补救。
+  const firstWriteStep = definition.steps.find((step) => step.write === true);
+  const writeDeclared = definition.write === true || definition.phase === 2 || Boolean(firstWriteStep);
+  const missingCapability = missingCapabilities(definition.requires);
+  if (writeDeclared || missingCapability.length > 0) {
+    const writeStepId = firstWriteStep?.id ?? definition.steps[0]?.id ?? '';
+    const reasonCode = writeDeclared
+      ? 'out_of_phase_write'
+      : `capability_missing:${missingCapability[0]}`;
+    const message = writeDeclared
+      ? `阶段外写：用例 ${definition.id} 声明了写动作（首个写步骤 ${writeStepId}），只读轮不执行写用例`
+      : `能力缺失：用例 ${definition.id} 需要 ${missingCapability.join(', ')}，当前工具未实现`;
+    const preflight: StepResult = {
+      index: 0,
+      id: 'preflight',
+      action: 'preflight',
+      status: 'blocked',
+      started_at: nowIso(),
+      duration_ms: 0,
+      target: `preflight ${definition.id}`,
+      assertions: [],
+      evidence: [],
+      readback: {
+        case_id: definition.id,
+        ...(writeDeclared ? { phase: definition.phase ?? 2, first_write_step: writeStepId } : {}),
+        ...(missingCapability.length > 0
+          ? {
+              missing_capabilities: missingCapability,
+              declared_capabilities: definition.requires ?? [],
+            }
+          : {}),
+      },
+      error: {
+        code: writeDeclared ? 'OUT_OF_PHASE_WRITE' : 'CAPABILITY_MISSING',
+        category: 'tool',
+        reason_code: reasonCode,
+        message,
+        hint: writeDeclared
+          ? '写用例只能在获得授权的写能力阶段执行；只读轮不发出任何写请求。'
+          : '补齐能力实现后再执行；缺能力不得退化成页面可达或断言通过。',
+      },
+    };
+    steps.push(preflight);
+    recordOutcome(preflight);
+    preflightBlocked = true;
+    stopRequested = true;
+  }
 
   let interactionMark = 0;
   for (let index = 0; index < definition.steps.length; index += 1) {
@@ -2694,6 +3546,8 @@ export async function runCase(options: RunCaseOptions): Promise<RunResult> {
   const verification = evaluateCaseVerification(definition, steps, strict);
   const expectedItemsMissing =
     strict &&
+    !preflightBlocked &&
+    !hasFailed &&
     caseRequirementIds(definition).length > 0 &&
     verification.expected_items_declared === 0;
   if (expectedItemsMissing) {
@@ -2707,35 +3561,41 @@ export async function runCase(options: RunCaseOptions): Promise<RunResult> {
       }),
     );
   }
-  if (strict && verification.expected_coverage.uncovered.length > 0) {
+  if (strict && !preflightBlocked && verification.expected_coverage.uncovered.length > 0) {
     const manualMissing = (definition.expected_items ?? [])
       .filter((item) => item.criterion === 'manual' && !item.manual_evidence)
       .map((item) => item.id);
     const uncoveredMachine = verification.expected_coverage.uncovered.filter(
       (id) => !manualMissing.includes(id),
     );
-    if (uncoveredMachine.length > 0) {
-      blockers.push(
-        normalizeBlocker({
-          code: 'blocked:tool',
-          reason_code: 'expected_item_uncovered',
-          message: `expected_item_uncovered：预期项未被任何通过步骤的断言覆盖：${uncoveredMachine.join(', ')}`,
-          hint: '补齐覆盖这些预期项的断言；回显或自动回读不能作为预期证据。',
-        }),
-      );
-    }
-    if (manualMissing.length > 0) {
-      blockers.push(
-        normalizeBlocker({
-          code: 'blocked:tool',
-          reason_code: 'manual_verification_required',
-          message: `manual_verification_required：人工预期项缺少 manual_evidence：${manualMissing.join(', ')}`,
-          hint: '人工确认必须记录 confirmed_by / confirmed_at；工具不能代替人工判定。',
-        }),
-      );
+    if (hasFailed) {
+      // 执行期已经失败时，未覆盖项是“无法判定”，不是工具阻塞；
+      // 把它们记进 unverified，主因保持为真实失败。
+      verification.unverified = [...uncoveredMachine, ...manualMissing];
+    } else {
+      if (uncoveredMachine.length > 0) {
+        blockers.push(
+          normalizeBlocker({
+            code: 'blocked:tool',
+            reason_code: 'expected_item_uncovered',
+            message: `expected_item_uncovered：预期项未被任何通过步骤的断言覆盖：${uncoveredMachine.join(', ')}`,
+            hint: '补齐覆盖这些预期项的断言；回显或自动回读不能作为预期证据。',
+          }),
+        );
+      }
+      if (manualMissing.length > 0) {
+        blockers.push(
+          normalizeBlocker({
+            code: 'blocked:tool',
+            reason_code: 'manual_verification_required',
+            message: `manual_verification_required：人工预期项缺少 manual_evidence：${manualMissing.join(', ')}`,
+            hint: '人工确认必须记录 confirmed_by / confirmed_at；工具不能代替人工判定。',
+          }),
+        );
+      }
     }
   }
-  if (strict && verification.evidence_gaps.length > 0) {
+  if (strict && !preflightBlocked && !hasFailed && verification.evidence_gaps.length > 0) {
     blockers.push(
       normalizeBlocker({
         code: 'blocked:tool',
@@ -2757,14 +3617,20 @@ export async function runCase(options: RunCaseOptions): Promise<RunResult> {
   }
   const finalStatus: StepStatus = hasFailed ? 'failed' : hasBlocked ? 'blocked' : 'passed';
 
+  const blockedStepIds = new Set(
+    steps.filter((step) => step.status === 'blocked').map((step) => step.id),
+  );
+  const blockedStepCount = steps.filter((step) => step.status === 'blocked').length;
   const summary: RunResult['summary'] = {
     total: steps.length,
     passed: steps.filter((step) => step.status === 'passed').length,
     failed: steps.filter((step) => step.status === 'failed').length,
-    blocked: steps.filter((step) => step.status === 'blocked').length,
-    blocked_by_category: countBlockedByCategory(blockers),
+    blocked: blockedStepCount,
+    unverified: verification.unverified?.length ?? 0,
+    // 只统计真正让步骤 blocked 的阻断，保证分类合计与 blocked 一致。
+    blocked_by_category: countBlockedByCategory(blockers, blockedStepIds),
   };
-  const consoleErrors = driver.consoleErrors?.() ?? [];
+    const consoleErrors = driver.consoleErrors?.() ?? [];
   if (consoleErrors.length > 0) {
     for (const step of steps) {
       if (step.status !== 'passed') {
@@ -2814,6 +3680,10 @@ export async function runCase(options: RunCaseOptions): Promise<RunResult> {
       ...(definition.requirement_ids && definition.requirement_ids.length > 0
         ? { requirement_ids: definition.requirement_ids }
         : {}),
+      ...(definition.requires && definition.requires.length > 0
+        ? { requires: definition.requires }
+        : {}),
+      ...(definition.write ? { write: true } : {}),
     },
     steps,
     blockers,

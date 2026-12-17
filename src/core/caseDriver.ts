@@ -34,7 +34,11 @@ import type {
   PageQuery,
   ResponseMatcher,
   ResponseWindow,
+  RowPatternInput,
+  RowPatternOutcome,
   SelectOptionInput,
+  SeriesReadInput,
+  SeriesReadOutcome,
 } from './caseRunner.js';
 import type {
   ConsoleEntry,
@@ -1044,6 +1048,120 @@ export class PlaywrightCaseDriver implements CaseDriver {
     } catch (error) {
       wrapError(error, `批量读取文本失败：${selector}`);
     }
+  }
+
+  /**
+   * 读取整列序列；声明 page_size 与 next_selector 时逐页读取并合并。
+   * 翻页只在单元格集合确实变化后推进，避免“点了没变”被当成新一页重复计数。
+   */
+  async readSeries(input: SeriesReadInput): Promise<SeriesReadOutcome> {
+    const page = this.session.page;
+    const collect = async (): Promise<string[]> => page.locator(input.selector).allInnerTexts();
+    const maxPages = input.max_pages ?? 50;
+    const rows: SeriesReadOutcome['rows'] = [];
+    const rowsPerPage: number[] = [];
+    let pageIndex = 1;
+    let pages = 0;
+    for (;;) {
+      const texts = await collect();
+      rowsPerPage.push(texts.length);
+      for (const raw of texts) {
+        rows.push({ index: rows.length + 1, page: pageIndex, raw });
+      }
+      pages += 1;
+      if (!input.next_selector || !input.page_size || pages >= maxPages) {
+        break;
+      }
+      if (texts.length === 0) {
+        break;
+      }
+      const next = page.locator(input.next_selector).first();
+      if ((await next.count()) === 0) {
+        break;
+      }
+      const disabled = await next
+        .evaluate((element) => {
+          const node = element as HTMLButtonElement;
+          return (
+            node.disabled === true ||
+            element.getAttribute('aria-disabled') === 'true' ||
+            element.classList.contains('disabled') ||
+            element.classList.contains('ant4-pagination-disabled')
+          );
+        })
+        .catch(() => false);
+      if (disabled) {
+        break;
+      }
+      const before = texts.join('\u0001');
+      await next.click({ timeout: 3_000 }).catch(() => undefined);
+      let changed = false;
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const current = await collect();
+        if (current.join('\u0001') !== before) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) {
+        break;
+      }
+      pageIndex += 1;
+    }
+    let totalObserved: number | undefined;
+    let totalMismatch: boolean | undefined;
+    if (input.total_selector) {
+      const text = await page
+        .locator(input.total_selector)
+        .first()
+        .innerText()
+        .catch(() => '');
+      const digits = text.replace(/[^\d]/g, '');
+      if (digits) {
+        totalObserved = Number(digits);
+        if (Number.isFinite(totalObserved) && input.page_size && totalObserved !== rows.length) {
+          totalMismatch = true;
+        }
+      }
+    }
+    return {
+      rows,
+      pages,
+      rows_per_page: rowsPerPage,
+      ...(input.page_size !== undefined ? { page_size: input.page_size } : {}),
+      ...(totalObserved !== undefined ? { total_observed: totalObserved } : {}),
+      ...(totalMismatch ? { total_mismatch: true } : {}),
+    };
+  }
+
+  /** 按行读取图标格数；格数在行作用域内计数，避免跨行合并。 */
+  async readRowPatterns(input: RowPatternInput): Promise<RowPatternOutcome> {
+    const page = this.session.page;
+    const rows = page.locator(input.row_selector);
+    const count = await rows.count();
+    const result: RowPatternOutcome['rows'] = [];
+    for (let index = 0; index < count; index += 1) {
+      const row = rows.nth(index);
+      const segments = await row.locator(input.cell_selector).count();
+      const label = input.label_selector
+        ? await row
+            .locator(input.label_selector)
+            .first()
+            .innerText()
+            .catch(() => '')
+        : '';
+      result.push({
+        index: index + 1,
+        label: label.trim(),
+        segments,
+      });
+    }
+    return { rows: result };
+  }
+
+  requestCount(matcher: ResponseMatcher, window?: ResponseWindow): number {
+    return this.session.network?.count(matcher, window) ?? 0;
   }
 
   responseMark(): number {

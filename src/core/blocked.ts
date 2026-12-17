@@ -19,7 +19,8 @@ interface Classification {
 const CODE_CLASSIFICATION: Record<string, Classification> = {
   'blocked:tool': { category: 'tool', reason_code: 'tool_limitation' },
   'blocked:environment': { category: 'environment', reason_code: 'environment_unavailable' },
-  'blocked:data': { category: 'data', reason_code: 'data_insufficient' },
+  // 数据类不再产出笼统的 data_insufficient：未回填 / 无区分力 / 缺档位各有专码。
+  'blocked:data': { category: 'data', reason_code: 'data_not_distinct' },
   'blocked:irreversible': { category: 'irreversible', reason_code: 'irreversible_action' },
   READ_ONLY_GUARD: { category: 'tool', reason_code: 'write_guard' },
   credentials_missing: { category: 'environment', reason_code: 'credentials_missing' },
@@ -38,6 +39,14 @@ const CODE_CLASSIFICATION: Record<string, Classification> = {
   evidence_insufficient: { category: 'tool', reason_code: 'evidence_insufficient' },
   data_not_distinctive: { category: 'data', reason_code: 'data_not_distinctive' },
   data_precondition_unmet: { category: 'data', reason_code: 'data_precondition_unmet' },
+  data_not_backfilled: { category: 'data', reason_code: 'data_not_backfilled' },
+  data_not_distinct: { category: 'data', reason_code: 'data_not_distinct' },
+  data_missing_tier: { category: 'data', reason_code: 'data_missing_tier' },
+  data_missing_threshold: { category: 'data', reason_code: 'data_missing_threshold' },
+  data_missing_account: { category: 'data', reason_code: 'data_missing_account' },
+  DATA_MISSING_ACCOUNT: { category: 'data', reason_code: 'data_missing_account' },
+  OUT_OF_PHASE_WRITE: { category: 'tool', reason_code: 'out_of_phase_write' },
+  CAPABILITY_MISSING: { category: 'tool', reason_code: 'capability_missing' },
   download_failed: { category: 'tool', reason_code: 'download_failed' },
   document_parse_failed: { category: 'tool', reason_code: 'document_parse_failed' },
   document_format_unsupported: { category: 'tool', reason_code: 'document_format_unsupported' },
@@ -126,11 +135,19 @@ export function splitBlockers(blockers: Blocker[]): { primary?: Blocker; seconda
   };
 }
 
+/**
+ * 按分类统计阻塞项。传入 blockedStepIds 时只统计真正让步骤进入 blocked 的阻断，
+ * 运行期证据门禁（如 expected_item_uncovered）不会混进分类计数。
+ */
 export function countBlockedByCategory(
   blockers: Blocker[],
+  blockedStepIds?: Set<string>,
 ): Partial<Record<BlockedCategory, number>> {
   const counts: Partial<Record<BlockedCategory, number>> = {};
   for (const blocker of blockers) {
+    if (blockedStepIds && (!blocker.step_id || !blockedStepIds.has(blocker.step_id))) {
+      continue;
+    }
     const category = blocker.category;
     if (!category) {
       continue;
@@ -138,4 +155,13 @@ export function countBlockedByCategory(
     counts[category] = (counts[category] ?? 0) + 1;
   }
   return counts;
+}
+
+/** 分类计数必须与 blocked 步骤数一致；不一致说明有阻断项没有归属。 */
+export function categoryCountsMatch(
+  counts: Partial<Record<BlockedCategory, number>>,
+  blocked: number,
+): boolean {
+  const sum = Object.values(counts).reduce((total, value) => total + (value ?? 0), 0);
+  return sum === blocked;
 }

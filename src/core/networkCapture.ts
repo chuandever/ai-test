@@ -206,6 +206,19 @@ export class NetworkRecorder {
     return this.records.length;
   }
 
+  /** 统计指定窗口内命中的请求数；用于“交互后无新增请求”类断言。 */
+  count(matcher: NetworkMatcher, window: NetworkWindow = {}): number {
+    const since = Math.max(0, window.sinceIndex ?? 0);
+    let total = 0;
+    for (let index = since; index < this.records.length; index += 1) {
+      const record = this.records[index];
+      if (record && record.status !== undefined && this.matches(record, matcher)) {
+        total += 1;
+      }
+    }
+    return total;
+  }
+
   private tunnel(): TunnelSpec | undefined {
     return this.project.data.network?.tunnel;
   }

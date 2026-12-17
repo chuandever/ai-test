@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { splitBlockers } from './blocked.js';
-import { notFoundError } from './errors.js';
+import { categoryCountsMatch, splitBlockers } from './blocked.js';
+import { configError, notFoundError } from './errors.js';
 import { ensureDir, exists, readJsonFile, writeJsonFile, writeTextFile } from './fsx.js';
 import { redactDeep, redactUrlInText } from './redact.js';
 import type { LoadedProject, RunResult, RunStatus, StepStatus } from '../types.js';
@@ -86,7 +86,26 @@ function durationMs(result: RunResult): number {
   return new Date(result.finished_at).getTime() - new Date(result.started_at).getTime();
 }
 
+/**
+ * 分类计数必须与 blocked 步骤数自洽；不自洽说明阻断归属有缺陷，
+ * 此时拒绝出报告，避免用凑出来的分类统计下结论。
+ */
+export function assertReportConsistent(result: RunResult): void {
+  if (result.kind !== 'case' || !result.summary.blocked_by_category) {
+    return;
+  }
+  if (!categoryCountsMatch(result.summary.blocked_by_category, result.summary.blocked)) {
+    throw configError(
+      `报告自洽校验失败：阻塞分类合计与 blocked 不一致（${JSON.stringify(
+        result.summary.blocked_by_category,
+      )} vs ${result.summary.blocked}）`,
+      '这是统计数据缺陷，不能人工补数；先修正阻断归属再出报告。',
+    );
+  }
+}
+
 export function renderReportMarkdown(result: RunResult): string {
+  assertReportConsistent(result);
   const lines: string[] = [];
   lines.push(`# 运行报告：${result.run_id}`, '');
   lines.push(`- 项目：${result.project}`);
@@ -162,6 +181,7 @@ export function renderReportMarkdown(result: RunResult): string {
     ['通过', result.summary.passed],
     ['失败', result.summary.failed],
     ['阻塞', result.summary.blocked],
+    ['未判定', result.summary.unverified],
     ['跳过', result.summary.skipped],
     ['读取请求', result.summary.requests_read],
     ['拦截写请求', result.summary.requests_blocked],
@@ -225,6 +245,9 @@ export function renderReportMarkdown(result: RunResult): string {
     );
     if (gate.expected_coverage.uncovered.length > 0) {
       lines.push(`- 未覆盖预期：${gate.expected_coverage.uncovered.join(', ')}`);
+    }
+    if ((gate.unverified ?? []).length > 0) {
+      lines.push(`- 未判定预期（执行期已失败）：${(gate.unverified ?? []).join(', ')}`);
     }
     if (gate.evidence_gaps.length > 0) {
       lines.push(`- 缺断言/回读步骤：${gate.evidence_gaps.join(', ')}`);

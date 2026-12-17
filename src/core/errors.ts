@@ -5,6 +5,8 @@ export type ErrorCode =
   | 'CONFIG_MISSING_INPUT'
   | 'BLOCKED'
   | 'IRREVERSIBLE_DENIED'
+  | 'DATA_MISSING_ACCOUNT'
+  | 'OUT_OF_PHASE_WRITE'
   | 'FAILED'
   | 'ENV';
 

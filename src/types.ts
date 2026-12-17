@@ -388,6 +388,11 @@ export interface VerificationInfo {
   expected_coverage: ExpectedCoverageInfo;
   evidence_gaps: string[];
   warnings: string[];
+  /**
+   * 执行期已失败、导致无法判定的预期项。失败运行的覆盖缺口记在这里，
+   * 不推成 blocker，避免把“主判定失败”改写成工具阻塞。
+   */
+  unverified?: string[];
   /** 本次运行是否因证据门禁被强制改为 blocked。 */
   forced_status: boolean;
 }
@@ -545,6 +550,8 @@ export interface RunResult {
     passed: number;
     failed: number;
     blocked: number;
+    /** 执行期已失败、无法判定的预期项数量。 */
+    unverified?: number;
     /** 按阻塞来源分类的计数；旧结果没有该字段时由报告显示“未分类”。 */
     blocked_by_category?: Partial<Record<BlockedCategory, number>>;
     skipped?: number;
@@ -570,6 +577,8 @@ export interface RunResult {
     file: string;
     read_only: boolean;
     requirement_ids?: string[];
+    requires?: string[];
+    write?: boolean;
   };
   apply?: {
     plan: {
@@ -642,6 +651,12 @@ export interface CaseStep {
   data_precondition?: string;
   /** 筛选步骤的区分力探针；与 data_precondition 同时使用。 */
   data_probe?: DataProbeSpec;
+  /** 该步骤是否为写动作；写用例在只读轮必须整条收口为 out_of_phase_write。 */
+  write?: boolean;
+  /** assert_data_distinct 的数据门禁子码；未声明时按读数自动归类。 */
+  data_gate?: 'not_backfilled' | 'not_distinct' | 'missing_tier' | 'missing_threshold';
+  /** 档位门禁要求的档位文案（如 高/中/低）。 */
+  tiers?: string[];
   [key: string]: unknown;
 }
 
@@ -684,6 +699,12 @@ export interface CaseDefinition {
   title: string;
   description?: string;
   read_only: boolean;
+  /** 用例声明的判定能力；缺任一能力整条用例收口为 capability_missing。 */
+  requires?: string[];
+  /** 用例声明需要写动作：只读轮整条收口为 out_of_phase_write。 */
+  write?: boolean;
+  /** 阶段声明；phase 2 等价于写用例。 */
+  phase?: 1 | 2;
   migration?: CaseMigrationInfo;
   /** 用例级需求条目 ID，步骤未单独声明时继承。 */
   requirement_ids?: string[];
