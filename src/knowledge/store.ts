@@ -447,21 +447,54 @@ export class KnowledgeStore {
   replaceLessons(input: KnowledgeLessonDoc[]): KnowledgeLessonDoc[] {
     return this.transaction(() => {
       const file = this.lessonsFile();
-      input.forEach((lesson, index) => {
+      let existingById = new Map<string, KnowledgeLessonDoc>();
+      try {
+        existingById = new Map(
+          this.readLessons().map((lesson) => [lesson.lesson_id, lesson] as const),
+        );
+      } catch {
+        existingById = new Map();
+      }
+      let timestamp: string | undefined;
+      const normalized = input.map((lesson, index) => {
         assertSchema('knowledge-lesson', lesson, `${file}:${index + 1}`);
         assertLessonSource(lesson, `${file}:${index + 1}`);
         if (lesson.lesson_id.trim().length === 0) {
           throw configError('lesson_id 不能为空', `${file}:${index + 1}`);
         }
+        const existing = existingById.get(lesson.lesson_id);
+        if (!existing) {
+          return lesson;
+        }
+        const contentChanged =
+          canonicalJson(omitKeys(existing, ['updated_at'])) !==
+          canonicalJson(omitKeys(lesson, ['updated_at']));
+        const existingAt = Date.parse(existing.updated_at);
+        const incomingAt = Date.parse(lesson.updated_at);
+        if (contentChanged) {
+          if (
+            Number.isNaN(incomingAt) ||
+            Number.isNaN(existingAt) ||
+            incomingAt <= existingAt
+          ) {
+            timestamp ??= this.now();
+            return { ...lesson, updated_at: timestamp };
+          }
+          return lesson;
+        }
+        if (!Number.isNaN(existingAt) && (Number.isNaN(incomingAt) || incomingAt < existingAt)) {
+          return { ...lesson, updated_at: existing.updated_at };
+        }
+        return lesson;
       });
       assertUniqueIds(
-        input.map((lesson) => lesson.lesson_id),
+        normalized.map((lesson) => lesson.lesson_id),
         'lesson_id',
         file,
       );
-      this.writeLessonsWithArchive(input);
+      this.writeLessonsWithArchive(normalized);
       this.rebuildIndexUnlocked();
-      return input;
+      return normalized;
     });
   }
 

@@ -580,6 +580,205 @@ describe('importLegacyKnowledge 旧知识库导入', () => {
     );
   });
 
+  it('核验刷新目标时间戳后再改源不误报冲突', async () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir, { now: () => new Date(T2) });
+    const verified = await verifyKnowledgeOnUse(store, {
+      probe: {
+        pageReachable: () => true,
+        selectorPresent: () => true,
+        recipeReachable: () => true,
+      },
+      now: new Date(T2),
+    });
+    expect(verified.failed).toEqual([]);
+    expect(store.readMap()?.updated_at).toBe(T2);
+    expect(store.readMap()?.verified_at).toBe(T2);
+    expect(store.readLessons().every((lesson) => lesson.last_verified_at === T2)).toBe(true);
+
+    writeJson(dir, 'knowledge/pages/page-articles.json', {
+      id: 'page-articles',
+      title: '文章列表 v4',
+      details: { url_pattern: '/articles' },
+    });
+    writeJson(dir, 'knowledge/rules/rule-login.json', {
+      id: 'rule-login',
+      title: '规则 v2',
+    });
+    const rerun = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:40:00.000Z'),
+    });
+    expect(rerun.skipped_conflict).toBe(0);
+    const pageRecord = rerun.sources.find(
+      (item) => item.path === 'knowledge/pages/page-articles.json',
+    );
+    const lessonRecord = rerun.sources.find(
+      (item) => item.path === 'knowledge/rules/rule-login.json',
+    );
+    expect(pageRecord).toMatchObject({ result: 'updated' });
+    expect(pageRecord?.target_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(lessonRecord).toMatchObject({ result: 'updated' });
+    expect(lessonRecord?.target_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(store.readMap()?.pages.find((page) => page.legacy_ref === 'page-articles')?.title).toBe(
+      '文章列表 v4',
+    );
+    expect(store.readLessons().find((lesson) => lesson.legacy_ref === 'rule-login')?.title).toBe(
+      '规则 v2',
+    );
+  });
+
+  it('replaceLessons 人工修改即使未刷新时间戳仍受冲突保护', () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir, { now: () => new Date(T2) });
+    const baseline = store
+      .readImportState()
+      ?.sources.find((item) => item.path === 'knowledge/gaps/gap-1.json');
+    expect(baseline?.target_sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    const lessons = store.readLessons();
+    const gap = lessons.find((lesson) => lesson.legacy_ref === 'gap-1');
+    if (!gap) {
+      throw new Error('lesson missing');
+    }
+    store.replaceLessons(
+      lessons.map((lesson) =>
+        lesson.lesson_id === gap.lesson_id ? { ...lesson, title: '人工经验' } : lesson,
+      ),
+    );
+    expect(
+      store.readLessons().find((lesson) => lesson.lesson_id === gap.lesson_id)?.updated_at,
+    ).toBe(T2);
+
+    writeJson(dir, 'knowledge/gaps/gap-1.json', {
+      id: 'gap-1',
+      title: '数据缺口 v2',
+      details: {},
+    });
+    const conflicted = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:50:00.000Z'),
+    });
+    expect(
+      conflicted.sources.find((item) => item.path === 'knowledge/gaps/gap-1.json'),
+    ).toMatchObject({ result: 'skipped_conflict', target_sha256: baseline?.target_sha256 });
+    expect(
+      store.readLessons().find((lesson) => lesson.lesson_id === gap.lesson_id)?.title,
+    ).toBe('人工经验');
+  });
+
+  it('导航节点被手工修改后改源导入按冲突保护', () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir, { now: () => new Date(T2) });
+    const map = store.readMap();
+    if (!map) {
+      throw new Error('map missing');
+    }
+    const target = map.pages.find((page) => page.legacy_ref === 'page-articles');
+    if (!target) {
+      throw new Error('page missing');
+    }
+    store.saveMap({
+      ...map,
+      nav_graph: {
+        ...map.nav_graph,
+        nodes: [
+          ...map.nav_graph.nodes,
+          {
+            node_id: 'nav-manual',
+            page_id: target.page_id,
+            label: '人工节点',
+            menu_path: [],
+            selectors: [],
+            reachable_by: { kind: 'url' },
+            verified: false,
+          },
+        ],
+      },
+    });
+    writeJson(dir, 'knowledge/pages/page-articles.json', {
+      id: 'page-articles',
+      title: '文章列表 v5',
+      details: { url_pattern: '/articles' },
+    });
+    const conflicted = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:40:00.000Z'),
+    });
+    expect(
+      conflicted.sources.find((item) => item.path === 'knowledge/pages/page-articles.json')
+        ?.result,
+    ).toBe('skipped_conflict');
+    expect(
+      store.readMap()?.pages.find((page) => page.legacy_ref === 'page-articles')?.title,
+    ).toBe('文章列表');
+  });
+
+  it('旧导入状态缺少内容哈希基线时回退到时间戳代理', () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir, { now: () => new Date('2026-12-25T08:30:00.000Z') });
+    const stripTargetHashes = (): void => {
+      const state = store.readImportState();
+      if (!state) {
+        throw new Error('state missing');
+      }
+      const sources = state.sources.map((item) => {
+        const copy = { ...item };
+        delete copy.target_sha256;
+        return copy;
+      });
+      store.saveImportState({ ...state, sources });
+    };
+    stripTargetHashes();
+    const sourcePath = 'knowledge/pages/page-articles.json';
+    writeJson(dir, sourcePath, {
+      id: 'page-articles',
+      title: '文章列表 v2',
+      details: { url_pattern: '/articles' },
+    });
+    const updated = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:40:00.000Z'),
+    });
+    expect(updated.sources.find((item) => item.path === sourcePath)).toMatchObject({
+      result: 'updated',
+    });
+
+    const manualStore = new KnowledgeStore(dir, {
+      now: () => new Date('2026-12-25T09:00:00.000Z'),
+    });
+    const currentMap = manualStore.readMap();
+    if (!currentMap) {
+      throw new Error('map missing');
+    }
+    manualStore.saveMap({
+      ...currentMap,
+      pages: currentMap.pages.map((page) =>
+        page.legacy_ref === 'page-articles' ? { ...page, title: '人工修改' } : page,
+      ),
+    });
+    stripTargetHashes();
+    writeJson(dir, sourcePath, {
+      id: 'page-articles',
+      title: '文章列表 v3',
+      details: { url_pattern: '/articles' },
+    });
+    const conflicted = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T09:10:00.000Z'),
+    });
+    expect(conflicted.sources.find((item) => item.path === sourcePath)?.result).toBe(
+      'skipped_conflict',
+    );
+    expect(
+      manualStore.readMap()?.pages.find((page) => page.legacy_ref === 'page-articles')?.title,
+    ).toBe('人工修改');
+  });
+
   it('已导入目标被手工删除后重跑会补建', () => {
     const dir = buildLegacyProject();
     importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });

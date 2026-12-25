@@ -4,6 +4,7 @@ import { nowIso } from '../core/fsx.js';
 import type { KnowledgeStore } from './store.js';
 import type {
   KnowledgeLessonDoc,
+  KnowledgeMapDoc,
   KnowledgeMapPage,
   KnowledgeRecipeDoc,
 } from './types.js';
@@ -61,8 +62,16 @@ interface PageProbeResult {
 }
 
 interface RecipeProbeResult extends PageProbeResult {
-  version: number;
+  signature: string;
 }
+
+interface MapVerification {
+  staleReasons: string[];
+  failedReasons: string[];
+  verified: boolean;
+}
+
+type RecipeUpdateKind = 'stale' | 'verified' | 'blocked';
 
 function unique(items: readonly string[]): string[] {
   return [...new Set(items)];
@@ -109,6 +118,35 @@ function pageSignature(page: KnowledgeMapPage): string {
     url_pattern: page.url_pattern,
     key_selectors: page.key_selectors,
   });
+}
+
+/** 地图级签名覆盖除页面明细外的全部元数据（updated_at/verified_at/stale 等），识别探测期间的任意地图写入。 */
+function mapMetaSignature(map: KnowledgeMapDoc): string {
+  return canonicalJson(omitKeys(map, ['pages']));
+}
+
+/** 配方签名覆盖完整内容与易变状态字段，探测期间任何写入都视为并发变更。 */
+function recipeSignature(recipe: KnowledgeRecipeDoc): string {
+  return canonicalJson(recipe);
+}
+
+function isChangedDuringVerify(reasons: readonly string[]): boolean {
+  return reasons.some((reason) => reason.includes('_changed_during_verify'));
+}
+
+function omitKeys(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...value };
+  for (const key of keys) {
+    delete copy[key];
+  }
+  return copy;
+}
+
+function withoutVerifyBlocked<T extends { verify_blocked?: unknown }>(doc: T): T {
+  if (!('verify_blocked' in doc)) {
+    return doc;
+  }
+  return omitKeys(doc, ['verify_blocked']) as T;
 }
 
 /**
@@ -190,6 +228,7 @@ export async function verifyKnowledgeOnUse(
 
   const snapshotMap = store.readMap();
   const snapshotRecipes = store.readRecipes();
+  const snapshotMapMeta = snapshotMap ? mapMetaSignature(snapshotMap) : null;
   const pageProbes = new Map<string, PageProbeResult>();
   const pageSignatures = new Map<string, string>();
   if (snapshotMap) {
@@ -209,7 +248,7 @@ export async function verifyKnowledgeOnUse(
       continue;
     }
     const probed = await probeRecipe(options.probe, recipe);
-    recipeProbes.set(recipe.recipe_id, { ...probed, version: recipe.version });
+    recipeProbes.set(recipe.recipe_id, { ...probed, signature: recipeSignature(recipe) });
   }
 
   store.transaction(() => {
@@ -217,8 +256,8 @@ export async function verifyKnowledgeOnUse(
     const recipes = store.readRecipes();
     const lessons = store.readLessons();
     const claimed = new Set<string>();
-    let mapVerification: { staleReasons: string[]; verified: boolean } | null = null;
-    const recipeUpdates = new Map<string, { kind: 'stale' | 'verified'; reasons: string[] }>();
+    let mapVerification: MapVerification | null = null;
+    const recipeUpdates = new Map<string, { kind: RecipeUpdateKind; reasons: string[] }>();
     const lessonUpdates = new Map<string, { kind: 'stale' | 'verified'; reasons: string[] }>();
 
     if (map) {
@@ -234,6 +273,8 @@ export async function verifyKnowledgeOnUse(
         claimed.add(map.map_id);
       }
       const baseReasons = versionReasons(map.version_ref, options.currentVersionRef);
+      const mapMetaChanged =
+        snapshotMapMeta !== null && mapMetaSignature(map) !== snapshotMapMeta;
       const pageResults: Array<{ page: KnowledgeMapPage; reasons: string[]; failed?: string }> = [];
       for (const page of pagesToVerify) {
         const probed = pageProbes.get(page.page_id);
@@ -246,17 +287,29 @@ export async function verifyKnowledgeOnUse(
           });
           continue;
         }
+        if (mapMetaChanged) {
+          pageResults.push({
+            page,
+            reasons: [],
+            failed: 'probe_unavailable:map_changed_during_verify',
+          });
+          continue;
+        }
         pageResults.push({ page, ...probed });
       }
       if (ids === null) {
         const staleReasons = [...baseReasons];
-        let anyFailure = false;
+        const failedReasons: string[] = [];
+        if (mapMetaChanged && pageResults.length === 0) {
+          failedReasons.push('probe_unavailable:map_changed_during_verify');
+          result.failed.push({ kind: 'map', id: map.map_id, reasons: [...failedReasons] });
+        }
         if (baseReasons.length > 0) {
           result.stale.push({ kind: 'map', id: map.map_id, reasons: baseReasons });
         }
         for (const item of pageResults) {
           if (item.failed) {
-            anyFailure = true;
+            failedReasons.push(item.failed);
             result.failed.push({ kind: 'map', id: item.page.page_id, reasons: [item.failed] });
           } else if (item.reasons.length > 0) {
             staleReasons.push(...item.reasons);
@@ -264,14 +317,27 @@ export async function verifyKnowledgeOnUse(
           }
         }
         if (staleReasons.length > 0) {
-          mapVerification = { staleReasons: unique(staleReasons), verified: false };
-        } else if (!anyFailure) {
+          mapVerification = {
+            staleReasons: unique(staleReasons),
+            failedReasons: unique(failedReasons),
+            verified: false,
+          };
+        } else if (failedReasons.length > 0) {
+          mapVerification = {
+            staleReasons: [],
+            failedReasons: unique(failedReasons),
+            verified: false,
+          };
+        } else {
           result.verified.push({ kind: 'map', id: map.map_id, reasons: [] });
-          mapVerification = { staleReasons: [], verified: true };
+          mapVerification = { staleReasons: [], failedReasons: [], verified: true };
         }
       } else if (mapIdRequested) {
         const reasons = [...baseReasons];
         const failedReasons: string[] = [];
+        if (mapMetaChanged && pageResults.length === 0) {
+          failedReasons.push('probe_unavailable:map_changed_during_verify');
+        }
         for (const item of pageResults) {
           if (item.failed) {
             failedReasons.push(item.failed);
@@ -280,21 +346,27 @@ export async function verifyKnowledgeOnUse(
           }
         }
         if (failedReasons.length > 0) {
-          result.failed.push({ kind: 'map', id: map.map_id, reasons: unique(failedReasons) });
+          const mergedFailures = unique(failedReasons);
+          result.failed.push({ kind: 'map', id: map.map_id, reasons: mergedFailures });
+          mapVerification = {
+            staleReasons: [],
+            failedReasons: mergedFailures,
+            verified: false,
+          };
         } else if (reasons.length > 0) {
           const merged = unique(reasons);
           result.stale.push({ kind: 'map', id: map.map_id, reasons: merged });
-          mapVerification = { staleReasons: merged, verified: false };
+          mapVerification = { staleReasons: merged, failedReasons: [], verified: false };
         } else {
           result.verified.push({ kind: 'map', id: map.map_id, reasons: [] });
-          mapVerification = { staleReasons: [], verified: true };
+          mapVerification = { staleReasons: [], failedReasons: [], verified: true };
         }
       } else {
         const staleReasons: string[] = [...baseReasons];
-        let anyFailure = false;
+        const failedReasons: string[] = [];
         for (const item of pageResults) {
           if (item.failed) {
-            anyFailure = true;
+            failedReasons.push(item.failed);
             result.failed.push({ kind: 'map', id: item.page.page_id, reasons: [item.failed] });
             continue;
           }
@@ -307,9 +379,19 @@ export async function verifyKnowledgeOnUse(
           }
         }
         if (staleReasons.length > 0) {
-          mapVerification = { staleReasons: unique(staleReasons), verified: false };
-        } else if (!anyFailure && pageResults.length > 0) {
-          mapVerification = { staleReasons: [], verified: true };
+          mapVerification = {
+            staleReasons: unique(staleReasons),
+            failedReasons: unique(failedReasons),
+            verified: false,
+          };
+        } else if (failedReasons.length > 0) {
+          mapVerification = {
+            staleReasons: [],
+            failedReasons: unique(failedReasons),
+            verified: false,
+          };
+        } else if (pageResults.length > 0) {
+          mapVerification = { staleReasons: [], failedReasons: [], verified: true };
         }
       }
     }
@@ -329,17 +411,12 @@ export async function verifyKnowledgeOnUse(
         ...expiryReasons(recipe.validity.expires_at, nowDate),
       ];
       const probed = recipeProbes.get(recipe.recipe_id);
-      if (!probed || probed.version !== recipe.version) {
-        if (reasons.length > 0) {
-          result.stale.push({ kind: 'recipe', id: recipe.recipe_id, reasons });
-          recipeUpdates.set(recipe.recipe_id, { kind: 'stale', reasons });
-        } else {
-          result.failed.push({
-            kind: 'recipe',
-            id: recipe.recipe_id,
-            reasons: ['probe_unavailable:recipe_changed_during_verify'],
-          });
-        }
+      if (!probed || probed.signature !== recipeSignature(recipe)) {
+        result.failed.push({
+          kind: 'recipe',
+          id: recipe.recipe_id,
+          reasons: ['probe_unavailable:recipe_changed_during_verify'],
+        });
         continue;
       }
       if (probed.failed) {
@@ -347,7 +424,9 @@ export async function verifyKnowledgeOnUse(
           result.stale.push({ kind: 'recipe', id: recipe.recipe_id, reasons });
           recipeUpdates.set(recipe.recipe_id, { kind: 'stale', reasons });
         } else {
-          result.failed.push({ kind: 'recipe', id: recipe.recipe_id, reasons: [probed.failed] });
+          const failedReasons = [probed.failed];
+          result.failed.push({ kind: 'recipe', id: recipe.recipe_id, reasons: failedReasons });
+          recipeUpdates.set(recipe.recipe_id, { kind: 'blocked', reasons: failedReasons });
         }
         continue;
       }
@@ -396,41 +475,59 @@ export async function verifyKnowledgeOnUse(
     }
 
     if (mark && (mapVerification || recipeUpdates.size > 0 || lessonUpdates.size > 0)) {
-      if (map && mapVerification) {
+      if (map && mapVerification && !isChangedDuringVerify(mapVerification.failedReasons)) {
         if (mapVerification.staleReasons.length > 0) {
-          store.saveMap({
-            ...map,
-            stale: {
-              is_stale: true,
-              reasons: mapVerification.staleReasons,
-              marked_at: now,
-            },
-            updated_at: now,
-          });
+          store.saveMap(
+            withoutVerifyBlocked({
+              ...map,
+              stale: {
+                is_stale: true,
+                reasons: mapVerification.staleReasons,
+                marked_at: now,
+              },
+              updated_at: now,
+            }),
+          );
         } else if (mapVerification.verified) {
+          store.saveMap(
+            withoutVerifyBlocked({
+              ...map,
+              stale: { is_stale: false, reasons: [] },
+              verified_at: now,
+              updated_at: now,
+            }),
+          );
+        } else if (mapVerification.failedReasons.length > 0) {
           store.saveMap({
             ...map,
-            stale: { is_stale: false, reasons: [] },
-            verified_at: now,
+            verify_blocked: { reasons: mapVerification.failedReasons, blocked_at: now },
             updated_at: now,
           });
         }
       }
       for (const [id, update] of recipeUpdates) {
-        store.updateRecipeState(id, (recipe) =>
-          update.kind === 'stale'
-            ? {
-                ...recipe,
-                stale: { is_stale: true, reasons: update.reasons, marked_at: now },
-                updated_at: now,
-              }
-            : {
-                ...recipe,
-                stale: { is_stale: false, reasons: [] },
-                verified_at: now,
-                updated_at: now,
-              },
-        );
+        store.updateRecipeState(id, (recipe) => {
+          if (update.kind === 'stale') {
+            return withoutVerifyBlocked({
+              ...recipe,
+              stale: { is_stale: true, reasons: update.reasons, marked_at: now },
+              updated_at: now,
+            });
+          }
+          if (update.kind === 'blocked') {
+            return {
+              ...recipe,
+              verify_blocked: { reasons: update.reasons, blocked_at: now },
+              updated_at: now,
+            };
+          }
+          return withoutVerifyBlocked({
+            ...recipe,
+            stale: { is_stale: false, reasons: [] },
+            verified_at: now,
+            updated_at: now,
+          });
+        });
       }
       if (lessonUpdates.size > 0) {
         const updated: KnowledgeLessonDoc[] = lessons.map((lesson) => {
@@ -469,13 +566,15 @@ export function recordKnowledgeReuse(
       if (!map) {
         throw notFoundError('知识地图不存在', '先写入 map.json 或重建知识索引');
       }
-      store.saveMap({
-        ...map,
-        stale: { is_stale: false, reasons: [] },
-        verified_at: now,
-        updated_at: now,
-        ...(map.source_task_id || !input.taskId ? {} : { source_task_id: input.taskId }),
-      });
+      store.saveMap(
+        withoutVerifyBlocked({
+          ...map,
+          stale: { is_stale: false, reasons: [] },
+          verified_at: now,
+          updated_at: now,
+          ...(map.source_task_id || !input.taskId ? {} : { source_task_id: input.taskId }),
+        }),
+      );
       return { kind: 'map', id: map.map_id, reasons: [] };
     });
   }
@@ -483,13 +582,15 @@ export function recordKnowledgeReuse(
     if (!input.id) {
       throw usageError('记录配方复用需要 recipe_id');
     }
-    const updated = store.updateRecipeState(input.id, (recipe) => ({
-      ...recipe,
-      stale: { is_stale: false, reasons: [] },
-      verified_at: now,
-      updated_at: now,
-      ...(recipe.source_task_id || !input.taskId ? {} : { source_task_id: input.taskId }),
-    }));
+    const updated = store.updateRecipeState(input.id, (recipe) =>
+      withoutVerifyBlocked({
+        ...recipe,
+        stale: { is_stale: false, reasons: [] },
+        verified_at: now,
+        updated_at: now,
+        ...(recipe.source_task_id || !input.taskId ? {} : { source_task_id: input.taskId }),
+      }),
+    );
     return { kind: 'recipe', id: updated.recipe_id, reasons: [] };
   }
   if (!input.id) {
@@ -534,11 +635,13 @@ export function markKnowledgeStale(
       if (!map) {
         throw notFoundError('知识地图不存在', '先写入 map.json 或重建知识索引');
       }
-      store.saveMap({
-        ...map,
-        stale: { is_stale: true, reasons, marked_at: now },
-        updated_at: now,
-      });
+      store.saveMap(
+        withoutVerifyBlocked({
+          ...map,
+          stale: { is_stale: true, reasons, marked_at: now },
+          updated_at: now,
+        }),
+      );
       return { kind: 'map', id: map.map_id, reasons };
     });
   }
@@ -546,11 +649,13 @@ export function markKnowledgeStale(
     if (!input.id) {
       throw usageError('标记配方失效需要 recipe_id');
     }
-    const updated = store.updateRecipeState(input.id, (recipe) => ({
-      ...recipe,
-      stale: { is_stale: true, reasons, marked_at: now },
-      updated_at: now,
-    }));
+    const updated = store.updateRecipeState(input.id, (recipe) =>
+      withoutVerifyBlocked({
+        ...recipe,
+        stale: { is_stale: true, reasons, marked_at: now },
+        updated_at: now,
+      }),
+    );
     return { kind: 'recipe', id: updated.recipe_id, reasons };
   }
   if (!input.id) {

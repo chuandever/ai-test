@@ -223,6 +223,56 @@ describe('ExpectedItem.source 知识来源校验', () => {
     ).toBe('knowledge_version_mismatch');
   });
 
+  it('最近一次核验未通过的资产被阻断，原因为空或格式异常时不阻断', () => {
+    const blockedStore = stubStore({
+      map: makeMap({
+        verify_blocked: { reasons: ['probe_unavailable:pageReachable'], blocked_at: T0 },
+      }),
+      recipes: [
+        makeRecipe('rcp-blocked', {
+          verify_blocked: { reasons: ['probe_error:recipe:rcp-blocked:timeout'], blocked_at: T0 },
+        }),
+      ],
+      lessons: [],
+    });
+    for (const ref of ['map:map-1', 'recipe:rcp-blocked']) {
+      const result = checkExpectedItemKnowledgeSource({ kind: 'knowledge', ref }, blockedStore);
+      expect(result.allowed, ref).toBe(false);
+      expect(result.reason_code, ref).toBe('knowledge_stale');
+      expect(result.message, ref).toContain('最近一次复用前核验未通过');
+    }
+
+    const emptyReasonsStore = stubStore({
+      map: makeMap({ verify_blocked: { reasons: [], blocked_at: T0 } }),
+      recipes: [
+        makeRecipe('rcp-empty', { verify_blocked: { reasons: ['  '], blocked_at: T0 } }),
+      ],
+      lessons: [],
+    });
+    expect(
+      checkExpectedItemKnowledgeSource({ kind: 'knowledge', ref: 'map:map-1' }, emptyReasonsStore)
+        .allowed,
+    ).toBe(true);
+    expect(
+      checkExpectedItemKnowledgeSource(
+        { kind: 'knowledge', ref: 'recipe:rcp-empty' },
+        emptyReasonsStore,
+      ).allowed,
+    ).toBe(true);
+
+    const malformedStore = stubStore({
+      map: {
+        ...makeMap(),
+        verify_blocked: { reasons: 'invalid', blocked_at: T0 },
+      } as unknown as KnowledgeMapDoc,
+      lessons: [],
+    });
+    expect(
+      checkExpectedItemKnowledgeSource({ kind: 'knowledge', ref: 'map:map-1' }, malformedStore)
+        .allowed,
+    ).toBe(true);
+  });
+
   it('recipe 可从 validity 读取 version_ref 并覆盖无效 verified_at 分支', () => {
     const recipe = makeRecipe('rcp-validity', {
       validity: { verify_on_use: true, version_ref: 'commit:abc1234' },

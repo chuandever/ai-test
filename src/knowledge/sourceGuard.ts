@@ -116,6 +116,23 @@ function checkExpiry(
   return null;
 }
 
+function checkVerifyBlocked(
+  blocked: { reasons?: unknown } | undefined,
+  label: string,
+): KnowledgeSourceCheck | null {
+  const reasons = Array.isArray(blocked?.reasons)
+    ? blocked.reasons.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    : [];
+  if (reasons.length === 0) {
+    return null;
+  }
+  return {
+    allowed: false,
+    reason_code: 'knowledge_stale',
+    message: `${label} 最近一次复用前核验未通过：${reasons.join('；')}`,
+  };
+}
+
 function checkVersion(
   actual: string | undefined,
   expected: string | undefined,
@@ -168,6 +185,10 @@ function checkMap(
       message: `${label} 已标记为 stale`,
     };
   }
+  const blocked = checkVerifyBlocked(map.verify_blocked, label);
+  if (blocked) {
+    return blocked;
+  }
   const verified = checkVerifiedAt(map.verified_at, now, label);
   if (verified) {
     return verified;
@@ -191,6 +212,10 @@ function checkRecipe(
       reason_code: 'knowledge_stale',
       message: `${label} 已标记为 stale`,
     };
+  }
+  const blocked = checkVerifyBlocked(recipe.verify_blocked, label);
+  if (blocked) {
+    return blocked;
   }
   const verified = checkVerifiedAt(recipe.verified_at, now, label);
   if (verified) {
