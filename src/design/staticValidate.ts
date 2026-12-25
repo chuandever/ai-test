@@ -1,0 +1,783 @@
+import { CASE_ACTIONS_V1, OBSERVATION_ACTIONS } from '../contracts/constants.js';
+import { validateWithSchema } from '../contracts/loader.js';
+import type {
+  CaseStepV1,
+  ExpectedItemV1,
+  TestCaseV1,
+  TestPlan,
+  TestPoint,
+} from '../contracts/types.js';
+import { CASE_ACTIONS } from '../core/caseRunner.js';
+import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
+import { checkExpectedItemKnowledgeSource } from '../knowledge/sourceGuard.js';
+import type { KnowledgeStore } from '../knowledge/store.js';
+import { capabilityAvailability } from '../plan/capability.js';
+import type { CaseStaticGateOptions, TraceabilityIndex } from './traceability.js';
+
+export type CaseStaticIssueCode =
+  | 'case_schema_invalid'
+  | 'case_action_unsupported'
+  | 'case_expected_item_without_source'
+  | 'case_expected_item_uncovered'
+  | 'case_empty_assertion'
+  | 'case_unknown_test_point'
+  | 'case_write_not_allowed'
+  | 'case_capability_unknown'
+  | 'case_static_invalid';
+
+export interface CaseStaticIssue {
+  path: string;
+  code: CaseStaticIssueCode;
+  message: string;
+}
+
+export interface CaseStaticValidationResult {
+  passed: boolean;
+  errors: CaseStaticIssue[];
+}
+
+export type StaticValidateOptions = CaseStaticGateOptions;
+
+const CASE_ACTION_SET = new Set<string>(CASE_ACTIONS);
+const EXTENSION_ACTIONS = new Set<string>(CASE_ACTIONS_V1);
+const EXPECTED_SOURCE_KINDS = new Set<string>([
+  'requirement',
+  'rule',
+  'interface_contract',
+  'permission',
+  'state',
+  'ui_design',
+  'legacy_case',
+  'knowledge',
+]);
+const EVIDENCE_TYPE_SET = new Set<string>(['dom', 'api', 'data', 'screenshot', 'file', 'manual']);
+const READ_ONLY_ACTION_CAPABILITY: Record<string, string> = {
+  http_request: 'api_data_assert',
+  assert_json: 'api_data_assert',
+  assert_data: 'api_data_assert',
+  seed_data: 'data_prepare_cleanup',
+  cleanup_data: 'data_prepare_cleanup',
+  interact: 'complex_interaction',
+  expect_visual: 'visual_compare',
+  expect_a11y: 'a11y_check',
+};
+
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function push(
+  errors: CaseStaticIssue[],
+  path: string,
+  code: CaseStaticIssueCode,
+  message: string,
+): void {
+  errors.push({ path, code, message });
+}
+
+function isWriteCase(candidate: TestCaseV1): boolean {
+  return candidate.write === true || candidate.phase === 2 || candidate.read_only === false;
+}
+
+function isExpectedItemSource(value: unknown): value is ExpectedItemV1['source'] {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.kind === 'string' &&
+    value.kind.length > 0 &&
+    typeof value.ref === 'string' &&
+    value.ref.trim().length > 0
+  );
+}
+
+function resolveRef(ref: string): string {
+  return ref.split('#')[0]?.split('?')[0] ?? ref;
+}
+
+function matchesSet(ref: string, set: ReadonlySet<string>): boolean {
+  if (set.size === 0) {
+    return true;
+  }
+  return set.has(ref) || set.has(resolveRef(ref));
+}
+
+function refSetForKind(kind: string, index: TraceabilityIndex): ReadonlySet<string> {
+  switch (kind) {
+    case 'requirement':
+      return index.requirementRefs;
+    case 'rule':
+      return index.ruleRefs;
+    case 'interface_contract':
+      return index.interfaceRefs;
+    case 'permission':
+      return index.permissionRefs;
+    case 'state':
+      return index.stateRefs;
+    case 'ui_design':
+      return index.pageRefs;
+    default:
+      return index.sourceRefs;
+  }
+}
+
+function actionCapabilityAvailable(action: string): boolean {
+  const capability = READ_ONLY_ACTION_CAPABILITY[action];
+  if (!capability) {
+    return false;
+  }
+  return CAPABILITY_TABLE_V1[capability]?.available === true;
+}
+
+function collectKnowledgeIds(store: KnowledgeStore): {
+  ids: Set<string>;
+  lessonIds: Set<string>;
+} {
+  const ids = new Set<string>();
+  const lessonIds = new Set<string>();
+  try {
+    const profile = store.readProfile();
+    if (profile) {
+      ids.add(profile.profile_id);
+      ids.add('profile');
+      ids.add(`profile:${profile.profile_id}`);
+      ids.add('knowledge/v1/profile.yaml');
+    }
+  } catch {
+    // 知识文件不可读时按“不存在”处理，由调用方的错误信息暴露引用无法解析。
+  }
+  try {
+    const map = store.readMap();
+    if (map) {
+      ids.add(map.map_id);
+      ids.add('map');
+      ids.add(`map:${map.map_id}`);
+      ids.add('knowledge/v1/map.json');
+    }
+  } catch {
+    // 同上。
+  }
+  try {
+    for (const recipe of store.readRecipes()) {
+      ids.add(recipe.recipe_id);
+      ids.add(`recipe:${recipe.recipe_id}`);
+      ids.add(`knowledge/v1/recipes/${recipe.recipe_id}.yaml`);
+    }
+  } catch {
+    // 同上。
+  }
+  try {
+    for (const lesson of store.readLessons()) {
+      lessonIds.add(lesson.lesson_id);
+      ids.add(lesson.lesson_id);
+      ids.add(`lesson:${lesson.lesson_id}`);
+      ids.add(`lessons:${lesson.lesson_id}`);
+      ids.add(`lessons/${lesson.lesson_id}`);
+    }
+    ids.add('knowledge/v1/lessons.jsonl');
+    ids.add('lessons');
+  } catch {
+    // 同上。
+  }
+  return { ids, lessonIds };
+}
+
+function knowledgeRefExists(ref: string, ids: ReadonlySet<string>): boolean {
+  const trimmed = ref.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (ids.has(trimmed) || ids.has(resolveRef(trimmed))) {
+    return true;
+  }
+  const withoutFile = trimmed.replace(/^knowledge\/v1\//, '');
+  return ids.has(withoutFile);
+}
+
+function syntheticTestPointId(caseId: string): string {
+  return `tp-legacy-${caseId}`;
+}
+
+/**
+ * G4 用例静态校验：契约 Schema、动作白名单、预期来源与追溯、预期覆盖与空断言、
+ * 证据计划绑定、能力声明与写操作阶段限制。仅校验已规范化的 v1 用例。
+ */
+export function validateCasesStatic(
+  cases: readonly TestCaseV1[],
+  plan: TestPlan,
+  options: StaticValidateOptions = {},
+): CaseStaticValidationResult {
+  const errors: CaseStaticIssue[] = [];
+  if (cases.length === 0) {
+    push(errors, '$.cases', 'case_static_invalid', '用例集为空，无法进入执行');
+    return { passed: false, errors };
+  }
+  const traceability = options.traceability;
+  const store = options.knowledgeStore ?? traceability?.knowledgeStore ?? null;
+  const now = options.now ?? traceability?.now ?? new Date();
+  const currentVersionRef = options.currentVersionRef ?? traceability?.currentVersionRef;
+  const planPoints = new Map<string, TestPoint>();
+  for (const point of plan.test_points ?? []) {
+    if (typeof point?.test_point_id === 'string') {
+      planPoints.set(point.test_point_id, point);
+    }
+  }
+  const writePhaseIds = new Set<string>();
+  for (const phase of plan.strategy?.phases ?? []) {
+    if (phase?.phase === 'write_sandbox') {
+      for (const pointId of phase.test_point_ids ?? []) {
+        writePhaseIds.add(pointId);
+      }
+    }
+  }
+  const planAllowsWrite = writePhaseIds.size > 0 ||
+    (plan.strategy?.phases ?? []).some((phase) => phase?.phase === 'write_sandbox');
+  const capabilityKnown = new Set(options.capabilityTable ?? []);
+  const capabilityTableProvided = options.capabilityTable !== undefined;
+  const knowledgeIds = store ? collectKnowledgeIds(store) : null;
+
+  const seenCaseIds = new Set<string>();
+  const coveredTestPoints = new Set<string>();
+  const checkRequirementIds = (
+    ids: readonly string[],
+    path: string,
+    caseId: string,
+  ): void => {
+    if (!traceability) {
+      return;
+    }
+    for (const id of ids) {
+      const known =
+        traceability.requirementRefs.has(id) ||
+        traceability.acceptanceCriteria.has(id) ||
+        matchesSet(id, traceability.requirementRefs);
+      if (!known) {
+        push(errors, path, 'case_static_invalid', `用例 ${caseId} 引用了未知需求：${id}`);
+      }
+    }
+  };
+  const checkKnowledgeRefs = (ids: readonly string[], path: string, caseId: string): void => {
+    if (!knowledgeIds) {
+      return;
+    }
+    for (const id of ids) {
+      if (!knowledgeRefExists(id, knowledgeIds.ids)) {
+        push(errors, path, 'case_static_invalid', `用例 ${caseId} 引用了未知知识条目：${id}`);
+      }
+    }
+  };
+
+  cases.forEach((candidate, index) => {
+    const basePath = `$.cases[${index}]`;
+    const schema = validateWithSchema('test-case-v1', candidate);
+    for (const error of schema.errors) {
+      push(
+        errors,
+        `${basePath}${error.path.replace(/^\$/, '')}`,
+        'case_schema_invalid',
+        error.message,
+      );
+    }
+    const caseId = typeof candidate.id === 'string' ? candidate.id : `<${index}>`;
+    if (seenCaseIds.has(caseId)) {
+      push(errors, `${basePath}.id`, 'case_static_invalid', `用例 ID 重复：${caseId}`);
+    }
+    seenCaseIds.add(caseId);
+
+    const testPointIds = asStringArray(candidate.test_point_ids);
+    if (testPointIds.length === 0) {
+      push(
+        errors,
+        `${basePath}.test_point_ids`,
+        'case_unknown_test_point',
+        `用例未声明测试点：${caseId}`,
+      );
+    }
+    for (const pointId of testPointIds) {
+      coveredTestPoints.add(pointId);
+      const syntheticAllowed =
+        candidate.source?.kind === 'legacy_import' &&
+        pointId === syntheticTestPointId(caseId) &&
+        !planPoints.has(pointId);
+      if (!planPoints.has(pointId) && !syntheticAllowed) {
+        push(
+          errors,
+          `${basePath}.test_point_ids`,
+          'case_unknown_test_point',
+          `用例引用了计划之外的测试点：${pointId}`,
+        );
+      }
+    }
+
+    if (candidate.requirement_ids) {
+      checkRequirementIds(candidate.requirement_ids, `${basePath}.requirement_ids`, caseId);
+    }
+    if (candidate.knowledge_refs) {
+      checkKnowledgeRefs(candidate.knowledge_refs, `${basePath}.knowledge_refs`, caseId);
+    }
+
+    const steps = Array.isArray(candidate.steps) ? candidate.steps : [];
+    const seenStepIds = new Set<string>();
+    const stepById = new Map<string, CaseStepV1>();
+    const observedActions = new Set<string>();
+    steps.forEach((step, stepIndex) => {
+      const stepPath = `${basePath}.steps[${stepIndex}]`;
+      const stepId = typeof step.id === 'string' ? step.id : '';
+      if (stepId.length === 0) {
+        push(errors, stepPath, 'case_static_invalid', `用例 ${caseId} 存在缺少 id 的步骤`);
+      } else if (seenStepIds.has(stepId)) {
+        push(errors, stepPath, 'case_static_invalid', `用例 ${caseId} 步骤 ID 重复：${stepId}`);
+      } else {
+        seenStepIds.add(stepId);
+        stepById.set(stepId, step);
+      }
+      const action = typeof step.action === 'string' ? step.action : '';
+      const actionAllowed =
+        CASE_ACTION_SET.has(action) ||
+        (EXTENSION_ACTIONS.has(action) && actionCapabilityAvailable(action));
+      if (!actionAllowed) {
+        push(
+          errors,
+          stepPath,
+          'case_action_unsupported',
+          `用例 ${caseId} 使用了当前阶段不可用动作：${action}`,
+        );
+      }
+      if (OBSERVATION_ACTIONS.has(action)) {
+        observedActions.add(action);
+      }
+      if (step.requirement_ids) {
+        checkRequirementIds(step.requirement_ids, `${stepPath}.requirement_ids`, caseId);
+      }
+      if (step.knowledge_refs) {
+        checkKnowledgeRefs(step.knowledge_refs, `${stepPath}.knowledge_refs`, caseId);
+      }
+    });
+    if (observedActions.size === 0) {
+      push(errors, `${basePath}.steps`, 'case_empty_assertion', `用例 ${caseId} 不含任何断言或观测动作`);
+    }
+
+    const expectedItems = Array.isArray(candidate.expected_items) ? candidate.expected_items : [];
+    if (expectedItems.length === 0) {
+      push(
+        errors,
+        `${basePath}.expected_items`,
+        'case_expected_item_without_source',
+        `用例 ${caseId} 缺少 expected_items`,
+      );
+    }
+    const itemIds = new Set<string>();
+    expectedItems.forEach((item, itemIndex) => {
+      const itemPath = `${basePath}.expected_items[${itemIndex}]`;
+      const itemId = typeof item.id === 'string' ? item.id : `<${itemIndex}>`;
+      if (typeof item.id !== 'string' || item.id.length === 0) {
+        push(errors, itemPath, 'case_static_invalid', `用例 ${caseId} 的预期项缺少 id`);
+      } else if (itemIds.has(item.id)) {
+        push(errors, itemPath, 'case_static_invalid', `用例 ${caseId} 预期项 ID 重复：${item.id}`);
+      }
+      if (typeof item.id === 'string') {
+        itemIds.add(item.id);
+      }
+
+      if (!isExpectedItemSource(item.source)) {
+        push(
+          errors,
+          itemPath,
+          'case_expected_item_without_source',
+          `预期项缺少 source 或 ref：${itemId}`,
+        );
+      } else {
+        const source = item.source;
+        if (!EXPECTED_SOURCE_KINDS.has(source.kind)) {
+          push(
+            errors,
+            `${itemPath}.source.kind`,
+            'case_expected_item_without_source',
+            `来源类型不合法：${source.kind}`,
+          );
+        } else if (source.kind === 'knowledge') {
+          let check: ReturnType<typeof checkExpectedItemKnowledgeSource>;
+          try {
+            check = checkExpectedItemKnowledgeSource(source, store, {
+              now,
+              currentVersionRef,
+            });
+          } catch (error) {
+            check = {
+              allowed: false,
+              reason_code: 'case_static_invalid',
+              message: `知识资产无法读取：${error instanceof Error ? error.message : String(error)}`,
+            };
+          }
+          if (!check.allowed) {
+            push(
+              errors,
+              `${itemPath}.source`,
+              check.reason_code === 'case_expected_item_without_source'
+                ? 'case_expected_item_without_source'
+                : 'case_static_invalid',
+              check.message,
+            );
+          }
+        } else if (source.kind === 'legacy_case') {
+          const match = /^legacy_case:([^#]+)#(.+)$/.exec(source.ref);
+          if (!match) {
+            push(
+              errors,
+              `${itemPath}.source`,
+              'case_expected_item_without_source',
+              `legacy_case 来源格式不合法：${source.ref}`,
+            );
+          } else if (candidate.source?.kind === 'legacy_import' && match[1] !== caseId) {
+            push(
+              errors,
+              `${itemPath}.source`,
+              'case_expected_item_without_source',
+              `legacy_case 来源与当前用例不一致：${source.ref}`,
+            );
+          }
+        } else if (traceability) {
+          const allowed = refSetForKind(source.kind, traceability);
+          if (!matchesSet(source.ref, allowed)) {
+            push(
+              errors,
+              `${itemPath}.source`,
+              'case_expected_item_without_source',
+              `预期来源无法在系统模型/需求/知识中找到：${source.ref}`,
+            );
+          }
+        }
+      }
+
+      const evidenceTypes = asStringArray(item.evidence_type);
+      if (evidenceTypes.length === 0) {
+        push(
+          errors,
+          itemPath,
+          'case_static_invalid',
+          `预期项缺少 evidence_type：${itemId}`,
+        );
+      } else {
+        for (const evidenceType of evidenceTypes) {
+          if (!EVIDENCE_TYPE_SET.has(evidenceType)) {
+            push(
+              errors,
+              `${itemPath}.evidence_type`,
+              'case_static_invalid',
+              `证据类型不合法：${evidenceType}`,
+            );
+          }
+        }
+        if (item.criterion === 'machine' && !evidenceTypes.some((type) => type !== 'manual')) {
+          push(
+            errors,
+            `${itemPath}.evidence_type`,
+            'case_static_invalid',
+            `machine 预期项不能只依赖 manual 证据：${itemId}`,
+          );
+        }
+      }
+
+      if (item.acceptance_criterion_ids && traceability && traceability.acceptanceCriteria.size > 0) {
+        for (const criterionId of item.acceptance_criterion_ids) {
+          if (!traceability.acceptanceCriteria.has(criterionId)) {
+            push(
+              errors,
+              `${itemPath}.acceptance_criterion_ids`,
+              'case_static_invalid',
+              `预期项关联了未知验收标准：${criterionId}`,
+            );
+          }
+        }
+      }
+
+      if (item.criterion === 'machine') {
+        const stepIds = asStringArray(item.step_ids);
+        const coveringSteps: CaseStepV1[] = [];
+        for (const stepId of stepIds) {
+          const step = stepById.get(stepId);
+          if (!step) {
+            push(
+              errors,
+              `${itemPath}.step_ids`,
+              'case_static_invalid',
+              `预期项 ${itemId} 的 step_ids 引用了不存在的步骤：${stepId}`,
+            );
+          } else {
+            coveringSteps.push(step);
+          }
+        }
+        for (const step of steps) {
+          if (asStringArray(step.covers).includes(item.id) && !coveringSteps.includes(step)) {
+            coveringSteps.push(step);
+          }
+        }
+        if (coveringSteps.length === 0) {
+          push(
+            errors,
+            itemPath,
+            'case_expected_item_uncovered',
+            `machine 预期项未被任何断言/回读步骤覆盖：${itemId}`,
+          );
+        } else if (
+          !coveringSteps.some(
+            (step) => typeof step.action === 'string' && OBSERVATION_ACTIONS.has(step.action),
+          )
+        ) {
+          push(
+            errors,
+            itemPath,
+            'case_empty_assertion',
+            `machine 预期项缺少断言/回读步骤：${itemId}`,
+          );
+        }
+      }
+    });
+
+    for (const step of steps) {
+      for (const covered of asStringArray(step.covers)) {
+        if (!itemIds.has(covered)) {
+          push(
+            errors,
+            `${basePath}.steps`,
+            'case_static_invalid',
+            `用例 ${caseId} 的步骤 ${String(step.id)} covers 引用了不存在的预期项：${covered}`,
+          );
+        }
+      }
+    }
+
+    const evidencePlan = candidate.evidence_plan;
+    if (isRecord(evidencePlan) && Array.isArray(evidencePlan.items)) {
+      const evidenceIds = new Set<string>();
+      const requiredBindings = new Map<string, Set<string>>();
+      if (
+        evidencePlan.min_completeness !== undefined &&
+        (typeof evidencePlan.min_completeness !== 'number' ||
+          !Number.isFinite(evidencePlan.min_completeness) ||
+          evidencePlan.min_completeness < 0 ||
+          evidencePlan.min_completeness > 1)
+      ) {
+        push(
+          errors,
+          `${basePath}.evidence_plan.min_completeness`,
+          'case_static_invalid',
+          'evidence_plan.min_completeness 必须在 0..1',
+        );
+      }
+      evidencePlan.items.forEach((rawEvidence, evidenceIndex) => {
+        const evidencePath = `${basePath}.evidence_plan.items[${evidenceIndex}]`;
+        if (!isRecord(rawEvidence)) {
+          push(errors, evidencePath, 'case_static_invalid', '证据项必须是对象');
+          return;
+        }
+        const evidenceId = typeof rawEvidence.evidence_id === 'string' ? rawEvidence.evidence_id : '';
+        if (evidenceId.length === 0) {
+          push(errors, evidencePath, 'case_static_invalid', '证据项缺少 evidence_id');
+        } else if (evidenceIds.has(evidenceId)) {
+          push(errors, evidencePath, 'case_static_invalid', `证据项 ID 重复：${evidenceId}`);
+        } else {
+          evidenceIds.add(evidenceId);
+        }
+        if (typeof rawEvidence.type !== 'string' || !EVIDENCE_TYPE_SET.has(rawEvidence.type)) {
+          push(errors, `${evidencePath}.type`, 'case_static_invalid', '证据类型不合法');
+        }
+        if (typeof rawEvidence.purpose !== 'string' || rawEvidence.purpose.trim().length === 0) {
+          push(errors, `${evidencePath}.purpose`, 'case_static_invalid', '证据项缺少 purpose');
+        }
+        if (typeof rawEvidence.required !== 'boolean') {
+          push(errors, `${evidencePath}.required`, 'case_static_invalid', '证据项 required 必须为布尔值');
+        }
+        const stepId = typeof rawEvidence.step_id === 'string' ? rawEvidence.step_id : '';
+        const boundStep = stepById.get(stepId);
+        if (!boundStep) {
+          push(
+            errors,
+            `${evidencePath}.step_id`,
+            'case_static_invalid',
+            `证据项引用了不存在的步骤：${stepId}`,
+          );
+        }
+        const boundIds = new Set<string>();
+        for (const expectedId of asStringArray(rawEvidence.expected_item_ids)) {
+          if (!itemIds.has(expectedId)) {
+            push(
+              errors,
+              `${evidencePath}.expected_item_ids`,
+              'case_static_invalid',
+              `证据项引用了不存在的预期项：${expectedId}`,
+            );
+          }
+          boundIds.add(expectedId);
+        }
+        for (const covered of asStringArray(boundStep?.covers)) {
+          boundIds.add(covered);
+        }
+        if (rawEvidence.required === true) {
+          if (boundIds.size === 0) {
+            push(
+              errors,
+              evidencePath,
+              'case_static_invalid',
+              `binding:${evidenceId}:no_expected_item`,
+            );
+          }
+          for (const bound of boundIds) {
+            if (!requiredBindings.has(bound)) {
+              requiredBindings.set(bound, new Set());
+            }
+            requiredBindings.get(bound)!.add(evidenceId);
+          }
+        }
+      });
+      for (const item of expectedItems) {
+        if (item.criterion !== 'machine' || typeof item.id !== 'string') {
+          continue;
+        }
+        if ((requiredBindings.get(item.id)?.size ?? 0) === 0) {
+          push(
+            errors,
+            `${basePath}.evidence_plan`,
+            'case_expected_item_uncovered',
+            `machine 预期项缺少必需证据项绑定：${item.id}`,
+          );
+        }
+      }
+    }
+
+    (candidate.requires ?? []).forEach((capability, capabilityIndex) => {
+      if (capabilityTableProvided && !capabilityKnown.has(capability)) {
+        push(
+          errors,
+          `${basePath}.requires[${capabilityIndex}]`,
+          'case_capability_unknown',
+          `用例引用了未登记能力：${capability}`,
+        );
+      }
+    });
+    const claims = Array.isArray(candidate.capability_claims) ? candidate.capability_claims : [];
+    claims.forEach((claim, claimIndex) => {
+      if (!isRecord(claim) || typeof claim.capability !== 'string') {
+        push(errors, `${basePath}.capability_claims`, 'case_static_invalid', '能力声明缺 capability');
+        return;
+      }
+      if (capabilityTableProvided && !capabilityKnown.has(claim.capability)) {
+        push(
+          errors,
+          `${basePath}.capability_claims[${claimIndex}]`,
+          'case_capability_unknown',
+          `能力声明引用了未登记能力：${claim.capability}`,
+        );
+      }
+      const truth = capTruth(claim.capability);
+      if (truth !== undefined && claim.available_at_design_time !== truth) {
+        push(
+          errors,
+          `${basePath}.capability_claims[${claimIndex}]`,
+          'case_static_invalid',
+          `能力声明与能力注册表不一致：${claim.capability}`,
+        );
+      }
+    });
+    if (claims.length > 0 && (candidate.requires ?? []).length > 0) {
+      const claimed = new Set(
+        claims
+          .filter(isRecord)
+          .map((claim) => (typeof claim.capability === 'string' ? claim.capability : ''))
+          .filter((name) => name.length > 0),
+      );
+      for (const capability of candidate.requires ?? []) {
+        if (!claimed.has(capability)) {
+          push(
+            errors,
+            `${basePath}.capability_claims`,
+            'case_static_invalid',
+            `能力声明未覆盖 requires：${capability}`,
+          );
+        }
+      }
+    }
+
+    if (isWriteCase(candidate)) {
+      if (!planAllowsWrite) {
+        push(
+          errors,
+          `${basePath}.write`,
+          'case_write_not_allowed',
+          `计划不含写阶段，不允许写用例：${caseId}`,
+        );
+      }
+      for (const pointId of testPointIds) {
+        const synthetic =
+          candidate.source?.kind === 'legacy_import' &&
+          pointId === syntheticTestPointId(caseId) &&
+          !planPoints.has(pointId);
+        if (synthetic) {
+          if (!planAllowsWrite) {
+            push(
+              errors,
+              `${basePath}.write`,
+              'case_write_not_allowed',
+              `计划不含写阶段，不允许写用例：${caseId}`,
+            );
+          }
+          continue;
+        }
+        const point = planPoints.get(pointId);
+        if (point && point.needs_write !== true) {
+          push(
+            errors,
+            `${basePath}.test_point_ids`,
+            'case_write_not_allowed',
+            `写用例只能来自 needs_write=true 的测试点：${pointId}`,
+          );
+        }
+        if (point && !writePhaseIds.has(pointId)) {
+          push(
+            errors,
+            `${basePath}.test_point_ids`,
+            'case_write_not_allowed',
+            `写用例测试点必须位于 write_sandbox 阶段：${pointId}`,
+          );
+        }
+      }
+      const cleanupSteps = Array.isArray(candidate.cleanup?.steps) ? candidate.cleanup.steps : [];
+      if (cleanupSteps.length === 0 || candidate.cleanup?.always_run !== true) {
+        push(
+          errors,
+          `${basePath}.cleanup`,
+          'case_static_invalid',
+          `写用例缺少清理/恢复步骤：${caseId}`,
+        );
+      }
+    }
+  });
+
+  if (options.requiredTestPointIds) {
+    for (const pointId of options.requiredTestPointIds) {
+      if (!coveredTestPoints.has(pointId)) {
+        push(
+          errors,
+          '$.cases',
+          'case_expected_item_uncovered',
+          `选中测试点未被任何用例覆盖：${pointId}`,
+        );
+      }
+    }
+  }
+
+  return { passed: errors.length === 0, errors };
+}
+
+function capTruth(capability: string): boolean | undefined {
+  return capabilityAvailability(capability) ?? CAPABILITY_TABLE_V1[capability]?.available;
+}

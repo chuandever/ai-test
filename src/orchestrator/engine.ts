@@ -100,6 +100,8 @@ import {
   validateInputReady,
 } from './gates.js';
 import { acquireTaskLock } from './lock.js';
+import { buildCaseStaticGateOptions } from '../design/traceability.js';
+import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import {
   defaultDeliverStage,
   defaultDesignStage,
@@ -1188,7 +1190,10 @@ async function runPlanStage(
 function loadCapabilityTable(context: RunContext): string[] | undefined {
   const loaded = loadCapabilities(context.project);
   const ids = [...loaded.capabilities.keys()];
-  return ids.length > 0 ? ids : undefined;
+  if (ids.length === 0) {
+    return undefined;
+  }
+  return Array.from(new Set([...ids, ...Object.keys(CAPABILITY_TABLE_V1)]));
 }
 
 async function runDesignStageOnce(
@@ -1271,9 +1276,18 @@ async function validateCasesOnce(
     setState(context, 'VALIDATING');
   }
   startStage(context, 'validate');
-  const gate = evaluateCaseStaticGate(cases, plan, {
-    capabilityTable: loadCapabilityTable(context),
-  });
+  const gate = evaluateCaseStaticGate(
+    cases,
+    plan,
+    buildCaseStaticGateOptions({
+      plan,
+      bundle: context.bundle,
+      model: context.model,
+      projectDir: context.projectDir,
+      capabilityTable: loadCapabilityTable(context),
+      now: context.nowFn(),
+    }),
+  );
   const report = writeValidationArtifacts(context, cases, gate);
   if (gate.passed) {
     gateRecord(context, 'G4', 'passed', {

@@ -680,14 +680,92 @@ export interface ManualEvidence {
   evidence?: string;
 }
 
+export type CaseEvidenceType = 'dom' | 'api' | 'data' | 'screenshot' | 'file' | 'manual';
+
+export interface ExpectedItemSource {
+  kind:
+    | 'requirement'
+    | 'rule'
+    | 'interface_contract'
+    | 'permission'
+    | 'state'
+    | 'ui_design'
+    | 'legacy_case'
+    | 'knowledge';
+  ref: string;
+  locator?: string;
+  quote?: string;
+  [key: string]: unknown;
+}
+
 export interface ExpectedItem {
   id: string;
   description: string;
   /** machine：必须由断言/回读覆盖；manual：必须有人工确认记录。 */
   criterion: 'machine' | 'manual';
+  source?: ExpectedItemSource;
+  evidence_type?: CaseEvidenceType[];
+  acceptance_criterion_ids?: string[];
   manual_evidence?: ManualEvidence;
   /** 可选的显式步骤映射；步骤上的 covers 与此并集生效。 */
   step_ids?: string[];
+}
+
+export interface CaseEvidencePlanItem {
+  evidence_id: string;
+  type: CaseEvidenceType;
+  step_id: string;
+  expected_item_ids?: string[];
+  purpose: string;
+  required: boolean;
+  [key: string]: unknown;
+}
+
+export interface CaseEvidencePlan {
+  items: CaseEvidencePlanItem[];
+  min_completeness?: number;
+  [key: string]: unknown;
+}
+
+export interface CaseSourceV1 {
+  kind: 'generated' | 'legacy_import' | 'manual';
+  generator?: 'aitest-brain' | 'human';
+  prompt_version?: string;
+  model?: string;
+  generated_at?: string;
+  source_file?: string;
+  source_sha256?: string;
+  [key: string]: unknown;
+}
+
+export interface CasePreconditionV1 {
+  id: string;
+  description: string;
+  data_ref?: string;
+  capability_ref?: string;
+  [key: string]: unknown;
+}
+
+export interface CapabilityClaimV1 {
+  capability: string;
+  available_at_design_time: boolean;
+  fallback: 'blocked' | 'manual' | 'skip';
+  [key: string]: unknown;
+}
+
+export interface CaseCleanupV1 {
+  steps: CaseStep[];
+  always_run: true;
+  [key: string]: unknown;
+}
+
+export interface CaseMetadataV1 {
+  created_at?: string;
+  updated_at?: string;
+  tags?: string[];
+  owner?: string;
+  version?: number;
+  [key: string]: unknown;
 }
 
 export interface DataPrecondition {
@@ -724,6 +802,15 @@ export interface CaseDefinition {
   requirement_ids?: string[];
   /** 用例级知识条目 ID，步骤未单独声明时继承。 */
   knowledge_refs?: string[];
+  plan_id?: string;
+  test_point_ids?: string[];
+  risk_refs?: string[];
+  source?: CaseSourceV1;
+  preconditions?: CasePreconditionV1[];
+  capability_claims?: CapabilityClaimV1[];
+  evidence_plan?: CaseEvidencePlan;
+  cleanup?: CaseCleanupV1;
+  metadata?: CaseMetadataV1;
   expected_items?: ExpectedItem[];
   data_preconditions?: DataPrecondition[];
   capture?: CaseCaptureSpec;

@@ -1,0 +1,614 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import YAML from 'yaml';
+import { describe, expect, it } from 'vitest';
+
+import {
+  MockBrainAdapter,
+  buildMockBrainResponse,
+} from '../../../src/brain/backends/mock.js';
+import { defaultConfigV1 } from '../../../src/contracts/config.js';
+import { V1Error } from '../../../src/contracts/errors.js';
+import type {
+  BrainAdapter,
+  BrainRequest,
+  BrainResponse,
+  InputBundle,
+  Material,
+  SystemModel,
+  TestPlan,
+  TestPoint,
+} from '../../../src/contracts/types.js';
+import {
+  DESIGN_BATCH_LIMIT,
+  buildDesignOutputSchema,
+  planDesignBatches,
+  runDesign,
+  type RunDesignInput,
+} from '../../../src/design/designPipeline.js';
+import { validateCasesStatic } from '../../../src/design/staticValidate.js';
+import { buildCaseStaticGateOptions } from '../../../src/design/traceability.js';
+
+const NOW = new Date('2026-12-25T05:00:00.000Z');
+
+function loadBundle(): InputBundle {
+  return YAML.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'input-bundle.example.yaml'), 'utf8'),
+  ) as InputBundle;
+}
+
+function loadModel(): SystemModel {
+  return JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'system-model.example.json'), 'utf8'),
+  ) as SystemModel;
+}
+
+function loadPlan(): TestPlan {
+  return YAML.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'test-plan.example.yaml'), 'utf8'),
+  ) as TestPlan;
+}
+
+function singlePointPlan(pointCount = 1): TestPlan {
+  const base = loadPlan();
+  const template = base.test_points[0]!;
+  const points: TestPoint[] = [];
+  for (let index = 0; index < pointCount; index += 1) {
+    points.push(
+      structuredClone({
+        ...template,
+        test_point_id: `tp-${index + 1}`,
+        needs_write: false,
+        capability_requirements: [],
+      }),
+    );
+  }
+  return {
+    ...base,
+    test_points: points,
+    strategy: {
+      ...base.strategy,
+      phases: points.length > 0 ? [{ phase: 'readonly', test_point_ids: points.map((p) => p.test_point_id) }] : [],
+    },
+    coverage_targets: [],
+    capability_plan: { required: [] },
+  };
+}
+
+function legacyMaterial(id: string, text: string): Material {
+  return {
+    material_id: id,
+    kind: 'legacy_case',
+    adapter: 'legacy-case',
+    source: { kind: 'file', locator: `legacy/${id}.yaml` },
+    content_ref: `inputs/materials/${id}.yaml`,
+    extracted: { status: 'ok', text },
+    trust: 'untrusted',
+    captured_at: NOW.toISOString(),
+  };
+}
+
+function bundleWithMaterials(materials: Material[], executionMode: 'readonly' | 'readonly_then_write' = 'readonly'): InputBundle {
+  const bundle = loadBundle();
+  bundle.materials = materials;
+  bundle.task = { ...bundle.task, execution_mode: executionMode };
+  return bundle;
+}
+
+function designInput(adapter: BrainAdapter, overrides: Partial<RunDesignInput> = {}): RunDesignInput {
+  return {
+    bundle: loadBundle(),
+    model: loadModel(),
+    plan: loadPlan(),
+    adapter,
+    config: defaultConfigV1(),
+    taskId: 'task-1',
+    taskDir: path.join(process.cwd(), '.tmp-design-task'),
+    now: NOW,
+    attempt: 1,
+    options: { sleep: async () => {}, retryBaseDelayMs: 1 },
+    ...overrides,
+  };
+}
+
+function oldCaseYaml(id = 'legacy-1'): string {
+  return YAML.stringify({
+    schema: 'aitest/case@1',
+    id,
+    title: '旧用例',
+    read_only: true,
+    expected_items: [
+      { id: 'ei-1', description: '可见', criterion: 'machine', step_ids: ['s1'] },
+    ],
+    steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+  });
+}
+
+describe('design/designPipeline batches', () => {
+  it('按阶段顺序和批次上限切分，并归拢未入阶段测试点', () => {
+    const base = loadPlan();
+    const plan = structuredClone(base);
+    plan.test_points = Array.from({ length: 12 }, (_, index) => ({
+      ...structuredClone(base.test_points[0]!),
+      test_point_id: `tp-${index + 1}`,
+      needs_write: index === 10 || index === 11,
+    }));
+    plan.strategy.phases = [
+      { phase: 'readonly', test_point_ids: ['tp-1', 'tp-2', 'tp-3', 'tp-4', 'tp-5', 'tp-6', 'tp-7', 'tp-8'] },
+      { phase: 'write_sandbox', test_point_ids: ['tp-9', 'tp-10'] },
+      { phase: 'bad-phase' as never, test_point_ids: ['tp-11'] },
+      { phase: 'readonly', test_point_ids: ['tp-missing', 'tp-1'] },
+    ];
+    const batches = planDesignBatches(plan, 5);
+    expect(DESIGN_BATCH_LIMIT).toBe(10);
+    expect(batches).toEqual([
+      { phase: 'readonly', testPointIds: ['tp-1', 'tp-2', 'tp-3', 'tp-4', 'tp-5'] },
+      { phase: 'readonly', testPointIds: ['tp-6', 'tp-7', 'tp-8'] },
+      { phase: 'write_sandbox', testPointIds: ['tp-9', 'tp-10'] },
+      { phase: 'write_sandbox', testPointIds: ['tp-11'] },
+      { phase: 'write_sandbox', testPointIds: ['tp-12'] },
+    ]);
+    expect(planDesignBatches({ ...plan, test_points: [] })).toEqual([]);
+    expect(planDesignBatches(plan, 0).every((batch) => batch.testPointIds.length === 1)).toBe(true);
+  });
+
+  it('设计输出 schema 绑定用例、覆盖映射、问题与缺口定义', () => {
+    const schema = buildDesignOutputSchema();
+    expect(schema.schema_id).toBe('aitest/brain-response@1#design');
+    const json = schema.json_schema as { $defs: Record<string, unknown>; properties: Record<string, unknown> };
+    expect(json.$defs).toHaveProperty('step');
+    expect(json.$defs).toHaveProperty('question');
+    expect(json.$defs).toHaveProperty('gap');
+    expect(json.properties.cases).toBeDefined();
+  });
+});
+
+describe('design/runDesign', () => {
+  it('MockBrain 设计产出一批用例并通过 G4', async () => {
+    const requests: BrainRequest[] = [];
+    const adapter = new MockBrainAdapter({
+      handler: (request) => {
+        requests.push(request);
+        return { response: buildMockBrainResponse(request, { now: NOW, model: 'mock-model' }) };
+      },
+    });
+    const result = await runDesign(designInput(adapter));
+    expect(result.attempts).toBe(1);
+    expect(result.cases).toHaveLength(3);
+    expect(result.coverage_map.map((entry) => entry.test_point_id).sort()).toEqual([
+      'tp-auth-guard',
+      'tp-login-ok',
+      'tp-title-boundary',
+    ]);
+    expect(result.cases.every((item) => item.source.kind === 'generated')).toBe(true);
+    expect(result.cases.every((item) => item.source.generated_at !== undefined)).toBe(true);
+    expect(result.questions).toEqual([]);
+    expect(result.gaps).toEqual([]);
+    expect(requests).toHaveLength(1);
+    expect((requests[0]?.context.constraints as Record<string, unknown>)).toEqual({
+      phase: 'readonly',
+      read_only: true,
+      write_allowed: false,
+    });
+    expect((requests[0]?.context.selected_test_points as string[]).length).toBe(3);
+
+    const gateOptions = buildCaseStaticGateOptions({
+      plan: loadPlan(),
+      bundle: loadBundle(),
+      model: loadModel(),
+      capabilityTable: ['cell_series_read'],
+      now: NOW,
+    });
+    const gate = validateCasesStatic(result.cases, loadPlan(), gateOptions);
+    expect(gate).toEqual({ passed: true, errors: [] });
+  });
+
+  it('按批次上限分多次调用并合并覆盖；写阶段约束透传', async () => {
+    const plan = singlePointPlan(3);
+    plan.test_points[0]!.needs_write = true;
+    plan.strategy.phases = [
+      { phase: 'write_sandbox', test_point_ids: ['tp-1'] },
+      { phase: 'readonly', test_point_ids: ['tp-2', 'tp-3'] },
+    ];
+    const requests: BrainRequest[] = [];
+    const adapter = new MockBrainAdapter({
+      handler: (request) => {
+        requests.push(request);
+        return { response: buildMockBrainResponse(request, { now: NOW }) };
+      },
+    });
+    const bundle = bundleWithMaterials([], 'readonly_then_write');
+    const result = await runDesign(
+      designInput(adapter, {
+        bundle,
+        plan,
+        options: { sleep: async () => {}, batchLimit: 2 },
+      }),
+    );
+    expect(result.attempts).toBe(2);
+    expect(result.cases).toHaveLength(3);
+    expect(requests[0]?.context.constraints).toEqual({
+      phase: 'write_sandbox',
+      read_only: false,
+      write_allowed: true,
+    });
+    expect(requests[1]?.context.constraints).toEqual({
+      phase: 'readonly',
+      read_only: true,
+      write_allowed: false,
+    });
+  });
+
+  it('批次数量超过 Brain 调用上限时以预算错误拒绝', async () => {
+    const config = defaultConfigV1();
+    config.brain.budget.max_calls_per_task = 1;
+    const error = await runDesign(
+      designInput(new MockBrainAdapter(), {
+        config,
+        plan: singlePointPlan(3),
+        options: { sleep: async () => {}, batchLimit: 1 },
+      }),
+    ).catch((err) => err);
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BRAIN_BUDGET_EXCEEDED');
+    expect((error as V1Error).reasonCode).toBe('brain_calls_exceeded');
+  });
+
+  it('G4 校验失败后带 validation_errors 重试成功', async () => {
+    const valid = new MockBrainAdapter();
+    const requests: BrainRequest[] = [];
+    let calls = 0;
+    const adapter = new MockBrainAdapter({
+      sleep: async () => {},
+      handler: async (request) => {
+        calls += 1;
+        requests.push(request);
+        const response = buildMockBrainResponse(request, { now: NOW });
+        if (calls === 1) {
+          const output = response.output as { cases: Array<{ evidence_plan: { items: unknown[] } }> };
+          output.cases[0]!.evidence_plan.items = [];
+        }
+        return { response };
+      },
+    });
+    const result = await runDesign(designInput(adapter, { plan: singlePointPlan(1) }));
+    expect(calls).toBe(2);
+    expect(result.attempts).toBe(2);
+    expect(result.cases).toHaveLength(1);
+    expect(requests[1]?.metadata.retry_of).toBe(requests[0]?.request_id);
+    expect(requests[1]?.metadata.validation_errors?.length).toBeGreaterThan(0);
+    void valid;
+  });
+
+  it('重试耗尽后以 brain_invalid_after_retries 阻塞', async () => {
+    const adapter = new MockBrainAdapter({
+      sleep: async () => {},
+      handler: (request) => {
+        const response = buildMockBrainResponse(request, { now: NOW });
+        const output = response.output as { cases: Array<{ evidence_plan: { items: unknown[] } }> };
+        output.cases[0]!.evidence_plan.items = [];
+        return { response };
+      },
+    });
+    const error = await runDesign(
+      designInput(adapter, { plan: singlePointPlan(1), options: { sleep: async () => {}, maxAttempts: 2 } }),
+    ).catch((err) => err);
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BLOCKED');
+    expect((error as V1Error).reasonCode).toBe('brain_invalid_after_retries');
+    expect((error as V1Error).details?.stage).toBe('design');
+    expect((error as V1Error).details?.batch).toEqual(['tp-1']);
+  });
+
+  it('非重试错误直接抛出；可重试网络错误退避后成功', async () => {
+    const authError = new MockBrainAdapter({
+      handler: () => ({
+        error: { code: 'BRAIN_AUTH_FAILED', reason_code: 'token_rejected', retryable: false },
+      }),
+    });
+    await expect(runDesign(designInput(authError, { plan: singlePointPlan(1) }))).rejects.toMatchObject({
+      code: 'BRAIN_AUTH_FAILED',
+    });
+
+    let calls = 0;
+    const flaky = new MockBrainAdapter({
+      sleep: async () => {},
+      handler: (request) => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            error: {
+              code: 'BRAIN_TIMEOUT',
+              reason_code: 'request_timeout',
+              retryable: true,
+              retry_after_ms: 1,
+            },
+          };
+        }
+        return { response: buildMockBrainResponse(request, { now: NOW }) };
+      },
+    });
+    const result = await runDesign(
+      designInput(flaky, { plan: singlePointPlan(1), options: { retryBaseDelayMs: 0 } }),
+    );
+    expect(result.attempts).toBe(2);
+
+    let timeoutCalls = 0;
+    const alwaysTimeout = new MockBrainAdapter({
+      sleep: async () => {},
+      handler: () => {
+        timeoutCalls += 1;
+        return {
+          error: {
+            code: 'BRAIN_TIMEOUT',
+            reason_code: 'request_timeout',
+            retryable: true,
+            retry_after_ms: 1,
+          },
+        };
+      },
+    });
+    await expect(
+      runDesign(
+        designInput(alwaysTimeout, {
+          plan: singlePointPlan(1),
+          options: { sleep: async () => {}, maxAttempts: 2 },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'BRAIN_TIMEOUT' });
+    expect(timeoutCalls).toBe(2);
+  });
+
+  it('仅实现 invoke 的适配器可用；问题/缺口去重并裁剪非选中覆盖声明', async () => {
+    const adapter: BrainAdapter = {
+      backend: 'mock',
+      describe: () => ({
+        backend: 'mock',
+        model: 'mock-model',
+        agent_id: null,
+        prompt_version: 'brain.v1',
+        contract_version: 'contract-v1',
+      }),
+      invoke: async (request) => {
+        const response = buildMockBrainResponse(request, { now: NOW });
+        const output = response.output as {
+          coverage_map: unknown[];
+          questions: unknown[];
+          gaps: unknown[];
+        };
+        output.coverage_map.push(
+          'bad',
+          { test_point_id: 123, case_ids: ['x'] },
+          { test_point_id: 'tp-missing', case_ids: ['x'] },
+          { test_point_id: 'tp-1', case_ids: 'bad' },
+        );
+        output.questions = [
+          { question_id: 'q-1', topic: 't', question: 'q', options: [], blocking: false, ask_at: 'task' },
+        ];
+        output.gaps = [
+          {
+            gap_id: 'gap-1',
+            code: 'missing_data',
+            severity: 'degrading',
+            area: 'data',
+            message: '缺数据',
+            impact: '影响执行',
+          },
+        ];
+        return response;
+      },
+    };
+    const result = await runDesign(
+      designInput(adapter, {
+        plan: singlePointPlan(2),
+        options: { batchLimit: 1, sleep: async () => {} },
+      }),
+    );
+    expect(result.cases).toHaveLength(2);
+    expect(result.questions).toEqual([expect.objectContaining({ question_id: 'q-1' })]);
+    expect(result.gaps).toEqual([expect.objectContaining({ gap_id: 'gap-1' })]);
+  });
+
+  it('Brain 语义校验失败后重试成功，耗尽时以 brain_invalid_after_retries 阻塞', async () => {
+    let calls = 0;
+    const flaky = new MockBrainAdapter({
+      sleep: async () => {},
+      handler: (request) => {
+        calls += 1;
+        const response = buildMockBrainResponse(request, { now: NOW });
+        if (calls === 1) {
+          const output = response.output as { cases: Array<Record<string, unknown>> };
+          delete output.cases[0]!.evidence_plan;
+        }
+        return { response };
+      },
+    });
+    const recovered = await runDesign(
+      designInput(flaky, { plan: singlePointPlan(1), options: { sleep: async () => {} } }),
+    );
+    expect(recovered.attempts).toBe(2);
+    expect(calls).toBe(2);
+
+    const alwaysInvalid = new MockBrainAdapter({
+      handler: (request) => {
+        const response = buildMockBrainResponse(request, { now: NOW });
+        const output = response.output as { cases: Array<Record<string, unknown>> };
+        delete output.cases[0]!.evidence_plan;
+        return { response };
+      },
+    });
+    const error = await runDesign(
+      designInput(alwaysInvalid, {
+        plan: singlePointPlan(1),
+        options: { sleep: async () => {}, maxAttempts: 1 },
+      }),
+    ).catch((err) => err);
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BLOCKED');
+    expect((error as V1Error).reasonCode).toBe('brain_invalid_after_retries');
+    expect((error as V1Error).details?.last_error_code).toBe('BRAIN_SCHEMA_INVALID');
+  });
+
+  it('输出缺少 cases 时重试并最终阻塞', async () => {
+    let calls = 0;
+    const stub: BrainAdapter = {
+      backend: 'mock',
+      describe: () => ({
+        backend: 'mock',
+        model: null,
+        agent_id: null,
+        prompt_version: 'brain.v1',
+        contract_version: 'contract-v1',
+      }),
+      invoke: async () => {
+        throw new Error('unused');
+      },
+      invokeSingleAttempt: async (request) => {
+        calls += 1;
+        return {
+          schema: 'aitest/brain-response@1',
+          request_id: request.request_id,
+          task: 'design',
+          status: 'partial',
+          output: { coverage_map: [], questions: [], gaps: [] },
+          warnings: [],
+          echo: {
+            schema_id: request.output.schema_id,
+            context_hash: request.metadata.context_hash,
+          },
+        } as unknown as BrainResponse;
+      },
+    };
+    const error = await runDesign(
+      designInput(stub, { plan: singlePointPlan(1), options: { sleep: async () => {}, maxAttempts: 2 } }),
+    ).catch((err) => err);
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BLOCKED');
+    expect(calls).toBe(2);
+  });
+});
+
+describe('design/runDesign legacy & manual materials', () => {
+  it('旧用例材料被规范化并生成合成测试点覆盖', async () => {
+    const plan = singlePointPlan(0);
+    plan.strategy.phases = [];
+    const bundle = bundleWithMaterials([legacyMaterial('mat-legacy', oldCaseYaml())]);
+    let called = 0;
+    const adapter: BrainAdapter = {
+      backend: 'mock',
+      describe: () => ({
+        backend: 'mock',
+        model: null,
+        agent_id: null,
+        prompt_version: 'brain.v1',
+        contract_version: 'contract-v1',
+      }),
+      invoke: async () => {
+        throw new Error('unused');
+      },
+      invokeSingleAttempt: async () => {
+        called += 1;
+        throw new Error('unexpected brain call');
+      },
+    };
+    const result = await runDesign(designInput(adapter, { bundle, plan }));
+    expect(called).toBe(0);
+    expect(result.cases).toHaveLength(1);
+    expect(result.cases[0]?.source).toEqual({
+      kind: 'legacy_import',
+      source_file: 'legacy/mat-legacy.yaml',
+      source_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(result.cases[0]?.test_point_ids).toEqual(['tp-legacy-legacy-1']);
+    expect(result.coverage_map).toEqual([
+      { test_point_id: 'tp-legacy-legacy-1', case_ids: ['legacy-1'] },
+    ]);
+  });
+
+  it('旧用例材料格式或规范化错误时记录缺口而不阻断其余用例', async () => {
+    const plan = singlePointPlan(0);
+    plan.strategy.phases = [];
+    const badJsonLike = legacyMaterial('mat-bad-yaml', 'not: [valid: yaml');
+    const nonObject = legacyMaterial('mat-array', '- a\n- b');
+    const noExpected = legacyMaterial(
+      'mat-no-expected',
+      YAML.stringify({ id: 'legacy-bad', title: '坏旧用例', read_only: true, steps: [{ id: 's1', action: 'goto', path: '/' }] }),
+    );
+    const bundle = bundleWithMaterials([badJsonLike, nonObject, noExpected]);
+    const result = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan }));
+    expect(result.cases).toEqual([]);
+    expect(result.gaps.map((gap) => gap.code)).toEqual([
+      'legacy_case_invalid',
+      'legacy_case_invalid',
+      'legacy_case_invalid',
+    ]);
+  });
+
+  it('manual 材料原样通过 G4；不完整 manual 用例阻塞', async () => {
+    const plan = singlePointPlan(1);
+    const manualCase = {
+      schema: 'aitest/case@1',
+      id: 'tc-manual',
+      title: '人工用例',
+      read_only: true,
+      plan_id: plan.plan_id,
+      test_point_ids: ['tp-1'],
+      source: { kind: 'manual', generator: 'human' },
+      expected_items: [
+        {
+          id: 'ei-1',
+          description: '可见',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['dom'],
+          step_ids: ['s1'],
+        },
+      ],
+      evidence_plan: {
+        items: [
+          {
+            evidence_id: 'ev-1',
+            type: 'dom',
+            step_id: 's1',
+            expected_item_ids: ['ei-1'],
+            purpose: '证明',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      },
+      steps: [{ id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] }],
+    };
+    const bundle = bundleWithMaterials([legacyMaterial('mat-manual', YAML.stringify(manualCase))]);
+    const adapter = new MockBrainAdapter({
+      handler: (request) => ({ response: buildMockBrainResponse(request, { now: NOW }) }),
+    });
+    const result = await runDesign(designInput(adapter, { bundle, plan }));
+    const manual = result.cases.find((item) => item.id === 'tc-manual');
+    expect(manual).toBeDefined();
+    expect(manual?.source.kind).toBe('manual');
+
+    const brokenManual = structuredClone(manualCase);
+    brokenManual.id = 'tc-manual-bad';
+    delete (brokenManual as Record<string, unknown>).evidence_plan;
+    const badBundle = bundleWithMaterials([legacyMaterial('mat-manual-bad', YAML.stringify(brokenManual))]);
+    const error = await runDesign(designInput(adapter, { bundle: badBundle, plan })).catch((err) => err);
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BLOCKED');
+    expect((error as V1Error).reasonCode).toBe('case_static_invalid');
+  });
+
+  it('旧用例材料没有 text 时被跳过', async () => {
+    const plan = singlePointPlan(0);
+    plan.strategy.phases = [];
+    const material: Material = {
+      ...legacyMaterial('mat-empty', ''),
+      extracted: { status: 'degraded', summary: '无法解析' },
+    };
+    const bundle = bundleWithMaterials([material]);
+    const result = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan }));
+    expect(result.cases).toEqual([]);
+    expect(result.gaps).toEqual([]);
+  });
+});

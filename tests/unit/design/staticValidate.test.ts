@@ -1,0 +1,505 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import YAML from 'yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type {
+  InputBundle,
+  SystemModel,
+  TestCaseV1,
+  TestPlan,
+} from '../../../src/contracts/types.js';
+import { adaptLegacyCase } from '../../../src/design/legacyAdapter.js';
+import { validateCasesStatic, type StaticValidateOptions } from '../../../src/design/staticValidate.js';
+import { buildTraceabilityIndex } from '../../../src/design/traceability.js';
+import { KnowledgeStore } from '../../../src/knowledge/index.js';
+import { cleanup, tempDir } from '../../helpers.js';
+import { makeLesson, makeMap, makeProfile, makeRecipe, T0 } from '../knowledge/fixtures.js';
+
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length > 0) {
+    cleanup(dirs.pop() as string);
+  }
+});
+
+function examplePlan(): TestPlan {
+  return YAML.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'test-plan.example.yaml'), 'utf8'),
+  ) as TestPlan;
+}
+
+function exampleCase(): TestCaseV1 {
+  return YAML.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'test-case.example.yaml'), 'utf8'),
+  ) as TestCaseV1;
+}
+
+function exampleBundle(): InputBundle {
+  return YAML.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'input-bundle.example.yaml'), 'utf8'),
+  ) as InputBundle;
+}
+
+function exampleModel(): SystemModel {
+  return JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'examples', 'system-model.example.json'), 'utf8'),
+  ) as SystemModel;
+}
+
+function options(overrides: Partial<StaticValidateOptions> = {}): StaticValidateOptions {
+  const plan = examplePlan();
+  const traceability = buildTraceabilityIndex({
+    bundle: exampleBundle(),
+    model: exampleModel(),
+    plan,
+    now: new Date(T0),
+  });
+  return {
+    capabilityTable: ['cell_series_read', 'api_data_assert'],
+    traceability,
+    now: new Date(T0),
+    ...overrides,
+  };
+}
+
+function caseWith(mutate: (candidate: TestCaseV1) => void): TestCaseV1 {
+  const candidate = structuredClone(exampleCase());
+  mutate(candidate);
+  return candidate;
+}
+
+function codes(cases: TestCaseV1[], opts: StaticValidateOptions = options()): string[] {
+  return validateCasesStatic(cases, examplePlan(), opts).errors.map((error) => error.code);
+}
+
+describe('design/staticValidate G4', () => {
+  it('示例用例通过；选中测试点未覆盖时拦截', () => {
+    const valid = validateCasesStatic([exampleCase()], examplePlan(), {
+      ...options(),
+      requiredTestPointIds: ['tp-auth-guard'],
+    });
+    expect(valid).toEqual({ passed: true, errors: [] });
+
+    const missing = validateCasesStatic([exampleCase()], examplePlan(), {
+      ...options(),
+      requiredTestPointIds: ['tp-auth-guard', 'tp-login-ok'],
+    });
+    expect(missing.passed).toBe(false);
+    expect(missing.errors.some((error) => error.code === 'case_expected_item_uncovered')).toBe(true);
+  });
+
+  it('拦截空集合、Schema 非法、重复 ID、未知测试点与非法动作', () => {
+    expect(codes([])).toEqual(['case_static_invalid']);
+
+    const schemaBad = caseWith((item) => {
+      (item as unknown as Record<string, unknown>).schema = 'aitest/case@2';
+    });
+    expect(codes([schemaBad])).toContain('case_schema_invalid');
+
+    const duplicate = caseWith(() => {});
+    expect(codes([duplicate, structuredClone(duplicate)])).toContain('case_static_invalid');
+
+    const unknownPoint = caseWith((item) => {
+      item.test_point_ids = ['tp-missing'];
+    });
+    expect(codes([unknownPoint])).toContain('case_unknown_test_point');
+
+    const synthetic = caseWith((item) => {
+      item.source = { kind: 'legacy_import', source_file: 'x', source_sha256: 'a' };
+      item.id = 'legacy-case';
+      item.test_point_ids = ['tp-legacy-legacy-case'];
+    });
+    expect(codes([synthetic])).not.toContain('case_unknown_test_point');
+
+    const noPoints = caseWith((item) => {
+      item.test_point_ids = [];
+    });
+    expect(codes([noPoints])).toContain('case_unknown_test_point');
+
+    const badAction = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'hack', covers: ['ei-1'] },
+        { id: 's2', action: 'expect_visible', selector: '#a', covers: ['ei-2'] },
+      ];
+    });
+    expect(codes([badAction])).toContain('case_action_unsupported');
+
+    const extensionAction = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'assert_json', covers: ['ei-1'] },
+        { id: 's2', action: 'expect_visible', selector: '#a', covers: ['ei-2'] },
+      ];
+    });
+    expect(codes([extensionAction])).toContain('case_action_unsupported');
+
+    const badSteps = caseWith((item) => {
+      item.steps = [
+        { id: '', action: 'expect_visible', selector: '#a', covers: ['ei-1'] },
+        { id: 'dup', action: 'expect_visible', selector: '#a', covers: ['ei-2'] },
+        { id: 'dup', action: 'expect_visible', selector: '#a', covers: ['ei-2'] },
+      ];
+    });
+    expect(codes([badSteps]).filter((code) => code === 'case_static_invalid').length).toBeGreaterThanOrEqual(2);
+
+    const emptyAssertion = caseWith((item) => {
+      item.steps = [{ id: 'open', action: 'goto', path: '/' }];
+    });
+    expect(codes([emptyAssertion])).toContain('case_empty_assertion');
+  });
+
+  it('拦截预期项来源、证据类型、覆盖与验收标准问题', () => {
+    const noItems = caseWith((item) => {
+      item.expected_items = [];
+    });
+    expect(codes([noItems])).toContain('case_expected_item_without_source');
+
+    const missingSource = caseWith((item) => {
+      delete (item.expected_items[0] as unknown as Record<string, unknown>).source;
+    });
+    expect(codes([missingSource])).toContain('case_expected_item_without_source');
+
+    const badKind = caseWith((item) => {
+      (item.expected_items[0] as unknown as Record<string, unknown>).source = {
+        kind: 'unknown',
+        ref: 'x',
+      };
+    });
+    expect(codes([badKind])).toContain('case_expected_item_without_source');
+
+    for (const [kind, ref] of [
+      ['requirement', 'AC-MISSING'],
+      ['rule', 'rule-missing'],
+      ['interface_contract', 'if-missing'],
+      ['permission', 'perm-missing'],
+      ['state', 'state-missing'],
+      ['ui_design', 'pg-missing'],
+    ] as const) {
+      const unresolved = caseWith((item) => {
+        item.expected_items[0]!.source = { kind, ref };
+      });
+      expect(codes([unresolved]), `${kind}:${ref}`).toContain('case_expected_item_without_source');
+    }
+
+    const sourceRefFallback = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'rule', ref: 'src-req-1' };
+    });
+    expect(codes([sourceRefFallback])).toEqual([]);
+
+    const noEvidenceTypes = caseWith((item) => {
+      item.expected_items[0]!.evidence_type = [];
+    });
+    expect(codes([noEvidenceTypes])).toContain('case_static_invalid');
+
+    const badEvidenceType = caseWith((item) => {
+      item.expected_items[0]!.evidence_type = ['bad' as never];
+    });
+    expect(codes([badEvidenceType])).toContain('case_static_invalid');
+
+    const manualOnly = caseWith((item) => {
+      item.expected_items[0]!.evidence_type = ['manual'];
+    });
+    expect(codes([manualOnly])).toContain('case_static_invalid');
+
+    const unknownAc = caseWith((item) => {
+      item.expected_items[0]!.acceptance_criterion_ids = ['AC-MISSING'];
+    });
+    expect(codes([unknownAc])).toContain('case_static_invalid');
+
+    const uncovered = caseWith((item) => {
+      item.expected_items[0]!.step_ids = [];
+      item.steps.forEach((step) => {
+        delete step.covers;
+      });
+    });
+    expect(codes([uncovered])).toContain('case_expected_item_uncovered');
+
+    const missingStep = caseWith((item) => {
+      item.expected_items[0]!.step_ids = ['missing-step'];
+      item.steps.forEach((step) => {
+        if (step.id === 'check-url') delete step.covers;
+      });
+    });
+    expect(codes([missingStep])).toContain('case_static_invalid');
+
+    const nonObservation = caseWith((item) => {
+      item.steps = [
+        { id: 'open', action: 'goto', path: '/', covers: ['ei-1'] },
+        { id: 'check-list-hidden', action: 'expect_count', selector: '#x', equals: 0, covers: ['ei-2'] },
+      ];
+      item.expected_items[0]!.step_ids = ['open'];
+    });
+    expect(codes([nonObservation])).toContain('case_empty_assertion');
+
+    const unknownCover = caseWith((item) => {
+      item.steps[0]!.covers = ['ei-missing'];
+    });
+    expect(codes([unknownCover])).toContain('case_static_invalid');
+
+    const duplicateItem = caseWith((item) => {
+      item.expected_items[1]!.id = 'ei-1';
+    });
+    expect(codes([duplicateItem])).toContain('case_static_invalid');
+  });
+
+  it('校验 requirement_ids / knowledge_refs 与应用知识来源', () => {
+    const dir = tempDir('aitest-design-knowledge-');
+    dirs.push(dir);
+    const store = new KnowledgeStore(dir, { now: () => new Date(T0) });
+    store.saveProfile(makeProfile());
+    store.saveMap(makeMap());
+    store.saveRecipe(makeRecipe());
+    store.upsertLesson(makeLesson());
+
+    const opts = options({
+      knowledgeStore: store,
+      traceability: buildTraceabilityIndex({
+        bundle: exampleBundle(),
+        model: exampleModel(),
+        plan: examplePlan(),
+        knowledgeStore: store,
+        now: new Date(T0),
+      }),
+    });
+    const lessonSource = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'knowledge', ref: 'lesson:lsn-1' };
+    });
+    expect(codes([lessonSource], opts)).toContain('case_static_invalid');
+
+    const recipeSource = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'knowledge', ref: 'recipe:rcp-login' };
+    });
+    expect(codes([recipeSource], opts)).toEqual([]);
+
+    const missingKnowledge = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'knowledge', ref: 'recipe:missing' };
+    });
+    expect(codes([missingKnowledge], opts)).toContain('case_expected_item_without_source');
+
+    const noStoreKnowledge = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'knowledge', ref: 'recipe:rcp-login' };
+    });
+    expect(codes([noStoreKnowledge], options())).toContain('case_expected_item_without_source');
+
+    const validRefs = caseWith((item) => {
+      item.requirement_ids = ['AC-1', 'req:mat-001'];
+      item.knowledge_refs = [
+        'profile:profile-1',
+        'map:map-1',
+        'recipe:rcp-login',
+        'lesson:lsn-1',
+        'knowledge/v1/recipes/rcp-login.yaml',
+        'profile',
+        'map',
+        'knowledge/v1/lessons.jsonl',
+        'knowledge/v1/profile.yaml',
+        'knowledge/v1/map.json',
+        'lessons/lsn-1',
+      ];
+      item.steps[0]!.requirement_ids = ['AC-1'];
+      item.steps[0]!.knowledge_refs = ['recipe:rcp-login'];
+    });
+    expect(codes([validRefs], opts)).toEqual([]);
+
+    const unknownRefs = caseWith((item) => {
+      item.requirement_ids = ['AC-MISSING'];
+      item.knowledge_refs = ['recipe:missing', 'missing'];
+      item.steps[0]!.requirement_ids = ['AC-MISSING'];
+      item.steps[0]!.knowledge_refs = ['missing'];
+    });
+    expect(codes([unknownRefs], opts).filter((code) => code === 'case_static_invalid').length).toBeGreaterThanOrEqual(4);
+
+    const staleStore = {
+      readProfile: () => null,
+      readMap: () => ({ ...makeMap(), stale: { is_stale: true, reasons: ['x'], marked_at: T0 } }),
+      readRecipes: () => [],
+      readRecipe: () => null,
+      readLessons: () => {
+        throw new Error('broken');
+      },
+    } as unknown as KnowledgeStore;
+    const staleOpts = options({ knowledgeStore: staleStore });
+    const staleSource = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'knowledge', ref: 'map:map-1' };
+    });
+    expect(codes([staleSource], staleOpts)).toContain('case_static_invalid');
+
+    const brokenStore = {
+      readProfile: () => {
+        throw new Error('broken');
+      },
+      readMap: () => {
+        throw new Error('broken');
+      },
+      readRecipes: () => {
+        throw new Error('broken');
+      },
+      readRecipe: () => null,
+      readLessons: () => {
+        throw new Error('broken');
+      },
+    } as unknown as KnowledgeStore;
+    const brokenRef = caseWith((item) => {
+      item.knowledge_refs = ['profile:profile-1'];
+    });
+    expect(codes([brokenRef], options({ knowledgeStore: brokenStore }))).toContain('case_static_invalid');
+  });
+
+  it('校验 legacy_case 来源格式与用例一致性', () => {
+    const adapted = adaptLegacyCase(
+      {
+        id: 'legacy-1',
+        title: '旧用例',
+        read_only: true,
+        expected_items: [
+          { id: 'ei-1', description: '可见', criterion: 'machine', step_ids: ['s1'] },
+        ],
+        steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+      },
+      { plan: examplePlan(), sourceFile: 'f', sourceSha256: 'a'.repeat(64) },
+    ).case!;
+    expect(validateCasesStatic([adapted], examplePlan(), options()).passed).toBe(true);
+
+    const badFormat = structuredClone(adapted);
+    badFormat.expected_items[0]!.source = { kind: 'legacy_case', ref: 'bad-ref' };
+    expect(codes([badFormat])).toContain('case_expected_item_without_source');
+
+    const mismatch = structuredClone(adapted);
+    mismatch.expected_items[0]!.source = { kind: 'legacy_case', ref: 'legacy_case:other#ei-1' };
+    expect(codes([mismatch])).toContain('case_expected_item_without_source');
+  });
+
+  it('校验证据计划结构、绑定完整性与必需证据覆盖', () => {
+    const badStructure = caseWith((item) => {
+      item.evidence_plan.min_completeness = 2;
+      item.evidence_plan.items = [
+        { evidence_id: '', type: 'bad' as never, step_id: 'missing', purpose: '', required: 'yes' as never },
+        { evidence_id: 'ev-1', type: 'dom', step_id: 'check-url', purpose: 'x', required: true },
+        { evidence_id: 'ev-1', type: 'dom', step_id: 'check-url', purpose: 'x', required: true, expected_item_ids: ['missing'] },
+        'bad' as never,
+      ];
+    });
+    const structureCodes = codes([badStructure]);
+    expect(structureCodes.filter((code) => code === 'case_static_invalid').length).toBeGreaterThanOrEqual(5);
+
+    const noBinding = caseWith((item) => {
+      delete item.steps[0]!.covers;
+      item.evidence_plan.items = [
+        { evidence_id: 'ev-orphan', type: 'dom', step_id: 'open-articles', purpose: '无绑定', required: true },
+        { evidence_id: 'ev-1', type: 'dom', step_id: 'check-url', expected_item_ids: ['ei-1', 'ei-2'], purpose: 'x', required: true },
+      ];
+    });
+    const bindingCodes = codes([noBinding]);
+    expect(bindingCodes).toContain('case_static_invalid');
+    expect(bindingCodes).not.toContain('case_expected_item_uncovered');
+
+    const noRequiredEvidence = caseWith((item) => {
+      item.evidence_plan.items = [
+        { evidence_id: 'ev-1', type: 'dom', step_id: 'check-url', expected_item_ids: ['ei-1'], purpose: 'x', required: false },
+      ];
+    });
+    expect(codes([noRequiredEvidence])).toContain('case_expected_item_uncovered');
+  });
+
+  it('校验能力声明与能力注册表一致性', () => {
+    const requiresUnknown = caseWith((item) => {
+      item.requires = ['cap-missing'];
+    });
+    expect(codes([requiresUnknown])).toContain('case_capability_unknown');
+
+    const claimUnknown = caseWith((item) => {
+      item.capability_claims = [
+        { capability: 'cap-missing', available_at_design_time: false, fallback: 'blocked' },
+      ];
+    });
+    expect(codes([claimUnknown])).toContain('case_capability_unknown');
+
+    const claimMismatch = caseWith((item) => {
+      item.capability_claims = [
+        { capability: 'api_data_assert', available_at_design_time: true, fallback: 'blocked' },
+      ];
+    });
+    expect(codes([claimMismatch])).toContain('case_static_invalid');
+
+    const claimShape = caseWith((item) => {
+      item.capability_claims = ['bad' as never];
+    });
+    expect(codes([claimShape])).toContain('case_static_invalid');
+
+    const unaligned = caseWith((item) => {
+      item.requires = ['cell_series_read'];
+      item.capability_claims = [
+        { capability: 'cell_series_read', available_at_design_time: true, fallback: 'blocked' },
+      ];
+    });
+    expect(codes([unaligned])).toEqual([]);
+
+    const unalignedMissing = caseWith((item) => {
+      item.requires = ['cell_series_read', 'icon_segment_read'];
+      item.capability_claims = [
+        { capability: 'cell_series_read', available_at_design_time: true, fallback: 'blocked' },
+      ];
+    });
+    expect(codes([unalignedMissing])).toContain('case_static_invalid');
+
+    const noTable = caseWith((item) => {
+      item.requires = ['anything'];
+    });
+    expect(codes([noTable], options({ capabilityTable: undefined }))).toEqual([]);
+  });
+
+  it('校验写用例阶段限制、来源测试点与清理声明', () => {
+    const writeCase = caseWith((item) => {
+      item.read_only = false;
+      item.write = true;
+      item.phase = 2;
+      item.cleanup = { steps: [{ id: 'cleanup', action: 'cleanup_data' }], always_run: true };
+    });
+    const plan = examplePlan();
+    expect(codes([writeCase], options())).toEqual(expect.arrayContaining(['case_write_not_allowed']));
+
+    const writePlan = structuredClone(plan);
+    writePlan.test_points.find((point) => point.test_point_id === 'tp-auth-guard')!.needs_write = true;
+    writePlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
+    expect(validateCasesStatic([writeCase], writePlan, options()).passed).toBe(true);
+
+    const noCleanup = structuredClone(writeCase);
+    delete noCleanup.cleanup;
+    expect(codes([noCleanup], { ...options(), traceability: undefined })).toContain('case_schema_invalid');
+
+    const badCleanup = structuredClone(writeCase);
+    badCleanup.cleanup = { steps: [], always_run: false as never };
+    const badPlan = structuredClone(writePlan);
+    badPlan.test_points.find((point) => point.test_point_id === 'tp-auth-guard')!.needs_write = true;
+    expect(validateCasesStatic([badCleanup], badPlan, options()).errors.map((error) => error.code)).toContain('case_static_invalid');
+
+    const nonWritePointPlan = structuredClone(plan);
+    nonWritePointPlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
+    expect(validateCasesStatic([writeCase], nonWritePointPlan, options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
+
+    const notInWritePhase = structuredClone(writePlan);
+    notInWritePhase.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-login-ok'] }];
+    expect(validateCasesStatic([writeCase], notInWritePhase, options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
+
+    const legacyWrite = adaptLegacyCase(
+      {
+        id: 'legacy-w',
+        title: '旧写用例',
+        read_only: false,
+        write: true,
+        phase: 2,
+        cleanup: { steps: [{ id: 'c1', action: 'cleanup_data' }], always_run: true },
+        expected_items: [
+          { id: 'ei-1', description: '可见', criterion: 'machine', step_ids: ['s1'] },
+        ],
+        steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+      },
+      { plan: examplePlan() },
+    ).case!;
+    expect(validateCasesStatic([legacyWrite], examplePlan(), options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
+    const legacyPlan = structuredClone(examplePlan());
+    legacyPlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
+    expect(validateCasesStatic([legacyWrite], legacyPlan, options()).passed).toBe(true);
+  });
+});
