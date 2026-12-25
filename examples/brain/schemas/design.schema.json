@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Brain design output (minimal smoke)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["test_cases"],
+  "properties": {
+    "test_cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "traces_to", "preconditions", "steps", "expected_items"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "traces_to": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "preconditions": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["action", "expected"],
+              "properties": {
+                "action": { "type": "string", "minLength": 1 },
+                "expected": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "expected_items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "assertion", "source", "evidence_type"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "assertion": { "type": "string", "minLength": 1 },
+                "source": { "type": "string", "minLength": 1 },
+                "evidence_type": {
+                  "type": "string",
+                  "enum": ["DOM", "接口", "数据", "截图", "文件"]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

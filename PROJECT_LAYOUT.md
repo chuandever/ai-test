@@ -63,6 +63,8 @@ aitest/
 │   │   ├── redact.ts              # URL 敏感参数脱敏
 │   │   ├── zip.ts                 # 纯 JS zip 读写（无原生模块，支持 Windows）
 │   │   ├── fsx.ts                 # 文件、哈希、路径、遍历
+│   │   ├── brain.ts               # 大脑最小契约、agent 档案解析与 HTTP 适配器
+│   │   ├── brainSchema.ts         # 大脑输出用最小 JSON Schema 校验器
 │   │   ├── config.ts              # 全局数据目录
 │   │   └── errors.ts              # 错误码与退出码
 │   ├── indexer/
@@ -77,14 +79,25 @@ aitest/
 │   └── web-readonly/              # 内置项目包模板（template.yaml + project.template.yaml + 项目文件）
 ├── examples/
 │   ├── README.md
+│   ├── brain/                     # 大脑档案、冒烟 schema 与假数据
+│   │   ├── agent-profile.json     # 导出的 agent 模型与提示词配置
+│   │   ├── schemas/               # understand / design 最小输出 schema
+│   │   └── fixtures/              # 对应上下文假数据
 │   └── demo-app/                  # 零依赖本地示例站点
 │       ├── capabilities/          # 示例能力（造数/更新/配置/异步任务/两阶段/人工）
 │       ├── plans/                 # 示例写计划
 │       ├── requirements/          # 示例需求原文
 │       └── cases/                 # 只读与失败示例用例；drafts/ 为需求驱动用例样例
+├── docs/
+│   ├── design/                    # v1 设计基线
+│   ├── brain/                     # 大脑指令与集成说明（集成说明含调用方式与冒烟）
+│   ├── validation/                # 开源验证方案
+│   └── iteration/                 # 迭代记录
 ├── scripts/
 │   ├── package.mjs                # 生成源码包与 Windows 便携包
 │   ├── check-generic.mjs          # 内核通用性 grep 自检
+│   ├── export-brain-profile.mjs   # 从 Multica 导出大脑 agent 配置
+│   ├── brain-smoke.mjs            # 大脑 understand/design 冒烟与证据落盘
 │   ├── install.sh|.bat|.ps1       # 安装脚本
 │   └── start.sh|.bat|.ps1         # 启动脚本
 ├── README.md / QUICKSTART.md / PROJECT_LAYOUT.md / CHANGELOG.md
