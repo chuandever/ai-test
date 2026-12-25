@@ -16,8 +16,11 @@ import {
   runTaskConfirm,
   runTaskResume,
   runTaskStart,
+  type OrchestratorDeps,
   type TaskRunOutcome,
 } from '../orchestrator/index.js';
+import { createWriteCleanupHandler } from '../execute/writeCleanup.js';
+import type { LoadedProject } from '../types.js';
 import { requireOptionalExport } from '../orchestrator/stages.js';
 import { AUTONOMY_LEVELS, isAutonomyLevel, type AutonomyLevel } from '../orchestrator/autonomy.js';
 import { jsonMode, projectOf, type CliContext } from './context.js';
@@ -102,6 +105,26 @@ function resolveReportFile(
     : path.join(deliveryDir, '05-delivery-report', 'delivery-report.md');
 }
 
+function taskOrchestratorDeps(
+  context: CliContext,
+  project: LoadedProject,
+  taskId?: string,
+): { deps: OrchestratorDeps; dispose: () => Promise<void> } {
+  const base = context.orchestrator ?? {};
+  if (base.cleanupPendingWrite) {
+    return { deps: base, dispose: async () => undefined };
+  }
+  const cleanup = createWriteCleanupHandler({
+    project,
+    ...(taskId ? { taskId } : {}),
+    env: context.env,
+  });
+  return {
+    deps: { ...base, cleanupPendingWrite: cleanup.handler },
+    dispose: () => cleanup.close(),
+  };
+}
+
 export function registerTaskCommands(program: Command, context: CliContext): void {
   const task = program.command('task').description('测试任务：启动、查询、恢复、确认、取消、列表、报告与导出');
 
@@ -124,18 +147,24 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
         const failOn = parseFailOn(stringOption(options, 'failOn'));
         const configPath = stringOption(options, 'config');
         const outDir = stringOption(options, 'out');
-        const outcome = await runTaskStart(
-          {
-            project,
-            bundlePath: resolvePath(bundlePath),
-            ...(configPath ? { configPath: resolvePath(configPath) } : {}),
-            ...(autonomy ? { autonomy } : {}),
-            ...(outDir ? { outDir: resolvePath(outDir) } : {}),
-            dryRun: options.dryRun === true,
-            failOn,
-          },
-          context.orchestrator ?? {},
-        );
+        const resolved = taskOrchestratorDeps(context, project);
+        let outcome: TaskRunOutcome;
+        try {
+          outcome = await runTaskStart(
+            {
+              project,
+              bundlePath: resolvePath(bundlePath),
+              ...(configPath ? { configPath: resolvePath(configPath) } : {}),
+              ...(autonomy ? { autonomy } : {}),
+              ...(outDir ? { outDir: resolvePath(outDir) } : {}),
+              dryRun: options.dryRun === true,
+              failOn,
+            },
+            resolved.deps,
+          );
+        } finally {
+          await resolved.dispose();
+        }
         context.exitCode = exitCodeForTaskState(outcome.state);
         emitV1Ok(context, json, 'task.start', taskOutcomeData(outcome), outcomeLines(outcome));
       } catch (error) {
@@ -184,10 +213,13 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
           throw new V1Error('USAGE', '缺少任务 ID', { reasonCode: 'invalid_argument' });
         }
         const failOn = parseFailOn(stringOption(options, 'failOn'));
-        const outcome = await runTaskResume(
-          { project, taskId, failOn },
-          context.orchestrator ?? {},
-        );
+        const resolved = taskOrchestratorDeps(context, project, taskId);
+        let outcome: TaskRunOutcome;
+        try {
+          outcome = await runTaskResume({ project, taskId, failOn }, resolved.deps);
+        } finally {
+          await resolved.dispose();
+        }
         context.exitCode = exitCodeForTaskState(outcome.state);
         emitV1Ok(context, json, 'task.resume', taskOutcomeData(outcome), outcomeLines(outcome));
       } catch (error) {
@@ -267,10 +299,16 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
           throw new V1Error('USAGE', '缺少任务 ID', { reasonCode: 'invalid_argument' });
         }
         const reason = stringOption(options, 'reason');
-        const outcome = await runTaskCancel(
-          { project, taskId, ...(reason ? { reason } : {}) },
-          context.orchestrator ?? {},
-        );
+        const resolved = taskOrchestratorDeps(context, project, taskId);
+        let outcome: Awaited<ReturnType<typeof runTaskCancel>>;
+        try {
+          outcome = await runTaskCancel(
+            { project, taskId, ...(reason ? { reason } : {}) },
+            resolved.deps,
+          );
+        } finally {
+          await resolved.dispose();
+        }
         emitV1Ok(context, json, 'task.cancel', outcome, [
           `任务 ${outcome.task_id}：CANCELLED`,
           `清理账本：attempted=${outcome.cleanup.attempted} ok=${outcome.cleanup.ok} residue=${outcome.cleanup.residue.length}`,

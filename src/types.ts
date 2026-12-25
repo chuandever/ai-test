@@ -1001,6 +1001,18 @@ export interface WritePlan {
   steps: WritePlanStep[];
 }
 
+/** 写动作的清理上下文：中断后据此重新渲染清理/恢复请求并执行回读。 */
+export interface WriteActionCleanupContext {
+  capability: string;
+  handle?: string;
+  kind: 'cleanup' | 'restore';
+  input: Record<string, unknown>;
+  result: unknown;
+  before?: { value: unknown; body: unknown; sensitive?: boolean };
+  /** 写动作所在运行的标识，供恢复模板引用 run.id / run.short。 */
+  run?: { id: string; short: string };
+}
+
 export interface WriteActionRecord {
   step_id: string;
   capability: string;
@@ -1022,6 +1034,7 @@ export interface WriteActionRecord {
     passed: boolean;
     values: Record<string, unknown>;
   };
+  cleanup_context?: WriteActionCleanupContext;
 }
 
 export interface CleanupRecord {

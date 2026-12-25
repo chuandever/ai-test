@@ -56,6 +56,7 @@ import {
   type TaskExecutionResult,
   type WritePlanExecution,
   type CleanupLedgerEntry,
+  type CleanupResidue,
 } from '../execute/index.js';
 import { effectiveCaseCapture, type CaseDriver } from '../core/caseRunner.js';
 import { judgeCaseWithTriage } from '../judge/triage.js';
@@ -1600,6 +1601,18 @@ function rawCheckpointRecords(context: RunContext): CheckpointCaseRecord[] {
   return readCheckpointDocument(context.paths.dir)?.executed_cases ?? [];
 }
 
+async function settlePendingWrites(
+  context: RunContext,
+): Promise<{ ok: boolean; residue: CleanupResidue[] }> {
+  const ledger = CleanupLedger.load(context.paths.cleanupLedger);
+  if (!ledger || ledger.pendingEntries().length === 0) {
+    return { ok: true, residue: [] };
+  }
+  const recovered = await ledger.cleanupPending(context.deps.cleanupPendingWrite);
+  ledger.save(context.paths.cleanupLedger);
+  return { ok: recovered.ok, residue: recovered.residue };
+}
+
 async function runExecuteStage(context: RunContext): Promise<void> {
   if (context.doc.state !== 'EXECUTING') {
     setState(context, 'EXECUTING');
@@ -1692,6 +1705,19 @@ async function runExecuteStage(context: RunContext): Promise<void> {
   } catch (error) {
     finishStage(context, 'execute', 'failed');
     blockFromError(context, error);
+  }
+  const settled = await settlePendingWrites(context);
+  if (!settled.ok) {
+    const reason = `执行收尾写清理存在残留：${settled.residue.map((item) => item.reason).join('；')}`;
+    execution.blockers.push(
+      normalizeBlocker({
+        code: 'blocked:irreversible',
+        category: 'irreversible',
+        reason_code: 'blocked_irreversible',
+        message: reason,
+      }),
+    );
+    execution.status = 'blocked';
   }
   context.doc.budgets = execution.budget;
   context.doc.retries.step.used += execution.step_retries_used;

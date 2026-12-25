@@ -59,7 +59,7 @@ interface HandleState {
   before?: { value: unknown; body: unknown; sensitive?: boolean };
 }
 
-interface CheckOutcome {
+export interface CheckOutcome {
   passed: boolean;
   values: Record<string, unknown>;
   message?: string;
@@ -88,7 +88,7 @@ function sameValue(left: unknown, right: unknown): boolean {
   }
 }
 
-function isSuccessStatus(status: number): boolean {
+export function isSuccessStatus(status: number): boolean {
   return status >= 200 && status < 300;
 }
 
@@ -100,7 +100,7 @@ function preview(value: unknown): string {
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
-function recordableValues(outcome: CheckOutcome): Record<string, unknown> {
+export function recordableValues(outcome: CheckOutcome): Record<string, unknown> {
   const values = redactDeep(outcome.values);
   if (outcome.sensitive && values.value !== undefined && values.value !== null) {
     values.value = '***';
@@ -174,7 +174,7 @@ export function renderPathTemplate(template: string, scope: TemplateScope): stri
   );
 }
 
-function renderRequestSpec(spec: CapabilityRequestSpec, scope: TemplateScope): WriteRequest {
+export function renderRequestSpec(spec: CapabilityRequestSpec, scope: TemplateScope): WriteRequest {
   const renderedPath = renderPathTemplate(spec.path, scope);
   if (typeof renderedPath !== 'string' || renderedPath.length === 0) {
     throw configError('请求路径渲染结果为空', '检查能力文件中的 path 模板变量。');
@@ -388,7 +388,7 @@ async function evaluateHttpCheck(
   return { passed: true, values, sensitive };
 }
 
-async function evaluateCheck(
+export async function evaluateCheck(
   rawCheck: CapabilityCheckSpec,
   driver: WriteDriver,
   scope: TemplateScope,
@@ -719,6 +719,26 @@ export class ApplyRunner {
       destructive: grant.destructive,
       at: nowIso(),
       readback: { passed, values: recordedReadback },
+      cleanup_context: {
+        capability: capability.id,
+        ...(handleName ? { handle: handleName } : {}),
+        kind: capability.reversible === 'restore' ? 'restore' : 'cleanup',
+        input: redactDeep(input),
+        result: redactDeep(response.body),
+        run: {
+          id: this.options.runId,
+          short: this.options.runId.replace(/^apply-/, '').slice(0, 18),
+        },
+        ...(before
+          ? {
+              before: {
+                value: recordableScalar(before.value, before.sensitive),
+                body: redactDeep(before.body),
+                ...(before.sensitive ? { sensitive: true } : {}),
+              },
+            }
+          : {}),
+      },
     });
     const evidence: EvidenceRef[] = [];
     if (capability.evidence?.screenshot) {

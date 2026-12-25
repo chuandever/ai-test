@@ -319,6 +319,50 @@ describe('task CLI', () => {
     }
   });
 
+  it('task cancel 尊重注入的清理执行器并完成待清理条目', async () => {
+    const h = await harness();
+    const taskId = 'task-cli-cleanup';
+    const file = writeBundleFile(h.projectDir, bundle({}, { task_id: taskId }));
+    await h.run(['task', 'start', '--bundle', file, '--dry-run'], {
+      cwd: h.projectDir,
+      deps: deps(),
+    });
+    const ledgerFile = path.join(h.projectDir, 'tasks', taskId, 'cleanup-ledger.json');
+    fs.writeFileSync(
+      ledgerFile,
+      JSON.stringify({
+        entries: [
+          {
+            ledger_id: 'ldg-cli',
+            case_id: 'tc-1',
+            operation: 'data.seed',
+            before: null,
+            readback: { passed: true },
+            cleanup: { attempted: false, ok: true, kind: 'cleanup' },
+            status: 'applied',
+            residue: false,
+            at: '2026-12-25T05:00:00.000Z',
+          },
+        ],
+        residue: [],
+        totals: { writes: 1, cleaned: 0, restored: 0, applied: 1, aborted: 0, residue: 0 },
+      }),
+      'utf8',
+    );
+    const cancel = await h.run(['task', 'cancel', taskId, '--json'], {
+      cwd: h.projectDir,
+      deps: deps(stageHandlers(), {
+        cleanupPendingWrite: () => ({ ok: true, message: 'cleaned' }),
+      }),
+    });
+    expect(cancel.code).toBe(0);
+    expect((parseEnvelope(cancel.out).data as { cleanup: Record<string, unknown> }).cleanup).toMatchObject({
+      attempted: true,
+      ok: true,
+      residue: [],
+    });
+  });
+
   it('task report 与 task export', async () => {
     const h = await harness();
     const dryFile = writeBundleFile(

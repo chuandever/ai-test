@@ -423,6 +423,54 @@ describe('写计划执行', () => {
     expect(settings.siteName).toBe('旧站点');
   });
 
+  it('配置写命中敏感键时清理上下文只保留脱敏原值并标记 sensitive', async () => {
+    const state = { apiKey: 'real-secret-key' };
+    const driver = new FakeWriteDriver((request) => {
+      const url = new URL(request.url, 'http://demo.test');
+      if (url.pathname === '/api/settings') {
+        if (request.method === 'GET') {
+          return { status: 200, body: { ...state } };
+        }
+        const body = (request.body ?? {}) as { apiKey?: string };
+        state.apiKey = String(body.apiKey ?? state.apiKey);
+        return { status: 200, body: { ...state } };
+      }
+      return { status: 404, body: {} };
+    });
+    const secretCap = cap({
+      id: 'settings.secret',
+      title: '保存密钥',
+      effect: 'write',
+      kind: 'config',
+      operation: 'config.save',
+      scope: 'config',
+      inputs: { api_key: { type: 'string', required: true } },
+      before: { path: '/api/settings', json_path: 'apiKey' },
+      request: { method: 'POST', path: '/api/settings', body: { apiKey: '${input.api_key}' } },
+      readback: { path: '/api/settings', json_path: 'apiKey', equals: '${input.api_key}' },
+      reversible: 'restore',
+      restore: {
+        method: 'POST',
+        path: '/api/settings',
+        body: { apiKey: '${before.value}' },
+        readback: { path: '/api/settings', json_path: 'apiKey', equals: '${before.value}' },
+      },
+    });
+    const result = await run(
+      projectWith(),
+      plan([
+        { id: 'save', action: 'save', capability: 'settings.secret', handle: 'secret', input: { api_key: 'new-secret' } },
+      ]),
+      [secretCap],
+      driver,
+    );
+    expect(result.status).toBe('passed');
+    expect(state.apiKey).toBe('real-secret-key');
+    const context = result.write?.actions[0]?.cleanup_context;
+    expect(context?.before).toEqual({ value: '***', body: null, sensitive: true });
+    expect(context?.run).toEqual({ id: 'apply-test', short: 'test' });
+  });
+
   it('配置写 before 不一致时在写入前失败', async () => {
     const driver = new FakeWriteDriver(memoryHandler({ items: new Map(), settings: { siteName: '旧站点' } }));
     const broken = cap({
