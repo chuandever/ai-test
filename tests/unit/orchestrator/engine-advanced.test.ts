@@ -11,6 +11,7 @@ import {
   verifyWriteApproval,
 } from '../../../src/orchestrator/approvals.js';
 import { CleanupLedger } from '../../../src/execute/cleanupLedger.js';
+import { listCases } from '../../../src/core/caseWorkflow.js';
 import { loadProject, saveProject } from '../../../src/core/project.js';
 import {
   readTaskStatus,
@@ -1086,6 +1087,13 @@ describe('orchestrator/engine rework: isolation, paths, budgets, ledger, gates',
       deps,
     );
     expect(caseConfirm.state).toBe('READY_TO_EXECUTE');
+    const caseConfirmation = JSON.parse(
+      fs.readFileSync(taskConfirmationPath(proj.dir, 'task-out-rework', 'tc-1'), 'utf8'),
+    ) as { source_file?: string; case_file?: string };
+    expect(caseConfirmation.source_file).toBe('cases/draft/tc-1.yaml');
+    expect(caseConfirmation.source_file).not.toContain('..');
+    expect(caseConfirmation.case_file).toBe('cases/confirmed/task-out-rework__tc-1.yaml');
+    expect(listCases(proj)).toEqual([]);
     const completed = await runTaskResume({ project: proj, taskId: 'task-out-rework' }, deps);
     expect(completed.state).toBe('COMPLETED');
     const finalJson = fs.readFileSync(path.join(external, 'task.json'), 'utf8');

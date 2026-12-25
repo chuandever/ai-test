@@ -98,6 +98,8 @@ export interface ConfirmCaseInput {
   acceptMigration?: boolean;
   /** 任务级命名空间：确认记录与确认副本使用 `<namespace>__<case_id>` 文件名，与既有用例确认隔离。 */
   namespace?: string;
+  /** 确认记录 source_file 的相对基准目录（任务级确认传任务目录）；缺省按项目目录。 */
+  sourceRelativeBase?: string;
 }
 
 export interface ConfirmCaseResult {
@@ -137,6 +139,48 @@ export function validateCaseId(id: string): void {
 
 export function caseRelative(project: LoadedProject, file: string): string {
   return relativePosix(project.dir, path.resolve(file));
+}
+
+function relativeWithin(baseDir: string, file: string): string | undefined {
+  const relative = relativePosix(path.resolve(baseDir), path.resolve(file));
+  if (
+    relative === '' ||
+    relative === '..' ||
+    relative.startsWith('../') ||
+    path.isAbsolute(relative)
+  ) {
+    return undefined;
+  }
+  return relative;
+}
+
+function hasParentTraversal(value: string): boolean {
+  return (
+    value === '..' ||
+    value.startsWith('../') ||
+    value.includes('/../') ||
+    value.endsWith('/..') ||
+    path.isAbsolute(value)
+  );
+}
+
+function sourceFileRelativeTo(
+  project: LoadedProject,
+  file: string,
+  baseDir?: string,
+): string {
+  if (baseDir === undefined) {
+    return caseRelative(project, file);
+  }
+  const fromBase = relativeWithin(baseDir, file);
+  if (fromBase !== undefined) {
+    return fromBase;
+  }
+  const fromProject = relativeWithin(project.dir, file);
+  if (fromProject !== undefined) {
+    return fromProject;
+  }
+  return path.basename(file);
 }
 
 function locationOf(project: LoadedProject, file: string): CaseLocation {
@@ -664,6 +708,7 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
     dirs.confirmed,
     `${confirmationKey(resolved.definition.id, input.namespace)}.yaml`,
   );
+  const sourceFile = sourceFileRelativeTo(project, resolved.file, input.sourceRelativeBase);
   const existing = loadConfirmation(project, resolved.definition.id, input.namespace);
   const currentHash = sha256File(resolved.file);
   if (
@@ -672,6 +717,20 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
     existing.case_id === resolved.definition.id &&
     exists(confirmedFile)
   ) {
+    if (
+      input.sourceRelativeBase !== undefined &&
+      existing.source_file !== undefined &&
+      hasParentTraversal(existing.source_file)
+    ) {
+      const normalized: CaseConfirmation = { ...existing, source_file: sourceFile };
+      writeJsonFile(confirmationPath(project, resolved.definition.id, input.namespace), normalized);
+      return {
+        confirmation: normalized,
+        file: confirmedFile,
+        relative: caseRelative(project, confirmedFile),
+        already: true,
+      };
+    }
     return {
       confirmation: existing,
       file: confirmedFile,
@@ -709,7 +768,7 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
         }
       : {}),
     ...(path.resolve(resolved.file) !== path.resolve(confirmedFile)
-      ? { source_file: resolved.relative }
+      ? { source_file: sourceFile }
       : {}),
   };
   writeJsonFile(confirmationPath(project, resolved.definition.id, input.namespace), confirmation);
@@ -887,14 +946,61 @@ function listCaseFiles(dir: string): string[] {
     .map((name) => path.join(dir, name));
 }
 
+const TASK_LOCATION_DIR = '.locations';
+
+function registeredTaskIds(project: LoadedProject): string[] {
+  const tasksDir = path.join(project.dir, 'tasks');
+  if (!isDirectory(tasksDir)) {
+    return [];
+  }
+  const ids = new Set<string>();
+  for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name !== TASK_LOCATION_DIR) {
+      ids.add(entry.name);
+    }
+  }
+  const locationDir = path.join(tasksDir, TASK_LOCATION_DIR);
+  if (isDirectory(locationDir)) {
+    for (const name of fs.readdirSync(locationDir)) {
+      if (name.endsWith('.json')) {
+        ids.add(name.slice(0, -'.json'.length));
+      }
+    }
+  }
+  return [...ids];
+}
+
+function isTaskNamespaceCopy(
+  project: LoadedProject,
+  file: string,
+  taskIds: readonly string[],
+): boolean {
+  const stem = path.basename(file).replace(/\.ya?ml$/i, '');
+  if (!stem.includes('__')) {
+    return false;
+  }
+  const relative = caseRelative(project, file);
+  const record = readJsonFileOptional<CaseConfirmation>(
+    path.join(caseDirs(project).confirmations, `${stem}.json`),
+  );
+  if (record && record.case_file === relative) {
+    return record.case_id !== stem;
+  }
+  return taskIds.some((taskId) => stem.startsWith(`${taskId}__`));
+}
+
 export function listCases(project: LoadedProject): CaseListEntry[] {
   const dirs = caseDirs(project);
   const entries: CaseListEntry[] = [];
+  const taskIds = registeredTaskIds(project);
   for (const [dir, location] of [
     [dirs.draft, 'draft'],
     [dirs.confirmed, 'confirmed'],
   ] as Array<[string, CaseLocation]>) {
     for (const file of listCaseFiles(dir)) {
+      if (location === 'confirmed' && isTaskNamespaceCopy(project, file, taskIds)) {
+        continue;
+      }
       let definition: CaseDefinition;
       try {
         const parsed = parseCaseDefinition(YAML.parse(readTextFile(file)));

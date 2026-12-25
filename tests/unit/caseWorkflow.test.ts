@@ -18,7 +18,7 @@ import { KnowledgeStore } from '../../src/core/kb.js';
 import { addRequirement } from '../../src/core/requirements.js';
 import { loadCaseFile, runCase } from '../../src/core/caseRunner.js';
 import type { RunResult } from '../../src/types.js';
-import { FakeCaseDriver, cleanup, createTestProject } from '../helpers.js';
+import { FakeCaseDriver, cleanup, createTestProject, tempDir } from '../helpers.js';
 
 const dirs: string[] = [];
 
@@ -552,6 +552,102 @@ steps:
     expect(entries).toHaveLength(2);
     expect(entries.find((item) => item.id === 'REQ-1-list')?.confirmed).toBe(true);
     expect(entries.find((item) => item.id === 'draft-2')?.confirmed).toBe(false);
+  });
+
+  it('确认记录 source_file 在基准目录外回退为项目相对或文件名，并对既有记录幂等归一', () => {
+    const { project, kbId } = setup();
+    const baseDir = tempDir('aitest-source-base-');
+    dirs.push(baseDir);
+    const internal = writeCase(project, 'REQ-1-list', validCase(kbId));
+    const fromProject = confirmCase({
+      project,
+      reference: internal,
+      by: 'tester',
+      sourceRelativeBase: baseDir,
+    });
+    expect(fromProject.confirmation.source_file).toBe('cases/draft/REQ-1-list.yaml');
+
+    const externalDir = tempDir('aitest-source-external-');
+    dirs.push(externalDir);
+    const externalFile = path.join(externalDir, 'external.yaml');
+    fs.writeFileSync(
+      externalFile,
+      validCase(kbId).replace('id: REQ-1-list', 'id: REQ-1-external'),
+      'utf8',
+    );
+    const fallback = confirmCase({
+      project,
+      reference: externalFile,
+      by: 'tester',
+      sourceRelativeBase: baseDir,
+    });
+    expect(fallback.confirmation.source_file).toBe('external.yaml');
+    expect(fallback.confirmation.source_file).not.toContain('..');
+
+    const taskDir = path.join(project.dir, 'tasks', 'task-normalize');
+    const taskDraft = path.join(taskDir, 'cases', 'draft', 'REQ-1-list.yaml');
+    fs.mkdirSync(path.dirname(taskDraft), { recursive: true });
+    fs.writeFileSync(taskDraft, validCase(kbId), 'utf8');
+    const recordFile = path.join(
+      caseDirs(project).confirmations,
+      'task-normalize__REQ-1-list.json',
+    );
+    const first = confirmCase({
+      project,
+      reference: taskDraft,
+      by: 'tester',
+      namespace: 'task-normalize',
+      sourceRelativeBase: taskDir,
+    });
+    expect(first.confirmation.source_file).toBe('cases/draft/REQ-1-list.yaml');
+    fs.writeFileSync(
+      recordFile,
+      JSON.stringify({ ...first.confirmation, source_file: '../../../legacy.yaml' }),
+      'utf8',
+    );
+    const again = confirmCase({
+      project,
+      reference: taskDraft,
+      by: 'tester',
+      namespace: 'task-normalize',
+      sourceRelativeBase: taskDir,
+    });
+    expect(again.already).toBe(true);
+    expect(again.confirmation.source_file).toBe('cases/draft/REQ-1-list.yaml');
+  });
+
+  it('列出用例时跳过任务命名空间确认副本，不与项目同 ID 用例重复', () => {
+    const { project, kbId } = setup();
+    const caseBody = (id: string): string => validCase(kbId).replace('id: REQ-1-list', `id: ${id}`);
+    const ownDraft = writeCase(project, 'own', caseBody('tc-1'));
+    confirmCase({ project, reference: ownDraft, by: 'tester' });
+    const taskDraft = writeCase(project, 'task-copy', caseBody('tc-1'));
+    confirmCase({ project, reference: taskDraft, by: 'reviewer', namespace: 'task-a' });
+    expect(fs.existsSync(path.join(caseDirs(project).confirmed, 'task-a__tc-1.yaml'))).toBe(true);
+    const entries = listCases(project);
+    expect(entries.filter((item) => item.id === 'tc-1')).toHaveLength(1);
+    expect(entries[0]?.file).toBe('cases/confirmed/tc-1.yaml');
+    expect(entries[0]?.confirmed).toBe(true);
+    expect(entries.some((item) => item.file.includes('task-a__'))).toBe(false);
+  });
+
+  it('列出用例时保留项目自有双下划线用例并跳过无确认记录的任务副本', () => {
+    const { project, kbId } = setup();
+    const caseBody = (id: string): string => validCase(kbId).replace('id: REQ-1-list', `id: ${id}`);
+    const ownDraft = writeCase(project, 'team-case', caseBody('team__case'));
+    confirmCase({ project, reference: ownDraft, by: 'tester' });
+    fs.mkdirSync(path.join(project.dir, 'tasks', 'team'), { recursive: true });
+    fs.mkdirSync(path.join(project.dir, 'tasks', '.locations'), { recursive: true });
+    fs.writeFileSync(
+      path.join(project.dir, 'tasks', '.locations', 'task-out.json'),
+      JSON.stringify({ task_id: 'task-out', task_dir: path.join(path.dirname(project.dir), 'external-task') }),
+      'utf8',
+    );
+    const confirmedDir = caseDirs(project).confirmed;
+    fs.writeFileSync(path.join(confirmedDir, 'team__tc-orphan.yaml'), caseBody('tc-orphan'), 'utf8');
+    fs.writeFileSync(path.join(confirmedDir, 'task-out__tc-orphan.yaml'), caseBody('tc-orphan'), 'utf8');
+    const entries = listCases(project);
+    expect(entries.map((item) => item.id)).toEqual(['team__case']);
   });
 });
 
