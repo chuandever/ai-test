@@ -1,3 +1,23 @@
+## v0.6.1（2026-12-25）
+
+修复 R3 断言重写与能力出口中的假通过/漏判问题；不放宽只读守卫，不新增写能力。
+
+### 判定出口修复
+
+- **图标行模式不再放行空标签**：`assert_row_pattern` 的 `label_selector` 改为行作用域相对选择器；全部行标签为空或不可读时收口为 `blocked:tool / capability_missing:icon_segment_read`，不再把全部行归入未知档后 `passed`；默认要求每个预期档位至少出现 1 行，缺档判 `failed`。
+- **未知档识别优先于空值**：`assert_series_order` 使用 `unknown_values`（含 `0` 与空串）把未知档归类为 `unknown`，单列条数与位置、不折算数值，不被 `nulls: exclude` 静默剔除。
+- **跨页读数完整性**：`assert_series_order`、`assert_row_pattern`、`assert_rows_in_set`、`assert_row_set`、`assert_data_distinct` 支持 `page_size` / `next_selector` / `prev_selector` / `total_selector`；总数不符、翻页未完成或声明的每页行数与实际不符记 `blocked:tool / pagination_unverified`（`readback.unverified=true`，并计入 `summary.unverified`）；读取结束后通过 `prev_selector` 返回首页，避免污染后续步骤。
+- **排序证据核对**：`assert_series_order` 记录 URL 排序参数与 `aria-sort`；`aria_sort_selector` + `aria_sort` 不一致判 `failed` 并同时写入序列与 `aria-sort` 证据；`require_sort_evidence` 或 `aria-sort` 读不到时记 `blocked:tool / sort_evidence_missing`，不得判通过。
+- **筛选断言补维度**：`assert_rows_in_set` 新增 `require_allowed_observed`（发现勾选值未出现在结果中，如多选只生效一个）；`assert_row_set` 新增 `subset` 模式；`assert_data_distinct`、`assert_rows_in_set`、`assert_row_set` 支持跨页。
+- **阻塞主因保持真实阻断**：执行期已有 blocked 步骤时，未覆盖预期项不再推成 `blocked:tool / expected_item_uncovered` 主因，改记 `verification.unverified`；数据缺口运行的主因保持 `data`。
+- **无请求断言要求全量采样**：`expect_no_request` 仅在 `capture.response: all` 时可计数；声明式捕获或未开启捕获时返回未采样状态并按 `blocked:tool / tool_limitation` 收口，不再以零命中假通过。
+
+### 用例与夹具
+
+- 重建用例补齐：tc-01/03/04 声明 `requires` 与跨页参数；tc-01/03 记录并核对 `aria-sort` 与排序参数；tc-03 声明未知档 `0`/空串；tc-04 修正行内 `label_selector` 并跨页核对；tc-06/07/08 补齐 1 个/2 个勾选、chips 回读、多维逐行断言、勾选值覆盖、子集与全量变化；tc-11 声明全量捕获；tc-17 补齐正值下箭头递减。
+- 场景夹具新增：tc-03 未知档 `0` 与空串、tc-06 多选只生效一个、tc-07 只应用第一个条件、tc-08 级联未生效；`scripts/r3-fixtures.mjs` 增加语义校验，校验失败即终止。
+- 单元测试补充未知档 `0`/空串、总数不符、翻页未完成、每页行数不符、全空标签、缺档、`aria-sort` 矛盾/缺失、筛选覆盖与子集、阻塞主因、全量捕获计数与 C-3 验收场景；浏览器集成测试补充默认声明式捕获、跨页总数不符、`aria-sort` 与全空标签。
+
 # 变更记录
 
 ## v0.6.0（2026-12-17）

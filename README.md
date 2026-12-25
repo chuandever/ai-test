@@ -257,7 +257,7 @@ aitest.bat answer q-... --text "地址是 http://192.0.2.10，账号用环境变
 | `aitest kb list \| search <q> [--all] \| get <id> \| confirm <id> \| export \| add` | 知识库操作；`search --all` 跨项目检索 |
 | `aitest ask [--topic/--question/...]` / `aitest answer <id> --text` | 按需提问与回答 |
 | `aitest case validate <file> [--lenient]` / `aitest case confirm <file> --by <真实姓名> [--lenient] [--accept-migration]` / `aitest case list` | 用例校验（含需求/知识引用、预期覆盖、数据前提与捕获声明）；严格模式默认开启，`--lenient` 仅用于历史用例迁移；无可用项目时带需求引用的用例直接拒绝，其余仅做结构校验并明示未校验知识引用/断言目标；人工确认必须由用户本人执行，`--by` 无默认值 |
-| `aitest case run <file\|用例 id> [--lenient] [--continue-on-failure]` | 只读用例执行；严格模式默认开启，预期项未被断言/回读覆盖或缺证据时只能以 `blocked` 结束；支持 `click`、`select`/`choose`（含 `values` 多选）、`fill`（`value_ref` 引用）、`hover`、`press`、`auth_prompt`、`expect_value`、`download`、`expect_file`、`expect_document`、`assert_data_distinct`、`wait_for_response`/`expect_response` 与三种截图模式；有效登录态直接复用，失效时自动重新登录；失败后可用 `--continue-on-failure` 继续只读取证 |
+| `aitest case run <file\|用例 id> [--lenient] [--continue-on-failure]` | 只读用例执行；严格模式默认开启，预期项未被断言/回读覆盖或缺证据时只能以 `blocked` 结束；支持 `click`、`select`/`choose`（含 `values` 多选）、`fill`（`value_ref` 引用）、`hover`、`press`、`auth_prompt`、`expect_value`、`download`、`expect_file`、`expect_document`、`assert_data_distinct`、`assert_series_order`、`assert_row_pattern`、`assert_rows_in_set`、`assert_row_set`、`expect_no_request`、`wait_for_response`/`expect_response` 与三种截图模式；支持 `requires` 能力声明与 `write: true` / `phase: 2` 阶段声明；有效登录态直接复用，失效时自动重新登录；失败后可用 `--continue-on-failure` 继续只读取证 |
 | `aitest case migrate <file> [--out <file>]` | 为历史用例按已有断言/回读生成 `expected_items` 迁移草稿；不覆盖已有预期项，输出文件已存在时拒绝 |
 | `aitest evidence scan <dir>` | 扫描证据目录中的凭据模式；命中时返回退出码 3 并列出文件与行号 |
 | `aitest evidence pack <run-dir>... [--probe-dir <dir>] [--out <file>]` | 统一打包工具运行目录与独立探针目录：键值/URL/Cookie/文件名脱敏、凭据扫描、逐文件 sha256 清单与 index；缺 `result.json`/`audit.jsonl`、混用工具产物或扫描命中时拒绝打包 |
@@ -678,7 +678,25 @@ steps:
 
 结果与报告新增 `verification` 字段：判定模式、`expected_items_declared`、逐项 `expected_items[]`（id/描述/判据类型/绑定步骤/断言与实际值/readback/人工确认记录）、预期覆盖（total/covered/uncovered）、缺证据步骤、是否因门禁强制改为 blocked。报告同时输出「预期项证据」表，可直接看到每条预期用了什么断言、实际值多少。
 
-### 16.2 响应捕获与控制台
+### 16.2 能力声明与判定出口
+
+用例可在执行前声明所需能力与阶段，缺能力或写阶段都在第一步之前整条收口，不执行后续步骤：
+
+```yaml
+requires: [cell_series_read]   # cell_series_read | icon_segment_read | cross_source_compare | temporal_compare | trend_compare | export_read
+# write: true                  # 或 phase: 2；只读轮在首个写步骤之前收口为 out_of_phase_write
+```
+
+- `requires` 未登记名称按校验错误拒绝；已登记但当前版本未实现的能力产出 `blocked:tool / capability_missing:<code>`，不执行任何步骤。
+- `write: true`、`phase: 2` 或步骤级 `write: true` 在只读轮产出 `blocked:tool / out_of_phase_write`；运行期仍不发出写请求。
+- `assert_series_order`：读取整列序列并按 `asc|desc|non-increasing|non-decreasing` 判定；`nulls: first|last|exclude`、`unknown: fail|exclude`、`value_map` 与 `unknown_values`（未知档优先于空值，单列条数与位置、不折算数值）；`aria_sort_selector` + `aria_sort` 核对 `aria-sort`，`require_sort_evidence` 要求采集到 URL 排序参数或 `aria-sort`；跨页使用 `page_size`、`next_selector`、`prev_selector`、`total_selector`，默认 `page_size` 与实际每页行数一致且翻页完整，结束后通过 `prev_selector` 回到首页；总数不符、翻页未完成或每页行数不符记 `blocked:tool / pagination_unverified`（`unverified`），`aria-sort` 相反判 `failed` 并同时写入序列与 `aria-sort` 证据，证据缺失记 `blocked:tool / sort_evidence_missing`。
+- `assert_row_pattern`：在行作用域内读取图标格数并与 `expected_tiers` 比对；`label_selector` 必须是行内相对选择器；默认要求每个预期档位至少出现 1 行，全部标签为空或不可读时收口为 `blocked:tool / capability_missing:icon_segment_read`，不把全部行当未知档放行；支持跨页参数与 `rows_per_page` 核对。
+- `assert_rows_in_set`：逐行取值必须属于 `allowed`；`require_allowed_observed: true` 要求每个勾选值都出现在结果中（发现“多选只生效一个”）；支持与 `assert_data_distinct`、`assert_row_set` 相同的跨页参数。
+- `assert_row_set`：`mode` 支持 `capture`、`same`、`different`、`subset`（筛选后结果属于单条件结果子集），支持跨页读取。
+- `assert_data_distinct` 支持跨页读取全部行的取值得以判定数据门禁。
+- `expect_no_request` 只有在 `capture.response: all` 的全量捕获下才能证明“无匹配请求”；默认声明式捕获会丢弃未声明请求，此时按 `blocked:tool / tool_limitation` 收口，不以零请求假通过。
+
+### 16.3 响应捕获与控制台
 
 用例声明要捕获的接口，默认只抓声明接口的 JSON 响应；全量捕获必须显式 `capture.response: all`：
 
@@ -723,7 +741,7 @@ network:
 
 - 页面控制台错误与未捕获异常写入运行目录的 `console.jsonl`；无错误时保留空文件，报告会明确“未采集到错误”。响应证据写入 `network.jsonl`，完整响应体不进入 `result.json`（只保留状态、哈希与预览）。
 
-### 16.3 统一证据出口
+### 16.4 统一证据出口
 
 ```bash
 aitest evidence pack iterations/2026-01/runs/case-xxx --out evidence.zip
@@ -827,7 +845,7 @@ on_failure: continue_readonly
 
 ### 17.5 blocked 分类与稳定原因码
 
-每个阻塞项记录 `category`（`tool` / `environment` / `data` / `irreversible`）与 `reason_code`（如 `data_insufficient`、`credentials_missing`、`write_guard`、`expected_item_uncovered`），`result.json` 的 `summary.blocked_by_category` 与报告摘要按分类计数。旧结果没有分类时显示“未分类”，不猜测。
+每个阻塞项记录 `category`（`tool` / `environment` / `data` / `irreversible`）与 `reason_code`（如 `data_not_backfilled`、`data_not_distinct`、`data_missing_tier`、`data_missing_account`、`credentials_missing`、`write_guard`、`expected_item_uncovered`、`pagination_unverified`、`sort_evidence_missing`），`result.json` 的 `summary.blocked_by_category` 与报告摘要按分类计数。旧结果没有分类时显示“未分类”，不猜测。
 
 多个阻断并存时，`result.json` 的 `primary_blocker` 是主因、`secondary_blockers[]` 是其余项；主因按 `irreversible > environment > tool > data` 现场判定，次要项不改变主类。报告同时展示主因与次要阻断。
 

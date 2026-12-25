@@ -1,6 +1,6 @@
 {
   "name": "aitest",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "description": "通用 AI 网页测试工具：只读探索、知识库、只读用例与授权写能力",
