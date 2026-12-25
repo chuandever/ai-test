@@ -172,7 +172,7 @@
       "status": "passed",
       "started_at": "2026-12-17T04:12:44.738Z",
       "duration_ms": 42,
-      "target": "click .poae-table__header-reset",
+      "target": "click .aging-analyse__header-reset",
       "assertions": [],
       "evidence": [],
       "readback": {

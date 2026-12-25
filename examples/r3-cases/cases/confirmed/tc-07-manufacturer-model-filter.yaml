@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-07-manufacturer-model-filter
 title: tc-07 生产厂家 + 断路器型号组合筛选
-description: 依据 T-R3-07；两列分别确认区分力，勾选后逐行核对两列取值。
+description: 两列分别确认区分力，勾选后逐行核对两列取值。
 read_only: true
 expected_items:
   - id: e-vendor-distinct

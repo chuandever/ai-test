@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 生成两个 zip：源码包（提交私有仓库）与 Windows 免安装便携包。
+// 生成两个 zip：源码包与 Windows 免安装便携包。
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 本地桩站点：为 R3 用例重建提供可复现的只读页面。不连接任何内网系统。
+// 本地桩站点：为只读用例夹具提供可复现的只读页面。不连接任何内网系统。
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -19,7 +19,7 @@ export function createStubServer(port = 0) {
     }
     const html = template.replace(
       '</head>',
-      `<script>window.R3_VARIANT=${JSON.stringify(state.variant)};</script></head>`,
+      `<script>window.FIXTURE_VARIANT=${JSON.stringify(state.variant)};</script></head>`,
     );
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     response.end(html);
@@ -48,6 +48,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 4199);
   const stub = createStubServer(port);
   stub.listen().then((actual) => {
-    console.log(`R3 桩页面：http://127.0.0.1:${actual}/aging`);
+    console.log(`桩页面：http://127.0.0.1:${actual}/aging`);
   });
 }
