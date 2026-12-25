@@ -4,5 +4,5 @@ url_regex: "/edit/"
 value: edit
 selector: ".mode-label"
 map:
-  编辑态: edit
-  运行态: view
+  编辑模式: edit
+  查看模式: view

@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-11-correction-button
 title: tc-11 老化修正按钮：置灰、悬停提示、勾选后可用
-description: 依据 T-R3-11；置灰态用强制点击后的状态与请求证据判定，勾选后补高亮断言。
+description: 置灰态用强制点击后的状态与请求证据判定，勾选后补高亮断言。
 read_only: true
 expected_items:
   - id: e-disabled

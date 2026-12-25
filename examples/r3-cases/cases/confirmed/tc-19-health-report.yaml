@@ -1,11 +1,11 @@
 schema: aitest/case@1
 id: r3-tc-19-health-report
-title: tc-19 健康报告老化内容与列表一致（置信度只展示文字）
+title: tc-19 分析报告老化内容与列表一致（置信度只展示文字）
 description: 报告导出属写能力阶段；只读轮在导出之前整条收口。
 write: true
 expected_items:
   - id: e-report-consistent
-    description: 健康报告中的老化内容与列表逐行一致，置信度只展示文字
+    description: 分析报告中的老化内容与列表逐行一致，置信度只展示文字
     criterion: machine
     step_ids: [export-report]
 steps:

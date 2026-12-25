@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-01-aging-sort
 title: tc-01 老化列表默认按设备老化率降序、点击升序、再点降序
-description: 依据 T-R3-01 / T-R3-v3；按 S1/S2/S3 三态读取整列序列，空值默认排末尾，跨页读取全部数据行。
+description: 按 S1/S2/S3 三态读取整列序列，空值默认排末尾，跨页读取全部数据行。
 read_only: true
 expected_items:
   - id: e-s1-default-desc

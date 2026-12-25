@@ -72,7 +72,7 @@ const docFiles = [
   ...['README.md', 'QUICKSTART.md', 'PROJECT_LAYOUT.md', 'CHANGELOG.md']
     .map((name) => path.join(root, name))
     .filter((file) => fs.existsSync(file)),
-  ...walk(path.join(root, 'docs', 'contracts'), /\.md$/),
+  ...walk(path.join(root, 'docs'), /\.md$/),
 ];
 const sampleFiles = [
   ...walk(path.join(root, 'examples'), /\.(ts|js|mjs|yaml|yml|json|md)$/),
@@ -102,7 +102,7 @@ function printGroup(label, files, hits, failOnHit) {
 
 printGroup(`内核（${coreDirs.join('/')}，TS/JS/MD/JSON）`, coreFiles, coreHits, true);
 printGroup('契约 Schema（schemas/v1，JSON）', schemaFiles, schemaHits, true);
-printGroup('文档（根文档与 docs/contracts）', docFiles, docHits, true);
+printGroup('文档（根文档与 docs/）', docFiles, docHits, true);
 printGroup('示例与测试（examples/tests）', sampleFiles, sampleHits, false);
 
 if (coreHits.length > 0 || schemaHits.length > 0 || docHits.length > 0) {

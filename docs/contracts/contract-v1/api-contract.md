@@ -4,6 +4,7 @@
 |---|---|
 | 契约版本 | `contract-v1`（评审修订 1，对应 G1 返工 Q1–Q22；未冻结前修订不升主版本） |
 | 状态 | 已冻结（G1 复审通过，无必修项；拆解员台账 D-012 记录放行，2026-12-25） |
+| 文档修订 | rev 7（2026-12-25）：§6.4 补充 `--scope cases` 可选参数 `--accept-migration` 与迁移门禁语义；§7 补充任务级确认记录/副本命名空间约定 `<task_id>__<case_id>`（Q17 文档同步；不改变 `contract-v1` 语义与冻结状态；rev 6 见 §11.2） |
 | 日期 | 2026-12-25 |
 | 作者 | 契约与架构设计 |
 | 设计基线 | 父 issue AE-1877 基线 v1；源码基线 `aitest v0.6.0`（附件 SHA-256 `5b2e43daa3b894df108f97b7c71ad8f45a973658fb4eaf638ad95f71282d334e`） |
@@ -226,6 +227,11 @@ export interface BrainAdapter {
   describe(): BrainBackendInfo;
   /** 单次调用；内部完成超时、重试、Schema 校验前置；抛出 BrainError */
   invoke(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
+  /**
+   * 可选扩展：单次尝试调用（不做内部重试）；供调用方在统一重试预算下自行编排重试。
+   * 未实现时调用方回退使用 invoke；不改变 invoke 语义与请求/响应 DTO。
+   */
+  invokeSingleAttempt?(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
 }
 
 export type BrainBackend = 'multica-agent' | 'http' | 'mock';
@@ -248,6 +254,7 @@ export type BrainInvokeOptions = {
 - 可替换后端：`multica-agent`、`http`、`mock`；切换后端不改业务代码与 DTO。
 - 适配器不得把任何项目/团队/环境信息拼入 agent 指令；仅拼接**通用系统指令**（`prompts/brain.v1.md`），业务上下文全部放入 `BrainRequest.context` 与 `untrusted_materials`。
 - 返回前必须经过 `validateBrainResponse(response, request)`（Schema + 语义不变量）；校验失败按 §4.7 重试/报错。
+- `invokeSingleAttempt` 为**可选扩展**（不改变 `BrainAdapter` 冻结语义）：适配器可暴露单次尝试调用（不做内部重试），供调用方（如 `runUnderstand` 等编排层）在统一重试预算下自行编排重试（默认总尝试 3 次，见 §4.7 第 2 条）；未实现该方法的适配器由调用方回退到 `invoke`。无论是否实现，`invoke` 的语义、参数与返回 DTO 均不变；仅实现 `invoke` 的适配器继续满足本契约。
 
 ### 4.2 `BrainRequest`（`aitest/brain-request@1`）
 
@@ -857,12 +864,17 @@ aitest task resume <task_id> [--fail-on fail|blocked|unverified] [--json]
 ```
 aitest task confirm <task_id> --scope plan|cases|write
                       [--case <case_id>...] [--all]
+                      [--accept-migration]
                       [--approval-ref <ref>] --by <name> [--note <text>] [--json]
 ```
 
 - `--scope plan`：记录计划审批（`aitest/plan-approval@1`，Schema 见 `schemas/v1/plan-approval.schema.json`）：
   `{ schema: "aitest/plan-approval@1", task_id, plan_id, plan_hash, approved_by, approved_at, scope: "plan", note? }`；`plan_hash` = `sha256(canonical(test-plan.yaml))`；产物变化后旧审批失效（哈希不匹配 → `confirmation_hash_mismatch`）。
-- `--scope cases`：对 `--case` 指定用例（或 `--all`）调用既有确认逻辑（`aitest/case-confirmation@1`），哈希绑定文件与解析语义（含 v1 扩展字段，Q7）；`--by` 必填，不得代填。
+- `--scope cases`：对 `--case` 指定用例（或 `--all`）调用既有确认逻辑（`aitest/case-confirmation@1`），哈希绑定文件与解析语义（含 v1 扩展字段，Q7）；`--by` 必填，不得代填。确认复用既有 `confirmCase`，以 `<task_id>__<case_id>` 作为文件名命名空间键，写入 `cases/confirmations/<task_id>__<case_id>.json` 与 `cases/confirmed/<task_id>__<case_id>.yaml`（见 §7）。
+  - 可选 `--accept-migration`（仅 `--scope cases` 生效；`--scope plan|write` 忽略）：仅对带 `migration` 标记的迁移草稿（`case migrate` 产物）生效；与既有 `aitest case confirm --accept-migration` 的迁移门禁保持一致，非迁移用例传入该参数无效果。
+  - 未提供 `--accept-migration` 时：迁移草稿不自动接受——L2/L3 低风险只读用例的自动确认路径不自动放行迁移草稿，迁移草稿转为人工待确认（任务停留 `AWAITING_CONFIRMATION`，`pending_approvals` 含该用例）；显式执行 `task confirm --scope cases` 返回 `CONFIG`（`reason_code=validation_failed`，退出码 `1`）。
+  - 显式提供 `--accept-migration` 时：接受迁移草稿，并在确认记录的 `migration` 对象中记录 `accepted_by`（取 `--by`）与 `accepted_at`（UTC ISO-8601，与 `confirmed_at` 同刻）；`migration` 其余既有字段（`schema`、`status`、`generated_at`、`generated_by`、`source_file`、`source_sha256`）原样保留。
+
 - `--scope write`：记录写范围审批（`aitest/write-approval@1`，Schema 见 `schemas/v1/write-approval.schema.json`）。字段与生成规则（唯一口径，Q8）：
   - 必填字段：`{ schema: "aitest/write-approval@1", task_id, capability_ids[], scopes[], environment, approval_ref, approved_by, approved_at, irreversible: boolean, write_policy_hash, note? }`；
   - `capability_ids` = 本次选择的写用例/写测试点涉及的写能力 ID 并集（`--case` 指定时取这些用例；`--all` 时取 `TestPlan.strategy.phases` 中 `write_sandbox` 阶段测试点声明的写能力；为空 → `USAGE`）；
@@ -873,7 +885,7 @@ aitest task confirm <task_id> --scope plan|cases|write
   - 前置：`project.yaml` 的 `write_policy.status` 必须为 `approved`，否则返回 `BLOCKED/no_write_auth`（CLI 不能修改写策略）；
   - `--by` 必填，不得代填。
 - 响应（`data`）：`{ task_id, approval_type, confirmation_refs[], approval: <记录路径或内联>, state, next_action }`。
-- 错误：`--by` 为空 → `USAGE`；用例哈希/计划哈希/写策略哈希不匹配 → `CONFIG/confirmation_hash_mismatch`；未到确认阶段或所选非写用例 → `USAGE`；写策略未 approved → `BLOCKED/no_write_auth`；缺 `approval_ref` → `CONFIG_MISSING_INPUT/input_missing_approval_ref`。
+- 错误：`--by` 为空 → `USAGE`；用例哈希/计划哈希/写策略哈希不匹配 → `CONFIG/confirmation_hash_mismatch`；未到确认阶段或所选非写用例 → `USAGE`；未显式接受迁移草稿 → `CONFIG/validation_failed`；写策略未 approved → `BLOCKED/no_write_auth`；缺 `approval_ref` → `CONFIG_MISSING_INPUT/input_missing_approval_ref`。
 
 ### 6.5 `aitest task cancel`
 
@@ -961,8 +973,16 @@ aitest eval run --suite <dir> --variant clean|seeded|mixed [--repeat 1] [--confi
 ├── knowledge/v1/                    # 新增轻量知识（profile/map/recipes/lessons/index）
 ├── knowledge/<type>/                # v0.6.0 旧知识库保持不动
 ├── cases/                           # 既有用例目录；确认记录写入 cases/confirmations/
+│   ├── confirmations/               # aitest/case-confirmation@1 记录；任务级确认使用 <task_id>__<case_id>.json
+│   └── confirmed/                   # 确认后的用例副本；任务级确认使用 <task_id>__<case_id>.yaml
 └── iterations/<YYYY-MM>/runs/       # 既有运行目录保持不动
 ```
+
+任务级确认命名空间（v1 约定）：
+
+- 任务级确认（`aitest task confirm --scope cases` 与 L2/L3 自动确认）复用既有 `confirmCase`，以 `<task_id>__<case_id>` 作为**文件名命名空间键**（不是实体 ID；`case_id` 仍为用例自身 ID，`task_id` 为任务 ID，两者格式符合 §0.2 的 ID 规则）：确认记录写入 `cases/confirmations/<task_id>__<case_id>.json`，确认副本写入 `cases/confirmed/<task_id>__<case_id>.yaml`；同一项目下跨任务同 `case_id` 互不覆盖，任务执行路径按 `task_id` 命名空间校验确认与副本。
+- 该命名空间仅用于隔离文件名约定，不改变 `aitest/case-confirmation@1` 确认记录的既有结构与语义（任务级附加信息仅以可选字段加法出现，不破坏既有校验）；确认记录中的 `case_id` 仍是用例自身 ID。
+- 既有 `case` 命令（`aitest case confirm` 等）默认行为不变：不传命名空间时继续使用 `cases/confirmations/<case_id>.json` 与 `cases/confirmed/<case_id>.yaml`，输出与既有确认记录不变。
 
 `aitest.yaml`（`aitest/config@1`）：
 
@@ -1113,3 +1133,5 @@ JSON Schema 位于 `schemas/v1/`（机器可读 DTO 的唯一规范实现；Q9 �
 |---|---|---|---|---|
 | contract-v1 | 2026-12-25 | 首版：完整定义分层契约、Brain 请求/响应、核心 DTO、CLI 端点、错误码、鉴权、兼容与评估接口（交付 r1） | P1–P4 全部；P0-4 按 §4.6 实现适配器 | 待评审 |
 | contract-v1 评审修订 1（r3） | 2026-12-25 | 处理 G1 返工 Q1–Q22：① Q1 证据门禁唯一公式 `evidence_gate@1` + `evidence_plan.items[]` + 示例重算；② Q2 `oracle.source_refs` 统一 `string[]`；③ Q3 `Attribution` 单一形状 + triage 仅 fail/blocked；④ Q4 补 `BRAIN_REQUEST_INVALID`、§8 穷尽 registry；⑤ Q5 `FAILED` 仅内部错误 + 任务退出码/`--fail-on`；⑥ Q6 Schema 凭据引用 `secretRef`；⑦ Q7 `parseExpectedItems` 兼容修改点 + 单测；⑧ Q8 审批 Schema/字段/CLI 映射统一；⑨ Q9 Schema 路径统一 `schemas/v1/`（含 Q15/Q21 文档修订）；⑩ Q10 探测记录（r2 已含，r3 保留）；⑪ Q11 新增 design §14 P0 验证底座方案；⑫ Q12 工作区文档落位更新；⑬ Q13 示例悬空引用修复；⑭ Q14 补 7 个 Schema + BrainResponse 按 task 必填 + CI 契约测试；⑮ Q16 lessons 不得作 ExpectedItem.source；⑯ Q17 legacyAdapter 规范化；⑰ Q18 design §11.3 拆分表与 L1/L2 判据；⑱ Q19 默认配置不固化 agent id（默认 `mock`）；⑳ Q20 术语清理 + check-generic 扩展；㉑ Q21 文档小不一致；㉒ Q22 权威源 §0.5 | P1–P4 全部；P0-4 按 §4.6；P0-2 按 design §14 | G1 复审通过；拆解员 D-012 冻结 |
+| contract-v1 文档修订 1（rev 6） | 2026-12-25 | Q18 文档同步：§4.1 补充可选方法 `invokeSingleAttempt(request, options?)` 说明（单次尝试、不做内部重试；调用方在统一重试预算下编排重试，默认总尝试 3 次；未实现时回退 `invoke`）；不改变 `invoke` 语义、DTO 与 `contract-v1` 冻结语义 | P1–P4（实现侧已声明该可选方法，仅文档对齐） | 待拆解员核对（RE-1001-14） |
+| contract-v1 文档修订 2（rev 7） | 2026-12-25 | Q17 文档同步：§6.4 `--scope cases` 补充可选 `--accept-migration`（仅对 `migration` 草稿生效；未提供时不自动接受，自动确认转人工待确认、显式确认返回 `CONFIG/validation_failed`；显式接受记录 `migration.accepted_by`/`migration.accepted_at`）；§7 补充任务级确认命名空间约定 `<task_id>__<case_id>`（文件名命名空间键，非实体 ID；`case-confirmation@1` 结构不变；既有 `case` 命令默认行为不变）；不改变 `contract-v1` 语义与冻结状态 | T6（AE-1890）及后续消费 task 确认的 P1–P4 任务（仅文档对齐） | 待拆解员核对（RE-1001-17） |

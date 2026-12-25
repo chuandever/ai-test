@@ -39,9 +39,9 @@
   <div id="model-dropdown" class="dropdown" data-for="model"><span role="option" data-value="Compact NSX">Compact NSX</span><span role="option" data-value="iC65">iC65</span></div>
   <div id="asset-dropdown" class="dropdown" data-for="asset"><span role="option" data-value="低压L3 低压区域/低压厂站/1#进线柜">低压L3 低压区域/低压厂站/1#进线柜</span><span role="option" data-value="低压L1 低压区域/低压厂站/1#进线柜">低压L1 低压区域/低压厂站/1#进线柜</span></div>
   <div id="chips"></div>
-  <button class="poae-table__header-reset" type="button">重置</button>
+  <button class="aging-analyse__header-reset" type="button">重置</button>
   <button class="aging-analyse__correction" type="button" disabled>寿命修正</button>
-  <button class="aging-analyse__card-body-summary-bar-export" type="button">导出健康报告</button>
+  <button class="aging-analyse__card-body-summary-bar-export" type="button">导出分析报告</button>
 </div>
 <div class="ant4-tooltip">请勾选数据后操作</div>
 <table class="ant4-table">
@@ -84,7 +84,7 @@
 <script>
 (function () {
   const params = new URLSearchParams(location.search);
-  for (const [key, value] of new URLSearchParams(window.R3_VARIANT || '')) params.set(key, value);
+  for (const [key, value] of new URLSearchParams(window.FIXTURE_VARIANT || '')) params.set(key, value);
   const vendorsSingle = params.get('vendors') === 'single';
   const modelsSingle = params.get('models') === 'single';
   const tiersLimited = params.get('tiers') === '2';
@@ -239,7 +239,7 @@
     });
   }
 
-  document.querySelector('.poae-table__header-reset').addEventListener('click', () => {
+  document.querySelector('.aging-analyse__header-reset').addEventListener('click', () => {
     filters.vendor.clear();
     filters.model.clear();
     filters.asset.clear();

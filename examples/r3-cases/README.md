@@ -1,16 +1,15 @@
-# R3 只读用例重建（v0.6.0）
+# 只读用例夹具（v0.6.0）
 
-本目录是 R3 返工轮（AE-1534 / baseline-v24 / T-R3-v3）的用例重建与夹具产物，供代码评审与后续 R3 重跑核对。
+本目录提供只读用例样例与本地桩页面，用于验证判定出口、能力声明与只读守卫；可在不访问内网的前提下重放。
 
-## 一、重建依据
+## 一、夹具说明
 
-- **判据**：`T-R3-v3`（R3 重跑唯一判据来源）与 `T-R3-v2 §1.2` 原因码表。
-- **原始用例文件不可得**：R3 证据包只有 69 个 run 的 `result.json`（含 `steps[].target`、`readback`）与 `verification.expected_items`，没有 `cases/confirmed/*.yaml`。
-- **重建方法**：按 `result.json` 的步骤顺序、`target` 中的 action/selector/text、`expected_items[].step_ids` 还原用例骨架，保留原 `case.id` 与原文件路径 `cases/confirmed/tc-XX-*.yaml`；断言按本任务书重写，不再沿用可达性探针。
+- **组织方式**：`cases/confirmed/tc-XX-*.yaml` 保存用例步骤、预期项与能力声明；`expected/<case-id>/<场景>.result.json` 保存本地桩页面的运行结果，`MANIFEST.json` 汇总场景与判决。
+- **断言来源**：按 `result.json` 的步骤顺序、`target` 中的 action/selector/text 与 `expected_items[].step_ids` 对齐用例骨架，断言基于只读断言能力编写。
 - **已知限制**：
-  - 选择器来自运行期 `target` 字符串，个别元素（如分页控件 `.ant4-pagination-next`、汇总总数 `.ant4-pagination-total-text`）在原 run 中没有读数，属于按同类页面结构推导，需在真实页面复跑时确认。
-  - `tc-01` 的 S1 证据来自首载序列与 S0/S3 多重集；原 run 未采集首载 `sortField` 或 `aria-sort`，本重建未凭空断言该属性。
-  - 17 条之外，`tc-02`（表头）与 `tc-13`（权限弹窗）按任务书保持不变，不在本目录。
+  - 选择器来自运行期 `target` 字符串，个别元素（如分页控件 `.ant4-pagination-next`、汇总总数 `.ant4-pagination-total-text`）按同类页面结构推导，需在真实页面复跑时确认。
+  - `tc-01` 的 S1 证据来自首载序列与 S0/S3 多重集；原 run 未采集首载 `sortField` 或 `aria-sort`，本夹具未凭空断言该属性。
+  - 17 条之外，`tc-02`（表头）与 `tc-13`（权限弹窗）不在本目录。
 
 ## 二、用例与分支
 
@@ -40,7 +39,7 @@
 
 ```bash
 npm run build
-node scripts/r3-fixtures.mjs        # 需要本机已安装 Playwright Chromium
+node scripts/r3-fixtures.mjs        # 需要本机已安装 Playwright Chromium 或系统 Chrome
 node examples/r3-cases/server.mjs  # 单独查看桩页面（默认 127.0.0.1:4199）
 ```
 
