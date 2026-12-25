@@ -1,0 +1,778 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+import { validateById } from '../../../src/contracts/loader.js';
+import { capabilityProblems, parseCapability } from '../../../src/core/capability.js';
+import { blockedEnvironmentError } from '../../../src/core/errors.js';
+import { TaskBudget } from '../../../src/execute/budget.js';
+import { CleanupLedger } from '../../../src/execute/cleanupLedger.js';
+import {
+  buildPreflightBlockedRunResult,
+  executeTask,
+  isWriteCaseDefinition,
+  type DriverFactoryContext,
+  type TaskCaseDefinition,
+} from '../../../src/execute/taskExecutor.js';
+import { judgeCase } from '../../../src/judge/verdictEngine.js';
+import type {
+  CapabilityLoadResult,
+  CapabilitySpec,
+  LoadedProject,
+  WritePlan,
+  WritePolicySpec,
+} from '../../../src/types.js';
+import { cleanup, createTestProject, FakeCaseDriver, FakeWriteDriver, tempDir } from '../../helpers.js';
+import type { FakeWriteHandler } from '../../helpers.js';
+
+const FIXED_NOW = () => new Date('2026-12-25T06:00:00.000Z');
+
+function passCase(id = 'tc-1'): TaskCaseDefinition {
+  const stepId = `${id}-check`;
+  return {
+    id,
+    title: `只读用例 ${id}`,
+    read_only: true,
+    expected_items: [
+      {
+        id: 'ei-1',
+        description: '页面可见',
+        criterion: 'machine',
+        source: { kind: 'requirement', ref: 'AC-1' },
+        evidence_type: ['dom'],
+        step_ids: [stepId],
+      },
+    ],
+    evidence_plan: {
+      items: [
+        {
+          evidence_id: 'ev-1',
+          type: 'dom',
+          step_id: stepId,
+          expected_item_ids: ['ei-1'],
+          purpose: '证明可见',
+          required: true,
+        },
+      ],
+      min_completeness: 0.95,
+    },
+    steps: [
+      {
+        id: stepId,
+        action: 'expect_visible',
+        selector: '#ok',
+        covers: ['ei-1'],
+        evidence: { types: ['dom'], on: 'always' },
+      },
+    ],
+  };
+}
+
+function writeCase(id = 'tc-write'): TaskCaseDefinition {
+  return {
+    id,
+    title: `写用例 ${id}`,
+    read_only: false,
+    write: true,
+    phase: 2,
+    expected_items: [],
+    evidence_plan: { items: [] },
+    steps: [
+      {
+        id: 'fill-name',
+        action: 'fill',
+        selector: '#name',
+        value: '新项',
+        write: true,
+        covers: [],
+      },
+    ],
+  };
+}
+
+function passingDriver(): FakeCaseDriver {
+  return new FakeCaseDriver({
+    queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+  });
+}
+
+function cap(raw: Record<string, unknown>): CapabilitySpec {
+  const parsed = parseCapability(raw);
+  if (!parsed.capability || parsed.errors.length > 0) {
+    throw new Error(parsed.errors.join('；'));
+  }
+  const problems = capabilityProblems(parsed.capability);
+  if (problems.length > 0) {
+    throw new Error(problems.join('；'));
+  }
+  return parsed.capability;
+}
+
+const createCap = cap({
+  id: 'items.create',
+  title: '创建',
+  effect: 'write',
+  operation: 'data.seed',
+  scope: 'data',
+  inputs: { name: { type: 'string', required: true } },
+  request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+  readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+  reversible: 'cleanup',
+  cleanup: {
+    method: 'DELETE',
+    path: '/api/items/${result.id}',
+    readback: { path: '/api/items/${result.id}', exists: false },
+  },
+});
+
+function policy(overrides: Partial<WritePolicySpec> = {}): WritePolicySpec {
+  return {
+    status: 'approved',
+    allowed_ops: ['data.seed', 'data.update', 'config.save'],
+    allowed_environments: ['demo-test'],
+    allowed_scopes: ['data', 'config'],
+    approval_ref: 'ref-1',
+    rollback: 'auto',
+    forbidden_ops: [],
+    max_writes_per_run: 10,
+    allow_irreversible: false,
+    ...overrides,
+  };
+}
+
+function writableProject(policyOverrides: Partial<WritePolicySpec> = {}): LoadedProject {
+  return createTestProject({
+    mutate: (data) => {
+      data.write_policy = policy(policyOverrides);
+    },
+  });
+}
+
+function loadedCapabilities(...items: CapabilitySpec[]): CapabilityLoadResult {
+  return {
+    capabilities: new Map(items.map((item) => [item.id, item])),
+    errors: [],
+  };
+}
+
+interface MemoryItem {
+  id: number;
+  name: string;
+}
+
+function memoryHandler(options: {
+  items: Map<number, MemoryItem>;
+  deleteStatus?: number;
+  nextId?: { value: number };
+}): FakeWriteHandler {
+  const nextId = options.nextId ?? { value: 1 };
+  return (request) => {
+    const url = new URL(request.url, 'http://demo.test');
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (url.pathname === '/api/items' && request.method === 'POST') {
+      const item = { id: nextId.value, name: String(body.name ?? '') };
+      nextId.value += 1;
+      options.items.set(item.id, item);
+      return { status: 201, body: item };
+    }
+    const match = /^\/api\/items\/(\d+)$/.exec(url.pathname);
+    if (match) {
+      const id = Number(match[1]);
+      const item = options.items.get(id);
+      if (request.method === 'GET') {
+        return item ? { status: 200, body: item } : { status: 404, body: {} };
+      }
+      if (request.method === 'DELETE') {
+        if (options.deleteStatus && options.deleteStatus >= 400) {
+          return { status: options.deleteStatus, body: { error: 'delete_failed' } };
+        }
+        options.items.delete(id);
+        return { status: 204, body: '' };
+      }
+    }
+    return { status: 404, body: {} };
+  };
+}
+
+function createPlan(stepCount = 1): WritePlan {
+  const steps = Array.from({ length: stepCount }, (_value, index) => ({
+    id: `create-${index + 1}`,
+    action: 'save' as const,
+    capability: 'items.create',
+    input: { name: `新项-${index + 1}` },
+    handle: `h${index + 1}`,
+  }));
+  return { id: 'plan-write', title: '写计划', read_only: false, scope: 'data', steps };
+}
+
+function planExecution(
+  project: LoadedProject,
+  driver: FakeWriteDriver,
+  stepCount = 1,
+) {
+  return {
+    plan: createPlan(stepCount),
+    planFile: 'plans/write.yaml',
+    capabilities: loadedCapabilities(createCap),
+    driver,
+    environment: project.data.environments[0]!,
+  };
+}
+
+describe('只读执行编排', () => {
+  it('执行只读用例、落盘运行产物、记录预算并供判定引擎得到 pass', async () => {
+    const project = createTestProject();
+    const records: string[] = [];
+    const ledgerFile = path.join(project.dir, 'tasks', 'task-1', 'write-ledger.json');
+    const result = await executeTask({
+      taskId: 'task-1',
+      project,
+      cases: [{ definition: passCase(), caseFile: 'cases/tc-1.yaml' }],
+      driver: passingDriver(),
+      now: FIXED_NOW,
+      strictRun: true,
+      continueOnFailure: true,
+      ledgerFile,
+      onCaseExecuted: (record) => {
+        records.push(record.case_id);
+      },
+    });
+    expect(result.status).toBe('completed');
+    expect(result.task_dir).toBe(path.join(project.dir, 'tasks', 'task-1'));
+    expect(result.skipped_cases).toEqual([]);
+    expect(result.blockers).toEqual([]);
+    expect(result.budget.cases).toEqual({ used: 1, max: 50 });
+    expect(result.ledger.entries).toEqual([]);
+    expect(records).toEqual(['tc-1']);
+    expect(fs.existsSync(ledgerFile)).toBe(true);
+
+    const executed = result.cases[0]!;
+    expect(executed.case_id).toBe('tc-1');
+    expect(executed.route).toBe('readonly');
+    expect(executed.attempts).toBe(1);
+    expect(executed.retried).toBe(false);
+    expect(executed.capability_missing).toEqual([]);
+    expect(executed.ledger_entries).toEqual([]);
+    expect(executed.run.status).toBe('passed');
+    expect(executed.run_dir_relative).toMatch(/^tasks\/task-1\/runs\/case-.*-[0-9a-f]{8}$/);
+    expect(executed.run.evidence_dir).toBe(`${executed.run_dir_relative}/screenshots`);
+    expect(executed.run.audit_file).toBe(`${executed.run_dir_relative}/audit.jsonl`);
+    expect(executed.run.summary.requests_read).toBe(0);
+    expect(executed.run.summary.ui_blocked).toBe(0);
+
+    const runDir = executed.run_dir;
+    expect(fs.existsSync(path.join(runDir, 'result.json'))).toBe(true);
+    expect(fs.existsSync(path.join(runDir, 'report.md'))).toBe(true);
+    expect(fs.existsSync(path.join(runDir, 'audit.jsonl'))).toBe(true);
+    expect(fs.readFileSync(path.join(runDir, 'audit.jsonl'), 'utf8')).toContain('"action":"execute"');
+
+    const verdict = judgeCase({
+      taskId: 'task-1',
+      caseDefinition: executed.case_definition,
+      run: executed.run,
+      projectDir: project.dir,
+    });
+    expect(verdict.status).toBe('pass');
+    expect(verdict.reason_code).toBe('all_expected_items_verified');
+    expect(validateById('aitest/verdict@1', verdict).errors).toEqual([]);
+  });
+
+  it('按用例创建驱动并采集审计计数、网络与控制台证据文件', async () => {
+    const project = createTestProject();
+    const contexts: DriverFactoryContext[] = [];
+    const result = await executeTask({
+      taskId: 'task-2',
+      project,
+      cases: [
+        { definition: passCase('tc-a'), caseFile: 'cases/tc-a.yaml' },
+        { definition: passCase('tc-b'), caseFile: 'cases/tc-b.yaml' },
+      ],
+      now: FIXED_NOW,
+      createDriver: async (context) => {
+        contexts.push(context);
+        if (context.caseIndex === 0) {
+          fs.writeFileSync(path.join(context.runDir, 'network.jsonl'), '{"status":200}\n');
+          fs.writeFileSync(path.join(context.runDir, 'console.jsonl'), '{"level":"error"}\n');
+          context.audit.record({
+            kind: 'case',
+            action: 'request',
+            effect: 'read',
+            decision: 'allow',
+            method: 'GET',
+            url: 'http://demo.test/api/items',
+          });
+          context.audit.record({
+            kind: 'case',
+            action: 'request',
+            effect: 'write',
+            decision: 'deny',
+            method: 'POST',
+            url: 'http://demo.test/api/items',
+          });
+          context.audit.record({
+            kind: 'case',
+            action: 'session',
+            effect: 'session',
+            decision: 'allow',
+            background: true,
+          });
+        }
+        return passingDriver();
+      },
+    });
+    expect(result.status).toBe('completed');
+    expect(result.cases).toHaveLength(2);
+    expect(contexts).toHaveLength(2);
+    expect(contexts.map((item) => item.caseIndex)).toEqual([0, 1]);
+    expect(contexts[0]?.caseDefinition.id).toBe('tc-a');
+    expect(contexts[1]?.caseDefinition.id).toBe('tc-b');
+    expect(contexts[0]?.runId).not.toBe(contexts[1]?.runId);
+    expect(fs.existsSync(contexts[0]!.evidenceDir)).toBe(true);
+    expect(result.budget.cases.used).toBe(2);
+
+    const firstRun = result.cases[0]!.run;
+    expect(firstRun.network_file).toBe(`${result.cases[0]!.run_dir_relative}/network.jsonl`);
+    expect(firstRun.console_file).toBe(`${result.cases[0]!.run_dir_relative}/console.jsonl`);
+    expect(firstRun.summary.requests_read).toBe(1);
+    expect(firstRun.summary.requests_blocked).toBe(1);
+    expect(firstRun.summary.requests_background).toBe(1);
+
+    const secondRun = result.cases[1]!.run;
+    expect(secondRun.network_file).toBeUndefined();
+    expect(secondRun.console_file).toBeUndefined();
+  });
+
+  it('能力缺失在驱动前收口为 blocked/capability_missing，判定同因码', async () => {
+    const project = createTestProject();
+    const createDriver = vi.fn(() => passingDriver());
+    const definition: TaskCaseDefinition = {
+      ...passCase('tc-cap'),
+      requires: ['api_data_assert'],
+      capability_claims: [
+        { capability: 'visual_compare', available_at_design_time: false, fallback: 'blocked' },
+      ],
+    };
+    const result = await executeTask({
+      taskId: 'task-cap',
+      project,
+      cases: [{ definition, caseFile: 'cases/tc-cap.yaml' }],
+      createDriver,
+      now: FIXED_NOW,
+    });
+    expect(createDriver).not.toHaveBeenCalled();
+    expect(result.status).toBe('completed');
+    const executed = result.cases[0]!;
+    expect(executed.route).toBe('preflight');
+    expect(executed.capability_missing).toEqual(['api_data_assert', 'visual_compare']);
+    expect(executed.run.status).toBe('blocked');
+    expect(executed.run.steps[0]).toMatchObject({
+      id: 'preflight',
+      action: 'preflight',
+      status: 'blocked',
+      error: {
+        code: 'CAPABILITY_MISSING',
+        category: 'tool',
+        reason_code: 'capability_missing:api_data_assert',
+      },
+    });
+    expect(executed.run.blockers[0]).toMatchObject({
+      code: 'CAPABILITY_MISSING',
+      category: 'tool',
+      reason_code: 'capability_missing:api_data_assert',
+    });
+    expect(executed.run.summary.blocked_by_category).toEqual({ tool: 1 });
+    expect(fs.existsSync(path.join(executed.run_dir, 'result.json'))).toBe(true);
+    const verdict = judgeCase({
+      taskId: 'task-cap',
+      caseDefinition: executed.case_definition,
+      run: executed.run,
+    });
+    expect(verdict.status).toBe('blocked');
+    expect(verdict.reason_code).toBe('capability_missing');
+  });
+
+  it('只读阶段对写用例收口为 out_of_phase_write，判定为 write_not_authorized', async () => {
+    const project = createTestProject();
+    const result = await executeTask({
+      taskId: 'task-readonly-write',
+      project,
+      cases: [{ definition: writeCase('tc-w'), caseFile: 'cases/tc-w.yaml' }],
+      now: FIXED_NOW,
+    });
+    const executed = result.cases[0]!;
+    expect(executed.route).toBe('preflight');
+    expect(executed.run.status).toBe('blocked');
+    expect(executed.run.steps[0]?.error).toMatchObject({
+      code: 'OUT_OF_PHASE_WRITE',
+      reason_code: 'out_of_phase_write',
+    });
+    expect(executed.run.case?.write).toBe(true);
+    const verdict = judgeCase({
+      taskId: 'task-readonly-write',
+      caseDefinition: executed.case_definition,
+      run: executed.run,
+    });
+    expect(verdict.status).toBe('blocked');
+    expect(verdict.reason_code).toBe('write_not_authorized');
+  });
+
+  it('未提供写计划时写用例收口为 write_approval_required', async () => {
+    const project = writableProject();
+    const result = await executeTask({
+      taskId: 'task-write-no-plan',
+      project,
+      cases: [{ definition: writeCase('tc-w2'), caseFile: 'cases/tc-w2.yaml' }],
+      mode: 'full',
+      now: FIXED_NOW,
+    });
+    const executed = result.cases[0]!;
+    expect(executed.route).toBe('preflight');
+    expect(executed.run.blockers[0]).toMatchObject({
+      code: 'WRITE_APPROVAL_REQUIRED',
+      reason_code: 'write_approval_required',
+    });
+    const verdict = judgeCase({
+      taskId: 'task-write-no-plan',
+      caseDefinition: executed.case_definition,
+      run: executed.run,
+    });
+    expect(verdict.status).toBe('blocked');
+    expect(verdict.reason_code).toBe('write_not_authorized');
+  });
+
+  it('驱动缺失或创建异常时返回 blocked 运行结果，不中断任务', async () => {
+    const project = createTestProject();
+    const noDriver = await executeTask({
+      taskId: 'task-no-driver',
+      project,
+      cases: [{ definition: passCase('tc-no-driver'), caseFile: 'cases/tc.yaml' }],
+      now: FIXED_NOW,
+    });
+    expect(noDriver.status).toBe('completed');
+    const noDriverCase = noDriver.cases[0]!;
+    expect(noDriverCase.route).toBe('readonly');
+    expect(noDriverCase.run.status).toBe('blocked');
+    expect(noDriverCase.run.blockers[0]).toMatchObject({
+      category: 'environment',
+      reason_code: 'browser_unavailable',
+    });
+    expect(
+      judgeCase({
+        taskId: 'task-no-driver',
+        caseDefinition: noDriverCase.case_definition,
+        run: noDriverCase.run,
+      }).reason_code,
+    ).toBe('blocked_environment');
+
+    const throwing = await executeTask({
+      taskId: 'task-driver-throws',
+      project,
+      cases: [{ definition: passCase('tc-throw'), caseFile: 'cases/tc.yaml' }],
+      now: FIXED_NOW,
+      createDriver: () => {
+        throw new Error('驱动初始化失败');
+      },
+    });
+    expect(throwing.status).toBe('completed');
+    const throwingCase = throwing.cases[0]!;
+    expect(throwingCase.run.status).toBe('blocked');
+    expect(throwingCase.run.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'tool_limitation',
+      message: '驱动初始化失败',
+    });
+    expect(throwingCase.run.steps[0]).toMatchObject({
+      id: 'execute',
+      action: 'execute',
+      status: 'blocked',
+    });
+  });
+});
+
+describe('写执行与清理账本', () => {
+  it('写模式下经 applyRunner 执行写用例，账本记录 cleaned 并满足预算', async () => {
+    const project = writableProject();
+    const items = new Map<number, MemoryItem>();
+    const driver = new FakeWriteDriver(memoryHandler({ items }));
+    const result = await executeTask({
+      taskId: 'task-write',
+      project,
+      cases: [{ definition: writeCase('tc-w'), caseFile: 'cases/tc-w.yaml' }],
+      mode: 'full',
+      writePlanFor: () => planExecution(project, driver),
+      now: FIXED_NOW,
+    });
+    expect(result.status).toBe('completed');
+    const executed = result.cases[0]!;
+    expect(executed.route).toBe('write');
+    expect(executed.run.kind).toBe('apply');
+    expect(executed.run.status).toBe('passed');
+    expect(executed.run.write?.writes).toBe(1);
+    expect(executed.ledger_entries).toHaveLength(1);
+    expect(result.ledger.entries[0]).toMatchObject({
+      case_id: 'tc-w',
+      operation: 'data.seed',
+      status: 'cleaned',
+      residue: false,
+      cleanup: { attempted: true, ok: true, kind: 'cleanup' },
+    });
+    expect(result.ledger.totals).toEqual({
+      writes: 1,
+      cleaned: 1,
+      restored: 0,
+      applied: 0,
+      aborted: 0,
+      residue: 0,
+    });
+    expect(result.budget.writes).toEqual({ used: 1, max: 10 });
+    expect(driver.requests.map((request) => request.method)).toEqual(['POST', 'GET', 'DELETE', 'GET']);
+    expect(items.size).toBe(0);
+    expect(fs.existsSync(path.join(executed.run_dir, 'result.json'))).toBe(true);
+    expect(fs.existsSync(path.join(project.dir, 'knowledge', 'state', 'write.lock'))).toBe(false);
+  });
+
+  it('清理失败时账本记录 residue，任务与判定均阻塞为 blocked_irreversible', async () => {
+    const project = writableProject();
+    const items = new Map<number, MemoryItem>();
+    const driver = new FakeWriteDriver(memoryHandler({ items, deleteStatus: 500 }));
+    const result = await executeTask({
+      taskId: 'task-write-residue',
+      project,
+      cases: [{ definition: writeCase('tc-wr'), caseFile: 'cases/tc-wr.yaml' }],
+      mode: 'full',
+      writePlanFor: () => planExecution(project, driver),
+      now: FIXED_NOW,
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers.some((blocker) => blocker.reason_code === 'blocked_irreversible')).toBe(true);
+    expect(result.ledger.totals.residue).toBe(1);
+    expect(result.ledger.residue[0]).toMatchObject({
+      case_id: 'tc-wr',
+      operation: 'data.seed',
+    });
+    const executed = result.cases[0]!;
+    expect(executed.run.status).toBe('blocked');
+    expect(executed.run.blockers.some((blocker) => blocker.code === 'cleanup')).toBe(true);
+    const verdict = judgeCase({
+      taskId: 'task-write-residue',
+      caseDefinition: executed.case_definition,
+      run: executed.run,
+    });
+    expect(verdict.status).toBe('blocked');
+    expect(verdict.reason_code).toBe('blocked_irreversible');
+  });
+
+  it('写预算为 0 时在加锁前跳过该用例并阻塞任务', async () => {
+    const project = writableProject();
+    const driver = new FakeWriteDriver(memoryHandler({ items: new Map() }));
+    const budget = new TaskBudget({ limits: { max_writes: 0 }, now: () => 0 });
+    const result = await executeTask({
+      taskId: 'task-write-budget-0',
+      project,
+      cases: [{ definition: writeCase('tc-wb0'), caseFile: 'cases/tc.yaml' }],
+      mode: 'full',
+      budget,
+      writePlanFor: () => planExecution(project, driver),
+      now: FIXED_NOW,
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.cases).toEqual([]);
+    expect(result.skipped_cases).toHaveLength(1);
+    expect(result.skipped_cases[0]?.reason).toContain('write_budget_exceeded');
+    expect(result.blockers[0]?.reason_code).toBe('write_budget_exceeded');
+    expect(driver.requests).toEqual([]);
+  });
+
+  it('写入次数超过任务写预算时标记 blocked 并停止后续用例', async () => {
+    const project = writableProject();
+    const items = new Map<number, MemoryItem>();
+    const driver = new FakeWriteDriver(memoryHandler({ items }));
+    const budget = new TaskBudget({ limits: { max_writes: 1 }, now: () => 0 });
+    const result = await executeTask({
+      taskId: 'task-write-budget',
+      project,
+      cases: [
+        { definition: writeCase('tc-wb1'), caseFile: 'cases/tc-wb1.yaml' },
+        { definition: passCase('tc-after'), caseFile: 'cases/tc-after.yaml' },
+      ],
+      mode: 'full',
+      budget,
+      writePlanFor: () => planExecution(project, driver, 2),
+      now: FIXED_NOW,
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.cases).toHaveLength(1);
+    expect(result.skipped_cases).toHaveLength(1);
+    expect(result.skipped_cases[0]?.case_id).toBe('tc-after');
+    expect(result.blockers[0]?.reason_code).toBe('write_budget_exceeded');
+    const executed = result.cases[0]!;
+    expect(executed.run.status).toBe('blocked');
+    expect(executed.run.blockers.some((blocker) => blocker.reason_code === 'write_budget_exceeded')).toBe(true);
+    expect(result.ledger.totals.cleaned).toBe(2);
+    expect(result.budget.writes.used).toBe(2);
+  });
+});
+
+describe('预算、重试与辅助分支', () => {
+  it('时间预算耗尽时跳过后续用例并阻塞任务', async () => {
+    const project = createTestProject();
+    let clock = 0;
+    const budget = new TaskBudget({ limits: { max_seconds: 1 }, now: () => clock });
+    const result = await executeTask({
+      taskId: 'task-time',
+      project,
+      cases: [
+        { definition: passCase('tc-first'), caseFile: 'cases/tc-first.yaml' },
+        { definition: passCase('tc-second'), caseFile: 'cases/tc-second.yaml' },
+      ],
+      budget,
+      now: FIXED_NOW,
+      createDriver: () => {
+        clock = 2000;
+        return passingDriver();
+      },
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.cases).toHaveLength(1);
+    expect(result.skipped_cases).toHaveLength(1);
+    expect(result.skipped_cases[0]?.reason).toContain('time_budget_exceeded');
+    expect(result.blockers[0]?.reason_code).toBe('time_budget_exceeded');
+    expect(result.budget.seconds.used).toBeGreaterThanOrEqual(2);
+  });
+
+  it('用例预算耗尽时跳过后续用例并阻塞任务', async () => {
+    const project = createTestProject();
+    const budget = new TaskBudget({ limits: { max_cases: 1 }, now: () => 0 });
+    const result = await executeTask({
+      taskId: 'task-case-budget',
+      project,
+      cases: [
+        { definition: passCase('tc-one'), caseFile: 'cases/tc-one.yaml' },
+        { definition: passCase('tc-two'), caseFile: 'cases/tc-two.yaml' },
+      ],
+      budget,
+      driver: passingDriver(),
+      now: FIXED_NOW,
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.cases).toHaveLength(1);
+    expect(result.skipped_cases).toHaveLength(1);
+    expect(result.blockers[0]?.reason_code).toBe('case_budget_exceeded');
+  });
+
+  it('瞬态只读失败按 case_retries 重试并成功；断言失败不重试', async () => {
+    const project = createTestProject();
+    let calls = 0;
+    const retryDefinition = passCase('tc-retry');
+    retryDefinition.steps = [
+      { id: 'open', action: 'goto', path: '/app' },
+      ...retryDefinition.steps,
+    ];
+    const retried = await executeTask({
+      taskId: 'task-retry',
+      project,
+      cases: [{ definition: retryDefinition, caseFile: 'cases/tc-retry.yaml' }],
+      retry: { case_retries: 1 },
+      now: FIXED_NOW,
+      createDriver: () => {
+        calls += 1;
+        if (calls === 1) {
+          return new FakeCaseDriver({
+            gotoError: blockedEnvironmentError('navigation_timeout', '导航超时'),
+            queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+          });
+        }
+        return passingDriver();
+      },
+    });
+    expect(calls).toBe(2);
+    expect(retried.cases[0]?.attempts).toBe(2);
+    expect(retried.cases[0]?.retried).toBe(true);
+    expect(retried.cases[0]?.run.status).toBe('passed');
+
+    const assertRetryDefinition = passCase('tc-assert-no-retry');
+    assertRetryDefinition.steps = [
+      { id: 'goto-ok', action: 'goto', path: '/app' },
+      ...assertRetryDefinition.steps,
+    ];
+    let assertCalls = 0;
+    const assertionFailed = await executeTask({
+      taskId: 'task-no-retry',
+      project,
+      cases: [{ definition: assertRetryDefinition, caseFile: 'cases/tc-no-retry.yaml' }],
+      retry: { case_retries: 2 },
+      now: FIXED_NOW,
+      createDriver: () => {
+        assertCalls += 1;
+        return new FakeCaseDriver({
+          queries: { '#ok': { visible: false, text: '', count: 0 } },
+        });
+      },
+    });
+    expect(assertCalls).toBe(1);
+    expect(assertionFailed.cases[0]?.attempts).toBe(1);
+    expect(assertionFailed.cases[0]?.retried).toBe(false);
+    expect(assertionFailed.cases[0]?.run.status).toBe('failed');
+  });
+
+  it('isWriteCaseDefinition 与预检结果构造器覆盖各类写声明', () => {
+    expect(isWriteCaseDefinition(passCase('tc-ro'))).toBe(false);
+    expect(isWriteCaseDefinition({ ...passCase('tc-w1'), write: true })).toBe(true);
+    expect(isWriteCaseDefinition({ ...passCase('tc-w2'), read_only: false, phase: 2 })).toBe(true);
+    expect(isWriteCaseDefinition({ ...passCase('tc-w3'), read_only: false })).toBe(true);
+    expect(
+      isWriteCaseDefinition({
+        ...passCase('tc-w4'),
+        steps: [{ id: 'fill', action: 'fill', write: true }],
+      }),
+    ).toBe(true);
+
+    const project = createTestProject();
+    const preflight = buildPreflightBlockedRunResult({
+      project,
+      definition: passCase('tc-preflight'),
+      caseFile: 'cases/tc-preflight.yaml',
+      runId: 'run-preflight',
+      reason: { kind: 'write_approval_required' },
+      startedAt: '2026-12-25T06:00:00.000Z',
+    });
+    expect(preflight.started_at).toBe('2026-12-25T06:00:00.000Z');
+    expect(preflight.finished_at).toBe('2026-12-25T06:00:00.000Z');
+    expect(preflight.status).toBe('blocked');
+    expect(preflight.blockers[0]?.reason_code).toBe('write_approval_required');
+  });
+
+  it('onCaseExecuted 抛错向上传播；账本文件持久化可加载', async () => {
+    const project = createTestProject();
+    await expect(
+      executeTask({
+        taskId: 'task-hook',
+        project,
+        cases: [{ definition: passCase('tc-hook'), caseFile: 'cases/tc-hook.yaml' }],
+        driver: passingDriver(),
+        now: FIXED_NOW,
+        onCaseExecuted: () => {
+          throw new Error('钩子失败');
+        },
+      }),
+    ).rejects.toThrow('钩子失败');
+
+    const dir = tempDir('aitest-task-ledger-');
+    try {
+      const ledgerFile = path.join(dir, 'ledger.json');
+      const result = await executeTask({
+        taskId: 'task-ledger',
+        project: createTestProject(),
+        cases: [{ definition: passCase('tc-ledger'), caseFile: 'cases/tc-ledger.yaml' }],
+        driver: passingDriver(),
+        now: FIXED_NOW,
+        ledgerFile,
+      });
+      expect(result.status).toBe('completed');
+      const loaded = CleanupLedger.load(ledgerFile);
+      expect(loaded?.snapshot()).toEqual(result.ledger);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});

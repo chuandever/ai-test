@@ -1,0 +1,361 @@
+import { buildBrainRequest } from '../brain/contextBuilder.js';
+import { errorMessage } from '../core/errors.js';
+import { ATTRIBUTION_CATEGORIES, PROMPT_VERSION } from '../contracts/constants.js';
+import type {
+  Attribution,
+  BrainAdapter,
+  BrainRequest,
+  BrainRequestOutputSpec,
+  BrainResponse,
+  Verdict,
+} from '../contracts/types.js';
+import type { RunResult } from '../types.js';
+import { judgeCase, type JudgeInput } from './verdictEngine.js';
+
+const TRIAGE_OUTPUT_SPEC: BrainRequestOutputSpec = {
+  schema_id: 'aitest/brain-response@1#triage',
+  json_schema: {
+    type: 'object',
+    required: ['attributions', 'summary', 'questions', 'unknowns'],
+    properties: {
+      attributions: { type: 'array' },
+      summary: { type: 'string' },
+      questions: { type: 'array' },
+      unknowns: { type: 'array' },
+    },
+  },
+};
+
+type TriageSource = Verdict['triage_source'];
+const ATTRIBUTION_CONFIDENCES = new Set(['high', 'medium', 'low']);
+
+export interface TriageCaseSummary {
+  id: string;
+  title?: string;
+  test_point_ids?: string[];
+  expected_items?: Array<{ id: string; description?: string; criterion?: string }>;
+}
+
+export interface TriageOptions {
+  taskId: string;
+  caseDefinition: TriageCaseSummary;
+  run: RunResult;
+  verdict: Verdict;
+  adapter: BrainAdapter;
+  systemModelRefs?: string[];
+  historyLessons?: string[];
+  evidenceRefs?: string[];
+  language?: string;
+  now?: Date;
+  seed?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  promptVersion?: string;
+  toolVersion?: string;
+}
+
+export interface TriageOutcome {
+  invoked: boolean;
+  attribution: Attribution | null;
+  triage_source: TriageSource;
+  warnings: string[];
+  request?: BrainRequest;
+  error?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function collectEvidenceRefs(options: TriageOptions): string[] {
+  const refs = new Set<string>(options.evidenceRefs ?? []);
+  for (const item of options.verdict.expected_items) {
+    for (const ref of item.evidence_refs) {
+      if (typeof ref === 'string' && ref.length > 0) {
+        refs.add(ref);
+      }
+    }
+  }
+  for (const step of options.run.steps ?? []) {
+    if (step.status !== 'failed' && step.status !== 'blocked') {
+      continue;
+    }
+    for (const ref of step.evidence ?? []) {
+      if (ref.path) {
+        refs.add(ref.path);
+      }
+    }
+  }
+  if (options.run.network_file) {
+    refs.add(options.run.network_file);
+  }
+  if (options.run.evidence_dir) {
+    refs.add(`${options.run.evidence_dir}/result.json`);
+  }
+  return [...refs];
+}
+
+function buildTriageContext(
+  options: TriageOptions,
+  evidenceRefs: readonly string[],
+): Record<string, unknown> {
+  const caseInfo: Record<string, unknown> = { id: options.caseDefinition.id };
+  if (options.caseDefinition.title) {
+    caseInfo.title = options.caseDefinition.title;
+  }
+  if (options.caseDefinition.test_point_ids) {
+    caseInfo.test_point_ids = options.caseDefinition.test_point_ids;
+  }
+  const failedSteps = (options.run.steps ?? [])
+    .filter((step) => step.status === 'failed' || step.status === 'blocked')
+    .map((step) => ({
+      id: step.id,
+      action: step.action,
+      status: step.status,
+      assertions: step.assertions,
+      ...(step.error ? { error: step.error } : {}),
+      evidence: (step.evidence ?? []).map((ref) => ref.path),
+    }));
+  return {
+    case: caseInfo,
+    expected_items: options.verdict.expected_items.map((item) => ({
+      id: item.expected_item_id,
+      status: item.status,
+      criterion: item.criterion,
+      ...(item.reason ? { reason: item.reason } : {}),
+    })),
+    run_result_summary: {
+      run_id: options.run.run_id,
+      status: options.run.status,
+      summary: options.run.summary,
+    },
+    failed_steps: failedSteps,
+    evidence_refs: evidenceRefs,
+    system_model_refs: options.systemModelRefs ?? [],
+    history_lessons: options.historyLessons ?? [],
+  };
+}
+
+function normalizeAttribution(
+  raw: unknown,
+  caseId: string,
+  evidenceRefs: ReadonlySet<string>,
+  expectedItemIds: ReadonlySet<string>,
+): Attribution | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const attributionId = raw.attribution_id;
+  const rawCaseId = raw.case_id;
+  const category = raw.category;
+  const hypothesis = raw.hypothesis;
+  const confidence = raw.confidence;
+  const nextAction = raw.suggested_next_action;
+  if (
+    typeof attributionId !== 'string' ||
+    attributionId.trim().length === 0 ||
+    rawCaseId !== caseId ||
+    typeof category !== 'string' ||
+    !(ATTRIBUTION_CATEGORIES as readonly string[]).includes(category) ||
+    typeof hypothesis !== 'string' ||
+    hypothesis.trim().length === 0 ||
+    typeof confidence !== 'string' ||
+    !ATTRIBUTION_CONFIDENCES.has(confidence) ||
+    typeof nextAction !== 'string' ||
+    nextAction.trim().length === 0
+  ) {
+    return null;
+  }
+  if (!Array.isArray(raw.evidence_refs) || raw.evidence_refs.some((ref) => typeof ref !== 'string')) {
+    return null;
+  }
+  const refs = raw.evidence_refs as string[];
+  if (refs.some((ref) => !evidenceRefs.has(ref))) {
+    return null;
+  }
+  let supporting: string[] = [];
+  if (raw.supporting_expected_item_ids !== undefined) {
+    if (
+      !Array.isArray(raw.supporting_expected_item_ids) ||
+      raw.supporting_expected_item_ids.some((id) => typeof id !== 'string')
+    ) {
+      return null;
+    }
+    supporting = raw.supporting_expected_item_ids as string[];
+    if (supporting.some((id) => !expectedItemIds.has(id))) {
+      return null;
+    }
+  }
+  const attribution: Attribution = {
+    attribution_id: attributionId,
+    case_id: caseId,
+    category: category as Attribution['category'],
+    hypothesis,
+    evidence_refs: [...refs],
+    confidence: confidence as Attribution['confidence'],
+    suggested_next_action: nextAction,
+  };
+  if (supporting.length > 0) {
+    attribution.supporting_expected_item_ids = [...supporting];
+  }
+  return attribution;
+}
+
+/**
+ * 失败归因：仅当判定为 fail 或 blocked 时调用 Brain。
+ * 归因只作为辅助信息，不改写判定；调用失败或输出不可用时降级为无归因并记录警告。
+ */
+export async function runTriage(options: TriageOptions): Promise<TriageOutcome> {
+  const { verdict } = options;
+  if (verdict.status !== 'fail' && verdict.status !== 'blocked') {
+    return {
+      invoked: false,
+      attribution: null,
+      triage_source: 'none',
+      warnings: [],
+    };
+  }
+  const evidenceRefs = collectEvidenceRefs(options);
+  const context = buildTriageContext(options, evidenceRefs);
+  const request = buildBrainRequest({
+    task: 'triage',
+    context,
+    output: TRIAGE_OUTPUT_SPEC,
+    prompt_version: options.promptVersion ?? PROMPT_VERSION,
+    language: options.language ?? 'zh-CN',
+    tool_version: options.toolVersion,
+    now: options.now,
+    seed: options.seed ?? `triage:${verdict.verdict_id}`,
+  });
+
+  let response: BrainResponse;
+  try {
+    response = await options.adapter.invoke(request, {
+      timeout_ms: options.timeoutMs,
+      signal: options.signal,
+      idempotency_key: request.request_id,
+    });
+  } catch (error) {
+    return {
+      invoked: true,
+      attribution: null,
+      triage_source: 'none',
+      warnings: ['triage_failed'],
+      request,
+      error: errorMessage(error),
+    };
+  }
+
+  const output = response.output;
+  if (!isRecord(output) || !Array.isArray(output.attributions)) {
+    return {
+      invoked: true,
+      attribution: null,
+      triage_source: 'none',
+      warnings: ['triage_failed'],
+      request,
+      error: 'triage 输出缺少 attributions 数组',
+    };
+  }
+  const expectedItemIds = new Set(verdict.expected_items.map((item) => item.expected_item_id));
+  const evidenceRefSet = new Set(evidenceRefs);
+  const attributions = output.attributions
+    .map((raw) => normalizeAttribution(raw, options.caseDefinition.id, evidenceRefSet, expectedItemIds))
+    .filter((item): item is Attribution => item !== null);
+  if (output.attributions.length > 0 && attributions.length === 0) {
+    return {
+      invoked: true,
+      attribution: null,
+      triage_source: 'none',
+      warnings: ['triage_failed'],
+      request,
+      error: 'triage 归因不符合契约形状',
+    };
+  }
+  const chosen = attributions[0] ?? null;
+  return {
+    invoked: true,
+    attribution: chosen,
+    triage_source: chosen ? 'brain' : 'none',
+    warnings: [],
+    request,
+  };
+}
+
+/** 把归因写入判定结果；归因不参与状态与原因码。 */
+export function applyTriage(verdict: Verdict, outcome: TriageOutcome): Verdict {
+  if (verdict.status !== 'fail' && verdict.status !== 'blocked') {
+    return {
+      ...verdict,
+      attribution: null,
+      triage_source: 'none',
+    };
+  }
+  const attribution = outcome.attribution;
+  const triageSource: TriageSource = attribution
+    ? outcome.triage_source === 'none'
+      ? 'brain'
+      : outcome.triage_source
+    : 'none';
+  const warnings = new Set<string>([...(verdict.warnings ?? []), ...outcome.warnings]);
+  return {
+    ...verdict,
+    attribution,
+    triage_source: triageSource,
+    ...(warnings.size > 0 ? { warnings: [...warnings] } : {}),
+  };
+}
+
+export interface JudgeWithTriageInput extends JudgeInput {
+  adapter: BrainAdapter;
+  triageCase?: Partial<TriageCaseSummary>;
+  systemModelRefs?: string[];
+  historyLessons?: string[];
+  evidenceRefs?: string[];
+  language?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  promptVersion?: string;
+  seed?: string;
+}
+
+export interface JudgeWithTriageResult {
+  verdict: Verdict;
+  triage: TriageOutcome;
+}
+
+/** 判定 + 按需归因：pass/unverified 不调用 Brain；fail/blocked 才触发 triage。 */
+export async function judgeCaseWithTriage(
+  input: JudgeWithTriageInput,
+): Promise<JudgeWithTriageResult> {
+  const verdict = judgeCase(input);
+  const caseSummary: TriageCaseSummary = {
+    id: input.caseDefinition.id,
+    ...(input.caseDefinition.expected_items
+      ? {
+          expected_items: input.caseDefinition.expected_items.map((item) => ({
+            id: item.id,
+            ...(item.description ? { description: item.description } : {}),
+            criterion: item.criterion,
+          })),
+        }
+      : {}),
+    ...(input.triageCase ?? {}),
+  };
+  const triage = await runTriage({
+    taskId: input.taskId,
+    caseDefinition: caseSummary,
+    run: input.run,
+    verdict,
+    adapter: input.adapter,
+    systemModelRefs: input.systemModelRefs,
+    historyLessons: input.historyLessons,
+    evidenceRefs: input.evidenceRefs,
+    language: input.language,
+    timeoutMs: input.timeoutMs,
+    signal: input.signal,
+    promptVersion: input.promptVersion,
+    seed: input.seed,
+  });
+  return { verdict: applyTriage(verdict, triage), triage };
+}
