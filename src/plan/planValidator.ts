@@ -1,3 +1,5 @@
+import YAML from 'yaml';
+
 import { canonicalJson, sha256Hex, validateWithSchema } from '../contracts/loader.js';
 import type { ConfigV1, InputBundle, SystemModel, TestPlan } from '../contracts/types.js';
 import { capabilityAvailability, registeredCapabilityNames } from './capability.js';
@@ -70,6 +72,33 @@ function sourceRefIds(raw: unknown): Set<string> {
     }
   }
   return ids;
+}
+
+/** 旧用例材料可证明的 oracle 来源引用（legacy_case:<case_id>）。 */
+function collectLegacyMaterialOracleRefs(bundle: InputBundle | undefined): Set<string> {
+  const refs = new Set<string>();
+  for (const material of bundle?.materials ?? []) {
+    if (material.kind !== 'legacy_case') {
+      continue;
+    }
+    const structuredRef = material.extracted?.structured_ref;
+    if (typeof structuredRef === 'string' && structuredRef.startsWith('legacy_case:')) {
+      refs.add(structuredRef);
+    }
+    const text = material.extracted?.text;
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      continue;
+    }
+    try {
+      const parsed = YAML.parse(text) as unknown;
+      if (isRecord(parsed) && typeof parsed.id === 'string' && parsed.id.length > 0) {
+        refs.add(`legacy_case:${parsed.id}`);
+      }
+    } catch {
+      // 旧用例材料无法解析时由设计阶段记录缺口，此处不补充来源。
+    }
+  }
+  return refs;
 }
 
 export function computeModelHash(model: SystemModel | undefined): string {
@@ -317,10 +346,10 @@ export function validateTestPlan(
     }
   }
 
-  // oracle 来源闭合：模型上下文在场时按模型与计划来源的并集解析（计划可追加输入材料来源）。
+  // oracle 来源闭合：模型来源 ∪ 输入材料可证明的旧用例来源；不接受计划中 Brain 自报的任意来源。
   const modelSourceIds = sourceRefIds(options.model?.sources);
-  const planSourceIds = sourceRefIds(plan.sources);
-  const allowedOracleRefs = new Set([...modelSourceIds, ...planSourceIds]);
+  const legacyOracleRefs = collectLegacyMaterialOracleRefs(options.bundle);
+  const allowedOracleRefs = new Set([...modelSourceIds, ...legacyOracleRefs]);
   if (options.model !== undefined && allowedOracleRefs.size > 0) {
     for (const point of points) {
       for (const ref of asStringArray(point.oracle?.source_refs)) {

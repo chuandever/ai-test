@@ -663,11 +663,18 @@ describe('design/runDesign synthetic test point plan invariants', () => {
       id: 'legacy-req',
       title: '带需求引用的旧用例',
       read_only: true,
-      requirement_ids: ['R-1', 'AC-1'],
+      requirement_ids: ['R-1', 'AC-1', 'src-req-1'],
       expected_items: [
         { id: 'ei-1', description: '页面可见', criterion: 'machine', step_ids: ['s1'] },
       ],
-      steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+      steps: [
+        {
+          id: 's1',
+          action: 'expect_visible',
+          selector: '#ok',
+          requirement_ids: ['R-1', 'src-req-1'],
+        },
+      ],
     });
   }
 
@@ -720,6 +727,9 @@ describe('design/runDesign synthetic test point plan invariants', () => {
       handler: (request) => ({ response: buildMockBrainResponse(request, { now: NOW }) }),
     });
     const result = await runDesign(designInput(adapter, { bundle, plan, taskId: 'task-1' }));
+    const legacyCase = result.cases.find((item) => item.id === 'legacy-req');
+    expect(legacyCase?.requirement_ids).toEqual(['AC-1', 'src-req-1']);
+    expect(legacyCase?.steps[0]?.requirement_ids).toEqual(['src-req-1']);
     const synthetic = plan.test_points.find((point) => point.test_point_id === 'tp-legacy-legacy-req');
     expect(synthetic).toBeDefined();
     expect(synthetic?.acceptance_criterion_ids).toEqual(['AC-1']);

@@ -657,6 +657,11 @@ describe('planValidator validateTestPlan', () => {
     badOracleRef.test_points[0]!.oracle.source_refs = ['src-missing'];
     expect(codes(badOracleRef)).toContain('plan_invalid_ref');
 
+    const fabricatedSource = structuredClone(base());
+    fabricatedSource.sources.push({ ref_id: 'src-fabricated', kind: 'doc', locator: 'x' });
+    fabricatedSource.test_points[0]!.oracle.source_refs = ['src-fabricated'];
+    expect(codes(fabricatedSource)).toContain('plan_invalid_ref');
+
     const badEntity = structuredClone(base());
     badEntity.test_points[0]!.page_ids = ['pg-missing'];
     badEntity.test_points[0]!.field_ids = ['fld-missing'];

@@ -604,7 +604,11 @@ export function appendSyntheticTestPoints(
   return changed;
 }
 
-function processLegacyMaterials(input: RunDesignInput, now: Date): LegacyMaterialResult {
+function processLegacyMaterials(
+  input: RunDesignInput,
+  now: Date,
+  knownRequirementIds: readonly string[],
+): LegacyMaterialResult {
   const cases: TestCaseV1[] = [];
   const coverage: CoverageMapEntry[] = [];
   const gaps: Gap[] = [];
@@ -642,7 +646,7 @@ function processLegacyMaterials(input: RunDesignInput, now: Date): LegacyMateria
       planId: input.plan.plan_id,
       sourceFile: material.source?.locator,
       sourceSha256: material.source?.sha256 ?? sha256Hex(text),
-      knownRequirementIds: (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id),
+      knownRequirementIds,
       now,
     });
     if (!adapted.ok || !adapted.case) {
@@ -731,7 +735,11 @@ export async function runDesign(input: RunDesignInput): Promise<RunDesignResult>
     mergeGaps(gaps, success.gaps);
   }
 
-  const legacy = processLegacyMaterials(input, now);
+  const knownRequirementIds =
+    staticOptions.traceability !== undefined
+      ? [...staticOptions.traceability.requirementRefs]
+      : (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id);
+  const legacy = processLegacyMaterials(input, now, knownRequirementIds);
   mergeGaps(gaps, legacy.gaps);
   appendSyntheticTestPoints(input.plan, legacy.testPoints, {
     allowWrite: executionModeAllowsWrite(input.bundle),
