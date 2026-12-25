@@ -598,8 +598,8 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
                   runId,
                   environment: planExecution.environment,
                   startedAt: nowIso(now()),
-                  onProgress: (partial) => {
-                    ledger.recordRunProgress(caseId, partial);
+                  onProgress: (partial, progress) => {
+                    ledger.recordRunProgress(caseId, partial, progress);
                     if (options.ledgerFile) {
                       ledger.save(options.ledgerFile);
                     }

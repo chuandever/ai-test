@@ -10,6 +10,7 @@ import type { OrchestratorDeps } from '../../../src/orchestrator/index.js';
 import { cleanup, tempDir, FakeCaseDriver } from '../../helpers.js';
 import {
   bundle,
+  caseDef,
   failingDriver,
   quickAdapter,
   stageHandlers,
@@ -420,6 +421,54 @@ describe('task CLI', () => {
       deps: deps(),
     });
     expect(exportMissingId.code).toBe(2);
+  });
+
+  it('task confirm --scope cases 支持 --accept-migration 显式接受迁移草稿', async () => {
+    const h = await harness();
+    const migrated = caseDef('tc-mig') as unknown as Record<string, unknown>;
+    migrated.migration = {
+      schema: 'aitest/case-migration@1',
+      status: 'draft',
+      generated_at: '2026-12-25T05:00:00.000Z',
+      generated_by: 'legacy-migrator',
+      source_file: 'cases/legacy/tc-mig.yaml',
+      source_sha256: 'a'.repeat(64),
+    };
+    const file = writeBundleFile(
+      h.projectDir,
+      bundle({}, { task_id: 'task-cli-migration', autonomy_level: 'L2' }),
+      'migration.yaml',
+    );
+    const migratedDeps = deps(
+      stageHandlers({ cases: [migrated as unknown as ReturnType<typeof caseDef>] }),
+    );
+    const start = await h.run(['task', 'start', '--bundle', file, '--json'], {
+      cwd: h.projectDir,
+      deps: migratedDeps,
+    });
+    expect(start.code).toBe(3);
+    const refused = await h.run(
+      ['task', 'confirm', 'task-cli-migration', '--scope', 'cases', '--all', '--by', 'reviewer', '--json'],
+      { cwd: h.projectDir, deps: migratedDeps },
+    );
+    expect(refused.code).toBe(1);
+    const accepted = await h.run(
+      [
+        'task',
+        'confirm',
+        'task-cli-migration',
+        '--scope',
+        'cases',
+        '--all',
+        '--by',
+        'reviewer',
+        '--accept-migration',
+        '--json',
+      ],
+      { cwd: h.projectDir, deps: migratedDeps },
+    );
+    expect(accepted.code).toBe(0);
+    expect((parseEnvelope(accepted.out).data as Record<string, unknown>).state).toBe('READY_TO_EXECUTE');
   });
 
   it('L3 写任务 CLI：confirm --scope write --all', async () => {

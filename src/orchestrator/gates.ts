@@ -630,8 +630,7 @@ export function evaluateVerdictGate(
                 assertion !== null &&
                 (assertion as Record<string, unknown>).passed === false,
             ),
-          ) ||
-          verdict.reason_code === 'step_failed';
+          );
         if (!failReasons.has(verdict.reason_code)) {
           errors.push({
             path: `${basePath}.reason_code`,
@@ -653,6 +652,19 @@ export function evaluateVerdictGate(
           path: `${basePath}.reason_code`,
           code: 'gate_failed',
           message: `blocked 的 reason_code 不属于阻塞原因集合：${verdict.case_id}`,
+        });
+      }
+      if (
+        !overridden &&
+        run !== undefined &&
+        run.status === 'passed' &&
+        (run.blockers ?? []).length === 0 &&
+        contradictions.length === 0
+      ) {
+        errors.push({
+          path: `${basePath}.status`,
+          code: 'gate_failed',
+          message: `RunResult 无阻塞却判定为 blocked：${verdict.case_id}`,
         });
       }
     } else if (verdict.status === 'unverified' && !overridden) {

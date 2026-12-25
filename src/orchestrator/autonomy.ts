@@ -124,7 +124,19 @@ export function decideCaseConfirmation(
     return point !== undefined && typeof point.risk_score === 'number' && point.risk_score >= threshold;
   });
   const manualExpected = (candidate.expected_items ?? []).some((item) => item.criterion === 'manual');
+  const migration =
+    typeof candidate === 'object' &&
+    candidate !== null &&
+    (candidate as unknown as Record<string, unknown>).migration !== undefined;
   const base = { write, high_risk: highRisk, manual_expected: manualExpected, unresolved_test_points: unresolved };
+  if (migration) {
+    return {
+      ...base,
+      required: true,
+      auto: false,
+      reason: `${level}：迁移草稿需人工确认并显式接受`,
+    };
+  }
   if (write) {
     return {
       ...base,

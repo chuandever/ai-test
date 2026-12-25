@@ -609,12 +609,60 @@ describe('orchestrator/gates G4/G6 rework rules', () => {
     const stepFailed = passVerdict();
     stepFailed.status = 'fail';
     stepFailed.reason_code = 'step_failed';
-    expect(evaluateVerdictGate([stepFailed]).passed).toBe(true);
+    const failedRun = {
+      run_id: 'run-1',
+      kind: 'case' as const,
+      project: 'demo',
+      started_at: '2026-12-25T05:00:00.000Z',
+      finished_at: '2026-12-25T05:00:01.000Z',
+      status: 'failed' as const,
+      summary: { total: 1, passed: 0, failed: 1, blocked: 0 },
+      steps: [],
+      blockers: [],
+      evidence_dir: '',
+      audit_file: '',
+    };
+    expect(evaluateVerdictGate([stepFailed], { runs: [failedRun] }).passed).toBe(true);
+    // step_failed 原因码本身不足以支撑 fail：运行通过且无失败项应被拦截
+    expect(evaluateVerdictGate([stepFailed]).passed).toBe(false);
 
     const blockedWrong = passVerdict();
     blockedWrong.status = 'blocked';
     blockedWrong.reason_code = 'assertion_failed';
     expect(evaluateVerdictGate([blockedWrong]).errors.some((e) => e.path.endsWith('reason_code'))).toBe(true);
+
+    const blockedNoRunEvidence = passVerdict();
+    blockedNoRunEvidence.status = 'blocked';
+    blockedNoRunEvidence.reason_code = 'blocked_tool';
+    const passedRun = {
+      run_id: 'run-1',
+      kind: 'case' as const,
+      project: 'demo',
+      started_at: '2026-12-25T05:00:00.000Z',
+      finished_at: '2026-12-25T05:00:01.000Z',
+      status: 'passed' as const,
+      summary: { total: 1, passed: 1, failed: 0, blocked: 0 },
+      steps: [],
+      blockers: [],
+      evidence_dir: '',
+      audit_file: '',
+    };
+    expect(evaluateVerdictGate([blockedNoRunEvidence]).passed).toBe(true);
+    expect(
+      evaluateVerdictGate([blockedNoRunEvidence], { runs: [passedRun] }).errors.some((e) =>
+        e.message.includes('无阻塞却判定为 blocked'),
+      ),
+    ).toBe(true);
+    const blockedWithBlocker = evaluateVerdictGate([blockedNoRunEvidence], {
+      runs: [
+        {
+          ...passedRun,
+          status: 'blocked' as const,
+          blockers: [{ code: 'blocked:tool', message: 'blocked' } as never],
+        },
+      ],
+    });
+    expect(blockedWithBlocker.passed).toBe(true);
 
     const conflictOk = passVerdict();
     conflictOk.status = 'blocked';

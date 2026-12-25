@@ -329,12 +329,13 @@ describe('orchestrator/approvals case confirmation', () => {
     expect(auto.confirmation.auto).toBe(true);
     expect(auto.confirmation.confirmed_by).toBe('autonomy:L2');
     expect(fs.existsSync(auto.file)).toBe(true);
-    expect(auto.file).toContain(path.join('tasks', taskId, 'cases', 'confirmed'));
+    expect(auto.file).toContain(path.join('cases', 'confirmed', 'task-1__tc-1.yaml'));
     const stored = JSON.parse(
       fs.readFileSync(taskConfirmationPath(loaded.dir, taskId, 'tc-1'), 'utf8'),
     ) as { auto?: boolean };
     expect(stored.auto).toBe(true);
     expect(fs.existsSync(path.join(loaded.dir, 'cases', 'confirmations', 'tc-1.json'))).toBe(false);
+    expect(fs.existsSync(taskConfirmationPath(loaded.dir, taskId, 'tc-1'))).toBe(true);
 
     expect(
       verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: false }).ok,

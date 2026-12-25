@@ -96,6 +96,8 @@ export interface ConfirmCaseInput {
   strict?: boolean;
   /** 显式接受迁移草稿；未提供时拒绝确认带迁移标记的用例。 */
   acceptMigration?: boolean;
+  /** 任务级命名空间：确认记录与确认副本使用 `<namespace>__<case_id>` 文件名，与既有用例确认隔离。 */
+  namespace?: string;
 }
 
 export interface ConfirmCaseResult {
@@ -193,16 +195,36 @@ export function resolveCase(project: LoadedProject, reference: string): Resolved
   };
 }
 
-export function confirmationPath(project: LoadedProject, caseId: string): string {
+const CONFIRMATION_NAMESPACE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function confirmationKey(caseId: string, namespace?: string): string {
   validateCaseId(caseId);
-  return path.join(caseDirs(project).confirmations, `${caseId}.json`);
+  if (namespace === undefined || namespace === '') {
+    return caseId;
+  }
+  if (!CONFIRMATION_NAMESPACE_PATTERN.test(namespace)) {
+    throw usageError(
+      `确认命名空间不合法：${namespace}`,
+      '命名空间只能包含字母、数字、点、下划线和短横线，且以字母或数字开头',
+    );
+  }
+  return `${namespace}__${caseId}`;
+}
+
+export function confirmationPath(
+  project: LoadedProject,
+  caseId: string,
+  namespace?: string,
+): string {
+  return path.join(caseDirs(project).confirmations, `${confirmationKey(caseId, namespace)}.json`);
 }
 
 export function loadConfirmation(
   project: LoadedProject,
   caseId: string,
+  namespace?: string,
 ): CaseConfirmation | undefined {
-  const file = confirmationPath(project, caseId);
+  const file = confirmationPath(project, caseId, namespace);
   const record = readJsonFileOptional<CaseConfirmation>(file);
   if (!record) {
     return undefined;
@@ -638,8 +660,11 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
   }
 
   const dirs = caseDirs(project);
-  const confirmedFile = path.join(dirs.confirmed, `${resolved.definition.id}.yaml`);
-  const existing = loadConfirmation(project, resolved.definition.id);
+  const confirmedFile = path.join(
+    dirs.confirmed,
+    `${confirmationKey(resolved.definition.id, input.namespace)}.yaml`,
+  );
+  const existing = loadConfirmation(project, resolved.definition.id, input.namespace);
   const currentHash = sha256File(resolved.file);
   if (
     existing &&
@@ -687,7 +712,7 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
       ? { source_file: resolved.relative }
       : {}),
   };
-  writeJsonFile(confirmationPath(project, resolved.definition.id), confirmation);
+  writeJsonFile(confirmationPath(project, resolved.definition.id, input.namespace), confirmation);
   return {
     confirmation,
     file: confirmedFile,

@@ -48,7 +48,7 @@ export interface ApplyRunOptions {
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   /** 写执行进度快照：供编排层在步骤之间持久化清理账本，支持中断恢复。 */
-  onProgress?: (run: RunResult) => void;
+  onProgress?: (run: RunResult, progress: { pendingCleanup: boolean }) => void;
 }
 
 interface HandleState {
@@ -1195,6 +1195,9 @@ export class ApplyRunner {
     const { project, plan, environment, runId } = this.options;
     const version = versionMeta(project);
     const policy = project.data.write_policy;
+    const pendingCleanup = this.openHandles.some(
+      (name) => !this.cleanupRecords.some((record) => record.handle === name),
+    );
     callback({
       run_id: runId,
       kind: 'apply',
@@ -1237,7 +1240,7 @@ export class ApplyRunner {
           residue: [],
         },
       },
-    });
+    }, { pendingCleanup });
   }
 
   private residueRecords(): CleanupRecord[] {

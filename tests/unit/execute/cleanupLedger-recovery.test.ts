@@ -63,13 +63,13 @@ describe('CleanupLedger 中断恢复清理', () => {
     ]);
     expect(ledger.pendingEntries().map((item) => item.ledger_id)).toEqual(['ldg-pending']);
     const result = await ledger.cleanupPending();
-    expect(result.attempted).toBe(true);
+    expect(result.attempted).toBe(false);
     expect(result.ok).toBe(false);
     expect(result.residue.map((item) => item.ledger_id).sort()).toEqual(['ldg-pending', 'ldg-residue']);
     expect(ledger.pendingEntries()).toEqual([]);
     const pending = ledger.list().find((item) => item.ledger_id === 'ldg-pending');
     expect(pending?.status).toBe('residue');
-    expect(pending?.residue_reason).toContain('恢复清理未执行');
+    expect(pending?.residue_reason).toContain('缺少清理执行上下文');
   });
 
   it('提供清理执行器时成功则标记 cleaned，失败或抛错记为残留', async () => {
@@ -181,7 +181,9 @@ describe('CleanupLedger 写执行进度快照', () => {
 
   it('进度快照按 run_id 替换，未清理写入保持 pending，最终结果收口后重复调用返回空', () => {
     const ledger = new CleanupLedger();
-    const first = ledger.recordRunProgress('tc-1', progressRun({ withAction: true }));
+    const first = ledger.recordRunProgress('tc-1', progressRun({ withAction: true }), {
+      pendingCleanup: true,
+    });
     expect(first).toHaveLength(1);
     expect(first[0]?.status).toBe('applied');
     expect(first[0]?.cleanup.attempted).toBe(false);
@@ -204,6 +206,7 @@ describe('CleanupLedger 写执行进度快照', () => {
           },
         ],
       }),
+      { pendingCleanup: false },
     );
     expect(second).toHaveLength(1);
     expect(second[0]?.status).toBe('cleaned');

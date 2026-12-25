@@ -205,6 +205,7 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
     .option('--approval-ref <ref>', '写审批引用')
     .option('--by <name>', '确认人（必填，不得代填）')
     .option('--note <text>', '确认备注')
+    .option('--accept-migration', '显式接受迁移草稿（仅用例确认）', false)
     .action(async (taskId: string | undefined, options: AnyOptions) => {
       const json = jsonMode(program);
       try {
@@ -239,6 +240,7 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
             ...(approvalRef ? { approvalRef } : {}),
             by,
             ...(note ? { note } : {}),
+            ...(options.acceptMigration === true ? { acceptMigration: true } : {}),
           },
           context.orchestrator ?? {},
         );

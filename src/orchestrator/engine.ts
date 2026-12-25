@@ -196,6 +196,7 @@ export interface TaskConfirmOptions {
   approvalRef?: string;
   by: string;
   note?: string;
+  acceptMigration?: boolean;
 }
 
 export interface TaskCancelOptions {
@@ -1377,13 +1378,46 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
   return [...new Set(pending)];
 }
 
+function designCompleted(context: RunContext): boolean {
+  return (
+    context.doc.stages.design?.status === 'done' &&
+    context.doc.stages.validate?.status === 'done'
+  );
+}
+
+function planApprovalPending(context: RunContext): string[] {
+  const plan = requirePlan(context);
+  const decision = decidePlanApproval(context.autonomy, plan);
+  if (!decision.required) {
+    return [];
+  }
+  const verification = verifyPlanApproval({
+    projectDir: context.projectDir,
+    taskId: context.doc.task_id,
+    taskDir: context.paths.dir,
+    plan,
+    approvals: context.doc.approvals,
+    requireHuman: true,
+  });
+  return verification.ok ? [] : ['plan'];
+}
+
+/** 进入 READY_TO_EXECUTE 前必须齐全的确认项：设计校验完成、用例非空、计划审批、用例/写审批。 */
+function pendingBeforeExecution(context: RunContext, cases: readonly TestCaseV1[]): string[] {
+  if (!designCompleted(context) || cases.length === 0) {
+    return ['design'];
+  }
+  const pending = [...planApprovalPending(context), ...ensureConfirmations(context, cases)];
+  return [...new Set(pending)];
+}
+
 async function confirmAfterValidation(
   context: RunContext,
   cases: readonly TestCaseV1[],
 ): Promise<string[]> {
   let pending: string[];
   try {
-    pending = ensureConfirmations(context, cases);
+    pending = pendingBeforeExecution(context, cases);
   } catch (error) {
     blockFromError(context, error);
   }
@@ -1519,6 +1553,14 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     setState(context, 'EXECUTING');
   }
   const casesBundle = loadTaskCases(context);
+  if (casesBundle.cases.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '任务没有可执行用例，无法进入执行阶段', {
+        reasonCode: 'gate_failed',
+      }),
+    );
+  }
   const priorRaw = rawCheckpointRecords(context);
   const priorRecords = priorRaw.length > 0 ? loadExecutedRecords(context) : [];
   const priorIds = new Set(priorRaw.map((item) => item.case_id));
@@ -1641,6 +1683,12 @@ async function runJudgeStage(context: RunContext): Promise<void> {
   requirePlan(context);
   const cases = context.cases ?? loadTaskCases(context).cases;
   const records = context.records ?? loadExecutedRecords(context);
+  if (records.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '没有可判定的执行记录', { reasonCode: 'gate_failed' }),
+    );
+  }
   if (context.doc.state !== 'JUDGING') {
     setState(context, 'JUDGING');
   }
@@ -1714,6 +1762,12 @@ async function runDeliverStage(context: RunContext): Promise<void> {
   const cases = context.cases ?? loadTaskCases(context).cases;
   const records = context.records ?? loadExecutedRecords(context);
   const verdicts = context.verdicts ?? loadVerdictFiles(context);
+  if (verdicts.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '交付缺少判定结果', { reasonCode: 'gate_failed' }),
+    );
+  }
   if (context.doc.state !== 'DELIVERING') {
     setState(context, 'DELIVERING');
   }
@@ -1817,7 +1871,26 @@ async function continuePipeline(context: RunContext): Promise<TaskRunOutcome> {
 
 async function handleReadyToExecute(context: RunContext): Promise<TaskRunOutcome> {
   const { cases } = loadTaskCases(context);
-  const pending = ensureConfirmations(context, cases);
+  if (!designCompleted(context)) {
+    const pending = planApprovalPending(context);
+    rememberPending(context, pending);
+    if (pending.length > 0) {
+      markGatePending(context, 'G5', { pending });
+    }
+    setState(
+      context,
+      'AWAITING_CONFIRMATION',
+      pending.length > 0 ? pendingReason(pending) : '等待继续设计与校验',
+    );
+    return buildOutcome(context, { pendingApprovals: pending });
+  }
+  if (cases.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '任务没有用例，无法进入执行阶段', { reasonCode: 'gate_failed' }),
+    );
+  }
+  const pending = pendingBeforeExecution(context, cases);
   if (pending.length > 0) {
     rememberPending(context, pending);
     markGatePending(context, 'G5', { pending });
@@ -1825,6 +1898,10 @@ async function handleReadyToExecute(context: RunContext): Promise<TaskRunOutcome
     return buildOutcome(context, { pendingApprovals: pending });
   }
   rememberPending(context, []);
+  gateRecord(context, 'G5', 'passed', { confirmations: cases.length });
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
   return runExecuteJudgeDeliver(context);
 }
 
@@ -1860,7 +1937,7 @@ async function handleAwaiting(context: RunContext): Promise<TaskRunOutcome> {
     return runExecuteJudgeDeliver(context);
   }
   const { cases } = context.cases ? { cases: context.cases } : loadTaskCases(context);
-  const pending = ensureConfirmations(context, cases);
+  const pending = pendingBeforeExecution(context, cases);
   if (pending.length > 0) {
     rememberPending(context, pending);
     markGatePending(context, 'G5', { pending });
@@ -2269,12 +2346,44 @@ export async function runTaskConfirm(
       upsertApprovalRecord(doc, planApprovalRecord(created));
       confirmationRefs = [created.relative];
       approval = created.approval;
-      rememberPending(context, []);
-      doc.status_reason = '计划已确认，执行 task resume 继续';
-      doc.updated_at = stamp(context);
-      saveTaskDocument(projectDir, doc);
+      let pending: string[];
+      if (designCompleted(context)) {
+        const casesBundle = loadTaskCases(context);
+        pending =
+          casesBundle.cases.length > 0
+            ? pendingBeforeExecution(context, casesBundle.cases)
+            : ['design'];
+      } else {
+        const previous = Array.isArray(doc.pending_approvals) ? doc.pending_approvals : [];
+        pending = previous.filter((item) => item !== 'plan');
+      }
+      rememberPending(context, pending);
+      if (pending.length === 0 && designCompleted(context)) {
+        setState(context, 'READY_TO_EXECUTE', '计划与用例确认齐全，等待执行');
+        gateRecord(context, 'G5', 'passed', { confirmations: 0 });
+        context.doc.updated_at = stamp(context);
+        saveTaskDocument(projectDir, context.doc);
+        writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
+      } else if (pending.length === 0) {
+        doc.status_reason = '计划已确认，执行 task resume 继续';
+        doc.updated_at = stamp(context);
+        saveTaskDocument(projectDir, doc);
+      } else {
+        markGatePending(context, 'G5', { pending });
+        setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
+      }
     } else if (scope === 'cases') {
       const casesBundle = loadTaskCases(context);
+      if (!designCompleted(context) || casesBundle.cases.length === 0) {
+        throw new V1Error('USAGE', '当前任务尚未进入用例确认阶段：设计与静态校验未完成或用例为空', {
+          reasonCode: 'invalid_argument',
+          details: {
+            state: doc.state,
+            design: doc.stages.design?.status,
+            validate: doc.stages.validate?.status,
+          },
+        });
+      }
       const selectedIds = options.all === true
         ? casesBundle.cases.map((candidate) => candidate.id)
         : [...(options.caseIds ?? [])];
@@ -2298,6 +2407,9 @@ export async function runTaskConfirm(
           taskDir,
           caseFile,
           by,
+          ...(options.acceptMigration !== undefined
+            ? { acceptMigration: options.acceptMigration }
+            : {}),
           now: nowFn(),
         });
         upsertApprovalRecord(
@@ -2311,6 +2423,16 @@ export async function runTaskConfirm(
     } else {
       const plan = requirePlan(context);
       const casesBundle = loadTaskCases(context);
+      if (!designCompleted(context) || casesBundle.cases.length === 0) {
+        throw new V1Error('USAGE', '当前任务尚未进入写确认阶段：设计与静态校验未完成或用例为空', {
+          reasonCode: 'invalid_argument',
+          details: {
+            state: doc.state,
+            design: doc.stages.design?.status,
+            validate: doc.stages.validate?.status,
+          },
+        });
+      }
       const created = createWriteApproval({
         project: options.project,
         projectDir,
@@ -2333,7 +2455,11 @@ export async function runTaskConfirm(
     let pending: string[] = [];
     if (scope !== 'plan') {
       const casesBundle = context.cases ? { cases: context.cases } : loadTaskCases(context);
-      pending = ensureConfirmations(context, casesBundle.cases);
+      try {
+        pending = pendingBeforeExecution(context, casesBundle.cases);
+      } catch (error) {
+        blockFromError(context, error);
+      }
       if (pending.length === 0) {
         rememberPending(context, []);
         setState(context, 'READY_TO_EXECUTE');
@@ -2346,6 +2472,8 @@ export async function runTaskConfirm(
         markGatePending(context, 'G5', { pending });
         setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
       }
+    } else if (Array.isArray(doc.pending_approvals)) {
+      pending = doc.pending_approvals;
     }
     return {
       task_id: doc.task_id,
@@ -2353,10 +2481,7 @@ export async function runTaskConfirm(
       confirmation_refs: confirmationRefs,
       approval,
       state: doc.state,
-      next_action:
-        scope === 'plan' || pending.length === 0
-          ? 'continue'
-          : 'confirm',
+      next_action: pending.length === 0 ? 'continue' : 'confirm',
     };
   } finally {
     lock.release();
@@ -2375,6 +2500,20 @@ export async function runTaskCancel(
     const doc = loadTaskDocument(projectDir, options.taskId);
     const paths = taskPaths(projectDir, doc.task_id);
     const ledger = CleanupLedger.load(paths.cleanupLedger);
+    if (doc.state === 'CANCELLED') {
+      const residue = ledger?.residue() ?? [];
+      return {
+        task_id: doc.task_id,
+        state: 'CANCELLED',
+        cleanup: { attempted: false, ok: residue.length === 0, residue },
+      };
+    }
+    if (isTerminalState(doc.state)) {
+      throw new V1Error('USAGE', `任务已处于终态 ${doc.state}，无法取消`, {
+        reasonCode: 'invalid_argument',
+        details: { state: doc.state },
+      });
+    }
     let cleanup: TaskCancelOutcome['cleanup'];
     if (ledger) {
       const recovered = await ledger.cleanupPending(deps.cleanupPendingWrite);
@@ -2386,15 +2525,6 @@ export async function runTaskCancel(
       };
     } else {
       cleanup = { attempted: false, ok: true, residue: [] };
-    }
-    if (doc.state === 'CANCELLED') {
-      return { task_id: doc.task_id, state: 'CANCELLED', cleanup };
-    }
-    if (isTerminalState(doc.state)) {
-      throw new V1Error('USAGE', `任务已处于终态 ${doc.state}，无法取消`, {
-        reasonCode: 'invalid_argument',
-        details: { state: doc.state },
-      });
     }
     const audit = new AuditLog(options.project, `task:${doc.task_id}`);
     audit.record({
