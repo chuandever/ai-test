@@ -625,6 +625,8 @@ function lessonTargetHash(lesson: KnowledgeLessonDoc): string {
   );
   return contentHash({
     ...omitFields(lesson, LESSON_VOLATILE_FIELDS),
+    // active/stale 属核验生命周期状态；retracted 是可人工撤回的语义状态，需参与冲突判定。
+    status: lesson.status === 'retracted' ? 'retracted' : 'active',
     validity,
   });
 }
@@ -1057,7 +1059,7 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
           'legacy_import_unverified',
           ...mapConflictReasons,
         ]);
-        store.saveMap({
+        const nextMap = {
           ...mapDoc,
           updated_at: now,
           stale: {
@@ -1065,7 +1067,9 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             reasons: [...reasonSet],
             marked_at: now,
           },
-        });
+        };
+        delete nextMap.verify_blocked;
+        store.saveMap(nextMap);
       }
       if (recipesTouched) {
         for (const recipe of recipeDocs.values()) {

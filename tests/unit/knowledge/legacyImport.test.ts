@@ -629,6 +629,84 @@ describe('importLegacyKnowledge 旧知识库导入', () => {
     );
   });
 
+  it('人工撤回的经验在改源重导入时保持受保护', () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir, { now: () => new Date(T2) });
+    const lessons = store.readLessons();
+    const gap = lessons.find((lesson) => lesson.legacy_ref === 'gap-1');
+    const permission = lessons.find((lesson) => lesson.legacy_ref === 'permission-read');
+    if (!gap || !permission) {
+      throw new Error('lesson missing');
+    }
+    store.replaceLessons(
+      lessons.map((lesson) =>
+        lesson.lesson_id === gap.lesson_id ? { ...lesson, status: 'retracted' } : lesson,
+      ),
+    );
+    store.upsertLesson({ ...permission, status: 'retracted' });
+    expect(
+      store.readLessons().find((lesson) => lesson.lesson_id === gap.lesson_id)?.status,
+    ).toBe('retracted');
+    expect(
+      store.readLessons().find((lesson) => lesson.lesson_id === permission.lesson_id)?.status,
+    ).toBe('retracted');
+
+    writeJson(dir, 'knowledge/gaps/gap-1.json', {
+      id: 'gap-1',
+      title: '数据缺口 v2',
+      details: {},
+    });
+    writeJson(dir, 'knowledge/permissions/permission-read.json', {
+      id: 'permission-read',
+      title: '权限 v2',
+      details: {},
+    });
+    const rerun = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:40:00.000Z'),
+    });
+    expect(rerun.skipped_conflict).toBe(2);
+    expect(rerun.updated).toBe(0);
+    const after = store.readLessons();
+    expect(after.find((lesson) => lesson.lesson_id === gap.lesson_id)).toMatchObject({
+      status: 'retracted',
+      title: '数据缺口',
+    });
+    expect(
+      after.find((lesson) => lesson.lesson_id === permission.lesson_id),
+    ).toMatchObject({
+      status: 'retracted',
+      title: 'permission-read',
+    });
+  });
+
+  it('地图重导入写回时清除旧的 verify_blocked 标记', async () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir, { now: () => new Date(T2) });
+    const failed = await verifyKnowledgeOnUse(store, { now: new Date(T2) });
+    expect(failed.failed.length).toBeGreaterThan(0);
+    expect(store.readMap()?.verify_blocked?.reasons.length).toBeGreaterThan(0);
+
+    writeJson(dir, 'knowledge/pages/page-articles.json', {
+      id: 'page-articles',
+      title: '文章列表 v4',
+      details: { url_pattern: '/articles' },
+    });
+    const rerun = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:40:00.000Z'),
+    });
+    expect(
+      rerun.sources.find((item) => item.path === 'knowledge/pages/page-articles.json')?.result,
+    ).toBe('updated');
+    const map = store.readMap();
+    expect(map?.verify_blocked).toBeUndefined();
+    expect(map?.stale.is_stale).toBe(true);
+    expect(map?.stale.reasons).toContain('legacy_import_unverified');
+  });
+
   it('replaceLessons 人工修改即使未刷新时间戳仍受冲突保护', () => {
     const dir = buildLegacyProject();
     importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });

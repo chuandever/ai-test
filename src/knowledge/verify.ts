@@ -474,6 +474,8 @@ export async function verifyKnowledgeOnUse(
       }
     }
 
+    // 探测期间被并发写入的资产不回写任何状态（包括 verify_blocked），避免覆盖并发内容；
+    // 调用方必须依据结果的 failed[] 自行阻断复用。
     if (mark && (mapVerification || recipeUpdates.size > 0 || lessonUpdates.size > 0)) {
       if (map && mapVerification && !isChangedDuringVerify(mapVerification.failedReasons)) {
         if (mapVerification.staleReasons.length > 0) {
