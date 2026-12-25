@@ -1,6 +1,6 @@
 import { readJsonFileOptional, writeJsonFile } from '../core/fsx.js';
 import { shortHash8 } from '../contracts/loader.js';
-import type { RunResult } from '../types.js';
+import type { RunResult, WriteActionCleanupContext } from '../types.js';
 import { runCleanupWithRetries } from './retry.js';
 
 export interface LedgerReadback {
@@ -50,6 +50,8 @@ export interface CleanupLedgerEntry {
   residue_reason?: string;
   error?: string;
   at: string;
+  /** 写动作的清理上下文；缺失时恢复只能按 operation/scope 匹配能力。 */
+  cleanup_context?: WriteActionCleanupContext;
 }
 
 export interface CleanupResidue {
@@ -376,7 +378,13 @@ export class CleanupLedger {
           )
         : undefined;
       const cleanupKind: 'cleanup' | 'restore' =
-        cleanupForHandle?.kind === 'restore' ? 'restore' : 'cleanup';
+        cleanupForHandle?.kind === 'restore'
+          ? 'restore'
+          : cleanupForHandle
+            ? 'cleanup'
+            : action.cleanup_context?.kind === 'restore'
+              ? 'restore'
+              : 'cleanup';
       let residue: boolean;
       let cleanup: LedgerCleanup;
       let cleanupRequired: boolean;
@@ -438,6 +446,7 @@ export class CleanupLedger {
         },
         cleanup,
         cleanup_required: cleanupRequired,
+        ...(action.cleanup_context ? { cleanup_context: structuredClone(action.cleanup_context) } : {}),
         status: residue ? 'residue' : cleanup.attempted ? cleanupKind === 'restore' ? 'restored' : 'cleaned' : 'applied',
         residue,
         ...(residue
@@ -572,7 +581,18 @@ export class CleanupLedger {
     );
   }
 
-  private markResidueEntry(ledgerId: string, reason: string): void {
+  private markResidueEntry(
+    ledgerId: string,
+    reason: string,
+    extra: {
+      attempted?: boolean;
+      kind?: 'cleanup' | 'restore';
+      method?: string;
+      url?: string;
+      status?: number;
+      readback?: { passed: boolean; values?: Record<string, unknown> };
+    } = {},
+  ): void {
     const entry = this.records.find((item) => item.ledger_id === ledgerId);
     if (!entry) {
       return;
@@ -582,8 +602,13 @@ export class CleanupLedger {
     entry.residue_reason = reason;
     entry.cleanup = {
       ...entry.cleanup,
-      attempted: false,
+      attempted: extra.attempted === true,
       ok: false,
+      ...(extra.kind ? { kind: extra.kind } : {}),
+      ...(extra.method ? { method: extra.method } : {}),
+      ...(extra.url ? { url: extra.url } : {}),
+      ...(extra.status !== undefined ? { status: extra.status } : {}),
+      ...(extra.readback ? { readback: extra.readback } : {}),
       message: reason,
     };
   }
@@ -594,8 +619,8 @@ export class CleanupLedger {
    */
   async cleanupPending(
     handler?: (entry: CleanupLedgerEntry) =>
-      | Promise<{ ok: boolean; message?: string }>
-      | { ok: boolean; message?: string },
+      | Promise<LedgerCleanupResult>
+      | LedgerCleanupResult,
   ): Promise<{ attempted: boolean; ok: boolean; residue: CleanupResidue[] }> {
     const pending = this.pendingEntries();
     if (pending.length === 0) {
@@ -608,7 +633,7 @@ export class CleanupLedger {
       return { attempted: false, ok: false, residue: this.residue() };
     }
     for (const entry of pending) {
-      let outcome: { ok: boolean; message?: string };
+      let outcome: LedgerCleanupResult;
       try {
         outcome = await handler(structuredClone(entry));
       } catch (error) {
@@ -617,17 +642,31 @@ export class CleanupLedger {
       if (outcome.ok) {
         const current = this.records.find((item) => item.ledger_id === entry.ledger_id);
         if (current) {
-          current.status = current.cleanup.kind === 'restore' ? 'restored' : 'cleaned';
+          const kind = outcome.kind ?? current.cleanup.kind;
+          current.status = kind === 'restore' ? 'restored' : 'cleaned';
           current.residue = false;
+          delete current.residue_reason;
           current.cleanup = {
             ...current.cleanup,
             attempted: true,
             ok: true,
+            kind,
+            ...(outcome.method ? { method: outcome.method } : {}),
+            ...(outcome.url ? { url: outcome.url } : {}),
+            ...(outcome.status !== undefined ? { status: outcome.status } : {}),
+            ...(outcome.readback ? { readback: outcome.readback } : {}),
             message: outcome.message ?? '恢复清理完成',
           };
         }
       } else {
-        this.markResidueEntry(entry.ledger_id, outcome.message ?? '恢复清理失败');
+        this.markResidueEntry(entry.ledger_id, outcome.message ?? '恢复清理失败', {
+          attempted: true,
+          ...(outcome.kind ? { kind: outcome.kind } : {}),
+          ...(outcome.method ? { method: outcome.method } : {}),
+          ...(outcome.url ? { url: outcome.url } : {}),
+          ...(outcome.status !== undefined ? { status: outcome.status } : {}),
+          ...(outcome.readback ? { readback: outcome.readback } : {}),
+        });
       }
     }
     return { attempted: true, ok: this.residue().length === 0, residue: this.residue() };
