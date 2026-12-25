@@ -22,8 +22,8 @@
 
 | # | 外部依赖 | 探测时刻（UTC） | 探测方式 | 读数摘要 | 结论 | 缺口 owner | 最晚定版点 | 不可判时处置 |
 |---|---|---|---|---|---|---|---|---|
-| D1 | 代码仓库（`github.com/chuandever/ai-test`） | 05:58:27Z（ls-remote）；05:58:57Z（隔离克隆与检视） | `git ls-remote`；只读克隆到隔离目录后 `git log` / `git tag` / `git rev-parse` / `git ls-tree` / `docs/` 清单 | 可达（public，无需凭据读取）；`main=9044c27…`（2026-12-25T05:52:52Z，"docs: 清理迭代记录中的内部任务编号"）；`tag v0.6.0`（annotated `6740cbd…`）→ commit `6a22b5d…`（05:52:13Z）；源码 v0.6.0 导入提交 `f679a12`；`docs/` 含 design/brain/validation/iteration，无 `docs/contracts/`；凭据文件 `~/.config/aitest-github-token` 存在且权限 0600（未读取内容） | **可用（Ready）**；正式结论已回填（AE-1880 验收通过，D-015） | P0-3（AE-1880） | P1 建根分支/派发编码前（T1 开工前）；契约冻结不依赖 | 回退到版本化源码包 + git bundle + sha256 交付方式，P1 分支/评审改用交付包 + patch（适配卡 #9 备选）；契约不变 |
-| D2 | Brain 调用端点 / 凭据（`aitest-brain`，agent id `d26cdc67-4caf-403b-a3fc-8b1f45957212`） | 05:58:57Z | `multica agent get <id>`；`multica agent --help`；环境变量**名称**扫描；P0-4（AE-1881）状态与评论检查；未实际触发 agent run | agent 存在（model `deepseek-v4.1-flash-1214`、runtime_id `3b2c09aa-4a22-4ca7-99ff-847e50c4ca66`、runtime_bound=true、runtime_mode=local、visibility=private、status=idle、mcp_config=null）；instructions 1084 字、含"不调用任何工具"、无项目/团队/环境名词命中；CLI 无 agent invoke/run 子命令；未发现 `AITEST_BRAIN_*` 或 Brain token/base_url 环境变量；`~/.config/aitest-github-token` 仅为 GitHub 凭据；P0-4 `in_progress`、尚无评论/结论 | **部分就绪**：agent 存在且指令通用；**调用端点与凭据未定**（P0-4 在途） | P0-4（AE-1881）；DevOps 配合凭据注入（如需） | P1-T1 Brain 适配器验收前给出调用方式；**真实联调最晚 S4 前**；G1 冻结不依赖 | 用 `mock` 后端 + 录制夹具完成 P1 单测/集成；桥接按 stdin/stdout 单 JSON 契约 + fake bridge 验证；`http` 后端按 `api-contract.md` §4.5 用本地 stub 验证；真实调用推迟 S4；若最终无法提供凭据/资源，按父 issue 升级用户，外层契约不变 |
+| D1 | 代码仓库（`github.com/chuandever/ai-test`） | 05:58:27Z（ls-remote）；05:58:57Z（隔离克隆与检视） | `git ls-remote`；只读克隆到隔离目录后 `git log` / `git tag` / `git rev-parse` / `git ls-tree` / `docs/` 清单 | 可达（public，无需凭据读取）；`main=9044c27…`（2026-12-25T05:52:52Z，"docs: 清理迭代记录中的内部任务编号"）；`tag v0.6.0`（annotated `6740cbd…`）→ commit `6a22b5d…`（05:52:13Z）；源码 v0.6.0 导入提交 `f679a12`；`docs/` 含 design/brain/validation/iteration，无 `docs/contracts/`；运行时本地凭据文件存在且权限 0600（未读取内容） | **可用（Ready）**；正式结论已回填（AE-1880 验收通过，D-015） | P0-3（AE-1880） | P1 建根分支/派发编码前（T1 开工前）；契约冻结不依赖 | 回退到版本化源码包 + git bundle + sha256 交付方式，P1 分支/评审改用交付包 + patch（适配卡 #9 备选）；契约不变 |
+| D2 | Brain 调用端点 / 凭据（`aitest-brain`，agent id `d26cdc67-4caf-403b-a3fc-8b1f45957212`） | 05:58:57Z | `multica agent get <id>`；`multica agent --help`；环境变量**名称**扫描；P0-4（AE-1881）状态与评论检查；未实际触发 agent run | agent 存在（model `deepseek-v4.1-flash-1214`、runtime_id `3b2c09aa-4a22-4ca7-99ff-847e50c4ca66`、runtime_bound=true、runtime_mode=local、visibility=private、status=idle、mcp_config=null）；instructions 1084 字、含"不调用任何工具"、无项目/团队/环境名词命中；CLI 无 agent invoke/run 子命令；未发现 `AITEST_BRAIN_*` 或 Brain token/base_url 环境变量；运行时本地凭据文件仅为 GitHub 凭据；P0-4 `in_progress`、尚无评论/结论 | **部分就绪**：agent 存在且指令通用；**调用端点与凭据未定**（P0-4 在途） | P0-4（AE-1881）；DevOps 配合凭据注入（如需） | P1-T1 Brain 适配器验收前给出调用方式；**真实联调最晚 S4 前**；G1 冻结不依赖 | 用 `mock` 后端 + 录制夹具完成 P1 单测/集成；桥接按 stdin/stdout 单 JSON 契约 + fake bridge 验证；`http` 后端按 `api-contract.md` §4.5 用本地 stub 验证；真实调用推迟 S4；若最终无法提供凭据/资源，按父 issue 升级用户，外层契约不变 |
 | D3 | RealWorld 验证环境（`gothinkster/realworld` 本地实例） | 05:58:57Z | `timeout 20 git ls-remote https://github.com/gothinkster/realworld`；`ss -ltn` 检查 3000/4173/8080；本地目录检查；P0-2（AE-1879）状态与评论检查 | 上游 git 可达（`HEAD=4248dbe042138a357578c15a655a38c12abba353`，多分支返回）；未克隆/未构建/未启动；本机 3000/4173/8080 无监听；无本地 realworld/conduit 目录；P0-2 状态 `todo`、无评论；版本锁定/一键起停/数据重置/账号角色/埋雷与评估脚本均未产出 | 上游可达；**本地环境未就绪**（P0-2 在途） | P0-2（AE-1879） | P1 编码启动前至少锁定选型与版本；**P1 A1/A2 验收前必须就绪**；G1 冻结不依赖 | 首选按 P0-2 任务书改用备选（Spring PetClinic、Memos）并记录原因；仍不可用则开发期降级到仓库内 `examples/demo-app` 夹具，但**不替代 A1/A2 正式验收**，正式验收缺口上报拆解员并按父 issue 升级用户 |
 
 ---
@@ -58,7 +58,7 @@ docs/ 文件：README.md、brain/aitest-brain.md、design/aitest-v1.md、
 
 读数与说明：
 
-- 仓库为 public，读取无需凭据；本机存在 `~/.config/aitest-github-token`（`0600`，40 字节），本次**未读取、未输出**，`git` 也不依赖它。
+- 仓库为 public，读取无需凭据；本机存在运行时本地凭据文件（`0600`，40 字节），本次**未读取、未输出**，`git` 也不依赖它。
 - **版本锚口径差异（需 P0-3 回填确认）**：拆解员/用户描述为「`main = 9044c27`、tag `v0.6.0`」；实测 tag `v0.6.0` 为 annotated tag，指向 `6a22b5d`（文档导入提交），而 `main` 已前移到 `9044c27`（清理内部任务编号）。建议明确：工程开发基线 = `main@9044c27d40a74531d8ec096698eb13e3c2490db9`；发布锚 = `v0.6.0@6a22b5d21c509f99e71717f0bbd09676c90e71df`；源码 v0.6.0 导入 = `f679a12`。本契约的源码事实引用仍以附件源码包 SHA-256 `5b2e43da…` 为准（内容对应 v0.6.0 源码，777 单测基线待 P0-3 正式回填）。
 - 仓库 `docs/` 当前只有设计基线/大脑指令/验证方案/迭代记录；**无 `docs/contracts/`**，P1/DevOps 可在根分支创建 `docs/contracts/contract-v1/` 归档本交付包（建议路径与版本锚见 §4）。
 - P0-3 已记录：public 仓库中 `examples/r3-cases/` 与 `CHANGELOG.md` 残留旧项目类名/历史表述需清理（P0-3 评论 05:53:09Z），属 P0-3 范围，不影响本契约（示例/测试允许，内核文档需清理）。
@@ -77,7 +77,7 @@ multica agent --help      -> 子命令：archive/avatar/copy/create/env/get/list
                              无 invoke / run / message / chat 子命令
 env | cut -d= -f1 | grep -iE 'brain|aitest|multica|openai|anthropic|api_key|token'
   -> 仅当前运行时通用变量（MULTICA_*, ANTHROPIC_* 等）；无 AITEST_BRAIN_*、无 Brain 专用 token/base_url
-ls -la ~/.config/aitest-github-token  -> 存在，0600（GitHub 凭据，非 Brain 凭据；未读取）
+ls -la <运行时本地凭据文件>  -> 存在，0600（GitHub 凭据，非 Brain 凭据；未读取）
 P0-4（AE-1881）状态：in_progress；评论：无（05:59:00Z 检查）
 ```
 
@@ -98,7 +98,7 @@ timeout 20 git ls-remote https://github.com/gothinkster/realworld | head -5
   e8b0258b13879dcb91afd7f9880447fe02a48654  refs/heads/feat/codeflow-publisher
   ...（其余分支略）
 ss -ltn | grep -E ':(3000|4173|8080)\b'  -> 无输出（无本地服务）
-ls -d /home/ubuntu/*realworld* /home/ubuntu/*conduit* -> 无
+宿主本地目录检查（realworld / conduit）-> 无
 P0-2（AE-1879）状态：todo；评论：无（05:59:00Z 检查）
 ```
 

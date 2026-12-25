@@ -27,7 +27,11 @@
     },
     {
       "file": "external-dependencies.md",
-      "document_revision": "rev 11"
+      "document_revision": "rev 11",
+      "redactions": [
+        "运行时本地凭据路径 → 运行时本地凭据文件",
+        "宿主本地目录示例 → 通用描述"
+      ]
     }
   ],
   "files": [
@@ -48,13 +52,13 @@
     },
     {
       "path": "docs/contracts/contract-v1/external-dependencies.md",
-      "sha256": "2eaddc240921235333b5117e884a42fad7d4e97a53e9c4cecd0667446867c43d",
-      "bytes": 20182
+      "sha256": "8be41e4a869fea39bf2441bd84d8163608af4a91ac9553f3b5f13b69d630ec4d",
+      "bytes": 20149
     },
     {
       "path": "docs/contracts/contract-v1/README.md",
-      "sha256": "56b2921674e08ba43b24677a2b5ea49d827bad021308d80d09a14c67a269c604",
-      "bytes": 2186
+      "sha256": "54395dbaa64c208a8479b9ef6fcefaad6586c1335f55ba2391f228f578ed84d9",
+      "bytes": 2303
     },
     {
       "path": "schemas/v1/brain-request.schema.json",

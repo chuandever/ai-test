@@ -21,7 +21,7 @@
 | `MANIFEST.json` | 归档文档、仓库根 `schemas/v1/` 与 `examples/` 的 SHA-256 清单 |
 | `README.md` | 本索引 |
 
-归档时修正 `design.md` 两处文字勘误：`claim` 生成用例 → `generated` 生成用例；`19 个 Schema` → `20 个 Schema`。两处均不改变 `contract-v1` 语义与冻结状态。
+归档时修正 `design.md` 两处文字勘误：`claim` 生成用例 → `generated` 生成用例；`19 个 Schema` → `20 个 Schema`。`external-dependencies.md` 的运行时本地凭据路径与宿主本地目录示例已脱敏为通用描述。上述调整均不改变 `contract-v1` 语义与冻结状态。
 
 ## 校验
 
