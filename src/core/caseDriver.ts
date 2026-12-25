@@ -1050,37 +1050,96 @@ export class PlaywrightCaseDriver implements CaseDriver {
     }
   }
 
+  async attribute(selector: string, name: string): Promise<string | null> {
+    try {
+      const locator = this.session.page.locator(selector).first();
+      if ((await locator.count()) === 0) {
+        return null;
+      }
+      return await locator.getAttribute(name).catch(() => null);
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * 读取整列序列；声明 page_size 与 next_selector 时逐页读取并合并。
-   * 翻页只在单元格集合确实变化后推进，避免“点了没变”被当成新一页重复计数。
+   * 通用逐页采集：按页收集元素并在翻页后确认读数变化。
+   * 翻页控件缺失、点击无变化、达到页数上限、空页或返回首页失败都会标记完整性异常，
+   * 由调用方写入读数并拒绝判通过。
    */
-  async readSeries(input: SeriesReadInput): Promise<SeriesReadOutcome> {
+  private async collectPages<T>(options: {
+    collect: () => Promise<T[]>;
+    signature: (items: T[]) => string;
+    next_selector?: string;
+    prev_selector?: string;
+    total_selector?: string;
+    page_size?: number;
+    max_pages?: number;
+  }): Promise<{
+    pagesData: T[][];
+    pages: number;
+    rows_per_page: number[];
+    total_observed?: number;
+    total_mismatch?: boolean;
+    pagination_incomplete?: boolean;
+    pagination_stop_reason?: string;
+    page_size_mismatch?: boolean;
+  }> {
     const page = this.session.page;
-    const collect = async (): Promise<string[]> => page.locator(input.selector).allInnerTexts();
-    const maxPages = input.max_pages ?? 50;
-    const rows: SeriesReadOutcome['rows'] = [];
+    const readTotal = async (): Promise<number | undefined> => {
+      if (!options.total_selector) {
+        return undefined;
+      }
+      const text = await page
+        .locator(options.total_selector)
+        .first()
+        .innerText()
+        .catch(() => '');
+      const digits = text.replace(/[^\d]/g, '');
+      if (!digits) {
+        return undefined;
+      }
+      const total = Number(digits);
+      return Number.isFinite(total) ? total : undefined;
+    };
+    const waitForChange = async (before: string): Promise<boolean> => {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (options.signature(await options.collect()) !== before) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const maxPages = options.max_pages ?? 50;
+    const pagesData: T[][] = [];
     const rowsPerPage: number[] = [];
-    let pageIndex = 1;
     let pages = 0;
+    let paginationIncomplete: boolean | undefined;
+    let stopReason: string | undefined;
+    let totalObserved = await readTotal();
+    const paginate = Boolean(options.next_selector && options.page_size);
+    const totalRead = (): number => pagesData.reduce((sum, items) => sum + items.length, 0);
     for (;;) {
-      const texts = await collect();
-      rowsPerPage.push(texts.length);
-      for (const raw of texts) {
-        rows.push({ index: rows.length + 1, page: pageIndex, raw });
-      }
+      const collected = await options.collect();
+      rowsPerPage.push(collected.length);
+      pagesData.push(collected);
       pages += 1;
-      if (!input.next_selector || !input.page_size || pages >= maxPages) {
+      if (!paginate) {
         break;
       }
-      if (texts.length === 0) {
-        break;
-      }
-      const next = page.locator(input.next_selector).first();
+      const next = page.locator(options.next_selector as string).first();
       if ((await next.count()) === 0) {
+        stopReason = 'next_missing';
+        if (totalObserved !== undefined && totalObserved === totalRead()) {
+          break;
+        }
+        paginationIncomplete = true;
         break;
       }
       const disabled = await next
         .evaluate((element) => {
+          /* v8 ignore start -- 回调在浏览器页面上下文执行，Node 端覆盖率无法采集 */
           const node = element as HTMLButtonElement;
           return (
             node.disabled === true ||
@@ -1088,76 +1147,164 @@ export class PlaywrightCaseDriver implements CaseDriver {
             element.classList.contains('disabled') ||
             element.classList.contains('ant4-pagination-disabled')
           );
+          /* v8 ignore stop */
         })
         .catch(() => false);
       if (disabled) {
+        stopReason = 'done';
         break;
       }
-      const before = texts.join('\u0001');
+      if (pages >= maxPages) {
+        stopReason = 'max_pages';
+        paginationIncomplete = true;
+        break;
+      }
+      if (collected.length === 0) {
+        stopReason = 'empty';
+        if (totalObserved === undefined || totalObserved !== totalRead()) {
+          paginationIncomplete = true;
+        }
+        break;
+      }
+      const before = options.signature(collected);
       await next.click({ timeout: 3_000 }).catch(() => undefined);
-      let changed = false;
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        const current = await collect();
-        if (current.join('\u0001') !== before) {
-          changed = true;
+      if (!(await waitForChange(before))) {
+        stopReason = 'no_change';
+        paginationIncomplete = true;
+        break;
+      }
+    }
+    if (paginate && pages > 1 && options.prev_selector && !paginationIncomplete) {
+      const prev = page.locator(options.prev_selector).first();
+      let restored = true;
+      for (let back = 1; back < pages; back += 1) {
+        if ((await prev.count()) === 0) {
+          restored = false;
+          break;
+        }
+        const before = options.signature(await options.collect());
+        await prev.click({ timeout: 3_000 }).catch(() => undefined);
+        if (!(await waitForChange(before))) {
+          restored = false;
           break;
         }
       }
-      if (!changed) {
-        break;
+      if (!restored) {
+        stopReason = 'restore_failed';
+        paginationIncomplete = true;
       }
-      pageIndex += 1;
     }
-    let totalObserved: number | undefined;
-    let totalMismatch: boolean | undefined;
-    if (input.total_selector) {
-      const text = await page
-        .locator(input.total_selector)
-        .first()
-        .innerText()
-        .catch(() => '');
-      const digits = text.replace(/[^\d]/g, '');
-      if (digits) {
-        totalObserved = Number(digits);
-        if (Number.isFinite(totalObserved) && input.page_size && totalObserved !== rows.length) {
-          totalMismatch = true;
-        }
+    if (totalObserved === undefined && options.total_selector) {
+      totalObserved = await readTotal();
+    }
+    const totalMismatch =
+      totalObserved !== undefined && totalObserved !== totalRead() ? true : undefined;
+    let pageSizeMismatch: boolean | undefined;
+    if (options.page_size && rowsPerPage.length > 0) {
+      const first = rowsPerPage[0] ?? 0;
+      if (first > options.page_size) {
+        pageSizeMismatch = true;
+      } else if (
+        rowsPerPage.length > 1 &&
+        rowsPerPage.slice(0, -1).some((count) => count !== options.page_size)
+      ) {
+        pageSizeMismatch = true;
       }
     }
     return {
-      rows,
+      pagesData,
       pages,
       rows_per_page: rowsPerPage,
-      ...(input.page_size !== undefined ? { page_size: input.page_size } : {}),
       ...(totalObserved !== undefined ? { total_observed: totalObserved } : {}),
       ...(totalMismatch ? { total_mismatch: true } : {}),
+      ...(paginationIncomplete ? { pagination_incomplete: true } : {}),
+      ...(stopReason ? { pagination_stop_reason: stopReason } : {}),
+      ...(pageSizeMismatch ? { page_size_mismatch: true } : {}),
+    };
+  }
+
+  /** 读取整列序列；声明 page_size 与 next_selector 时逐页读取并合并。 */
+  async readSeries(input: SeriesReadInput): Promise<SeriesReadOutcome> {
+    const page = this.session.page;
+    const outcome = await this.collectPages<string>({
+      collect: async () => page.locator(input.selector).allInnerTexts(),
+      signature: (texts) => texts.join('\u0001'),
+      ...(input.next_selector ? { next_selector: input.next_selector } : {}),
+      ...(input.prev_selector ? { prev_selector: input.prev_selector } : {}),
+      ...(input.total_selector ? { total_selector: input.total_selector } : {}),
+      ...(input.page_size !== undefined ? { page_size: input.page_size } : {}),
+      ...(input.max_pages !== undefined ? { max_pages: input.max_pages } : {}),
+    });
+    const rows: SeriesReadOutcome['rows'] = [];
+    outcome.pagesData.forEach((texts, pageOffset) => {
+      for (const raw of texts) {
+        rows.push({ index: rows.length + 1, page: pageOffset + 1, raw });
+      }
+    });
+    return {
+      rows,
+      pages: outcome.pages,
+      rows_per_page: outcome.rows_per_page,
+      ...(input.page_size !== undefined ? { page_size: input.page_size } : {}),
+      ...(outcome.total_observed !== undefined ? { total_observed: outcome.total_observed } : {}),
+      ...(outcome.total_mismatch ? { total_mismatch: true } : {}),
+      ...(outcome.pagination_incomplete ? { pagination_incomplete: true } : {}),
+      ...(outcome.pagination_stop_reason
+        ? { pagination_stop_reason: outcome.pagination_stop_reason }
+        : {}),
+      ...(outcome.page_size_mismatch ? { page_size_mismatch: true } : {}),
     };
   }
 
   /** 按行读取图标格数；格数在行作用域内计数，避免跨行合并。 */
   async readRowPatterns(input: RowPatternInput): Promise<RowPatternOutcome> {
     const page = this.session.page;
-    const rows = page.locator(input.row_selector);
-    const count = await rows.count();
+    const collect = async (): Promise<RowPatternOutcome['rows']> => {
+      const rows = page.locator(input.row_selector);
+      const count = await rows.count();
+      const collected: RowPatternOutcome['rows'] = [];
+      for (let index = 0; index < count; index += 1) {
+        const row = rows.nth(index);
+        const segments = await row.locator(input.cell_selector).count();
+        const label = input.label_selector
+          ? await row
+              .locator(input.label_selector)
+              .first()
+              .innerText()
+              .catch(() => '')
+          : '';
+        collected.push({ index: index + 1, label: label.trim(), segments });
+      }
+      return collected;
+    };
+    const outcome = await this.collectPages<RowPatternOutcome['rows'][number]>({
+      collect,
+      signature: (items) => items.map((row) => `${row.label}|${row.segments}`).join('\u0001'),
+      ...(input.next_selector ? { next_selector: input.next_selector } : {}),
+      ...(input.prev_selector ? { prev_selector: input.prev_selector } : {}),
+      ...(input.total_selector ? { total_selector: input.total_selector } : {}),
+      ...(input.page_size !== undefined ? { page_size: input.page_size } : {}),
+      ...(input.max_pages !== undefined ? { max_pages: input.max_pages } : {}),
+    });
     const result: RowPatternOutcome['rows'] = [];
-    for (let index = 0; index < count; index += 1) {
-      const row = rows.nth(index);
-      const segments = await row.locator(input.cell_selector).count();
-      const label = input.label_selector
-        ? await row
-            .locator(input.label_selector)
-            .first()
-            .innerText()
-            .catch(() => '')
-        : '';
-      result.push({
-        index: index + 1,
-        label: label.trim(),
-        segments,
-      });
-    }
-    return { rows: result };
+    outcome.pagesData.forEach((items, pageOffset) => {
+      for (const row of items) {
+        result.push({ ...row, index: result.length + 1, page: pageOffset + 1 });
+      }
+    });
+    return {
+      rows: result,
+      pages: outcome.pages,
+      rows_per_page: outcome.rows_per_page,
+      ...(input.page_size !== undefined ? { page_size: input.page_size } : {}),
+      ...(outcome.total_observed !== undefined ? { total_observed: outcome.total_observed } : {}),
+      ...(outcome.total_mismatch ? { total_mismatch: true } : {}),
+      ...(outcome.pagination_incomplete ? { pagination_incomplete: true } : {}),
+      ...(outcome.pagination_stop_reason
+        ? { pagination_stop_reason: outcome.pagination_stop_reason }
+        : {}),
+      ...(outcome.page_size_mismatch ? { page_size_mismatch: true } : {}),
+    };
   }
 
   requestCount(matcher: ResponseMatcher, window?: ResponseWindow): number | undefined {

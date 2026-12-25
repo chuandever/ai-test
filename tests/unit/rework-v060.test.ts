@@ -3,7 +3,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { parseCaseDefinition, runCase } from '../../src/core/caseRunner.js';
+import { loadCaseFile, parseCaseDefinition, runCase } from '../../src/core/caseRunner.js';
+import { NetworkRecorder } from '../../src/core/networkCapture.js';
 import type { CaseDefinition, LoadedProject } from '../../src/types.js';
 import { cleanup, createTestProject, FakeCaseDriver } from '../helpers.js';
 
@@ -575,12 +576,17 @@ describe('行内图标格数判定', () => {
         rows: [
           { index: 1, label: '高', segments: 3 },
           { index: 2, label: '中', segments: 2 },
-          { index: 3, label: '未标注', segments: 0 },
+          { index: 3, label: '低', segments: 1 },
+          { index: 4, label: '未标注', segments: 0 },
         ],
       },
     });
     expect(result.status).toBe('passed');
-    expect(result.steps[0].readback).toMatchObject({ unknown_rows: [{ index: 3, label: '未标注' }] });
+    expect(result.steps[0].readback).toMatchObject({
+      known_rows: 3,
+      missing_tiers: [],
+      unknown_rows: [{ index: 4, label: '未标注' }],
+    });
   });
 
   it('格数与档位不一致时失败', async () => {
@@ -827,18 +833,33 @@ describe('读数异常的收口', () => {
         { id: 'second', action: 'assert_series_order', selector: '.v', order: 'desc', compare_to: 'first' },
       ],
     }, {
-      series: {
-        rows: [
-          { index: 1, page: 1, raw: '3' },
-          { index: 2, page: 1, raw: '2' },
-          { index: 3, page: 1, raw: '1' },
-        ],
-        pages: 1,
-        rows_per_page: [3],
-      },
+      seriesSequence: [
+        {
+          rows: [
+            { index: 1, page: 1, raw: '3' },
+            { index: 2, page: 1, raw: '2' },
+            { index: 3, page: 1, raw: '1' },
+          ],
+          pages: 1,
+          rows_per_page: [3],
+        },
+        {
+          rows: [
+            { index: 1, page: 1, raw: '3' },
+            { index: 2, page: 1, raw: '2' },
+            { index: 3, page: 1, raw: '2' },
+          ],
+          pages: 1,
+          rows_per_page: [3],
+        },
+      ],
     });
-    // 同一驱动返回同一序列，same_multiset 成立；用不同驱动才能造不一致，这里只验证通过路径。
-    expect(mismatch.result.status).toBe('passed');
+    expect(mismatch.result.status).toBe('failed');
+    expect(mismatch.result.steps[1].assertions[0]).toMatchObject({
+      kind: 'seriesCompare',
+      passed: false,
+    });
+    expect(mismatch.result.steps[1].assertions[0].actual).toMatch(/多重集不一致/);
   });
 });
 
@@ -936,5 +957,854 @@ describe('账号来源的其他引用形态', () => {
     }, {}, { project: target });
     expect(result.status).toBe('blocked');
     expect(result.blockers[0]).toMatchObject({ category: 'data', reason_code: 'data_missing_account' });
+  });
+});
+
+function seriesOutcome(values: string[]) {
+  return {
+    rows: values.map((raw, index) => ({ index: index + 1, page: 1, raw })),
+    pages: 1,
+    rows_per_page: [values.length],
+  };
+}
+
+describe('图标行模式：空标签与档位覆盖', () => {
+  it('全部行标签为空时按能力缺失收口，不得全部落入未知档放行', async () => {
+    const { result } = await execute({
+      id: 'icons-empty-labels',
+      title: '空标签',
+      expected_items: [
+        { id: 'e-icons', description: '图标格数与档位一致', criterion: 'machine', step_ids: ['icons'] },
+      ],
+      steps: [
+        {
+          id: 'icons',
+          action: 'assert_row_pattern',
+          row_selector: 'tr.row',
+          cell_selector: '.seg.on',
+          label_selector: 'td .label',
+          expected_tiers: { 高: 3, 中: 2, 低: 1 },
+          unknown: 'exclude',
+        },
+      ],
+    }, {
+      rowPatterns: {
+        rows: [
+          { index: 1, label: '', segments: 0 },
+          { index: 2, label: '', segments: 1 },
+        ],
+      },
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'capability_missing:icon_segment_read',
+    });
+    expect(result.steps[0].readback).toMatchObject({ readable_labels: 0, known_rows: 0 });
+  });
+
+  it('缺少任一预期档位时失败，不因已知行格数正确而通过', async () => {
+    const { result } = await execute({
+      id: 'icons-missing-tier',
+      title: '缺档',
+      steps: [
+        {
+          id: 'icons',
+          action: 'assert_row_pattern',
+          row_selector: 'tr.row',
+          cell_selector: '.seg.on',
+          label_selector: 'td .label',
+          expected_tiers: { 高: 3, 中: 2, 低: 1 },
+        },
+      ],
+    }, {
+      rowPatterns: {
+        rows: [
+          { index: 1, label: '高', segments: 3 },
+          { index: 2, label: '中', segments: 2 },
+        ],
+      },
+    });
+    expect(result.status).toBe('failed');
+    const presence = result.steps[0].assertions.find((item) => item.kind === 'rowTierPresence');
+    expect(presence).toMatchObject({ passed: false });
+    expect(presence?.actual).toMatch(/缺少档位：低/);
+    expect(result.steps[0].readback).toMatchObject({ missing_tiers: ['低'] });
+  });
+
+  it('格数与档位不一致时仍失败并记录已知档数量', async () => {
+    const { result } = await execute({
+      id: 'icons-mismatch',
+      title: '格数不符',
+      steps: [
+        {
+          id: 'icons',
+          action: 'assert_row_pattern',
+          row_selector: 'tr.row',
+          cell_selector: '.seg.on',
+          label_selector: 'td .label',
+          expected_tiers: { 高: 3, 中: 2, 低: 1 },
+        },
+      ],
+    }, {
+      rowPatterns: {
+        rows: [
+          { index: 1, label: '高', segments: 3 },
+          { index: 2, label: '中', segments: 2 },
+          { index: 3, label: '低', segments: 2 },
+        ],
+      },
+    });
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].assertions.find((item) => item.kind === 'rowIconPattern')).toMatchObject({
+      passed: false,
+    });
+  });
+});
+
+describe('序列未知档与 aria-sort 证据', () => {
+  it('0 与空串按 unknown_values 归为未知档并单列位置', async () => {
+    const { result } = await execute({
+      id: 'series-unknown-zero-blank',
+      title: '未知档 0 与空串',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.conf',
+          order: 'non-decreasing',
+          unknown: 'exclude',
+          unknown_values: ['0', ''],
+          value_map: { 高: 3, 中: 2, 低: 1 },
+        },
+      ],
+    }, { series: seriesOutcome(['低', '0', '', '高']) });
+    expect(result.status).toBe('passed');
+    const readback = result.steps[0].readback as Record<string, unknown>;
+    expect(readback).toMatchObject({
+      known_count: 2,
+      unknowns: { count: 2, positions: [2, 3] },
+    });
+    const entries = readback.series as Array<Record<string, unknown>>;
+    expect(entries[1]).toMatchObject({ raw: '0', kind: 'unknown' });
+    expect(entries[1].value).toBeUndefined();
+    expect(entries[2]).toMatchObject({ raw: '', kind: 'unknown' });
+  });
+
+  it('未知档声明优先于空值，空串不会被 nulls: exclude 静默剔除', async () => {
+    const { result } = await execute({
+      id: 'series-unknown-blank-null',
+      title: '空串未知档',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.conf',
+          order: 'non-decreasing',
+          nulls: 'exclude',
+          unknown: 'exclude',
+          unknown_values: ['', '0'],
+          value_map: { 高: 3, 中: 2, 低: 1 },
+        },
+      ],
+    }, { series: seriesOutcome(['低', '', '高']) });
+    expect(result.status).toBe('passed');
+    expect(result.steps[0].readback).toMatchObject({
+      nulls: { count: 0, positions: [] },
+      unknowns: { count: 1, positions: [2] },
+    });
+  });
+
+  it('未知档 0 在 unknown: fail 下直接失败', async () => {
+    const { result } = await execute({
+      id: 'series-unknown-fail-zero',
+      title: '未知档失败',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.conf',
+          order: 'non-increasing',
+          unknown: 'fail',
+          unknown_values: ['0'],
+          value_map: { 高: 3, 中: 2, 低: 1 },
+        },
+      ],
+    }, { series: seriesOutcome(['高', '0', '中']) });
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].assertions[0].actual).toMatch(/未知档不能参与顺序判定/);
+  });
+
+  it('序列合格但 aria-sort 相反时判失败并同时写入序列与 aria-sort 证据', async () => {
+    const { result } = await execute({
+      id: 'series-aria-mismatch',
+      title: 'aria-sort 矛盾',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'non-decreasing',
+          aria_sort_selector: 'th.aging',
+          aria_sort: 'ascending',
+        },
+      ],
+    }, {
+      series: seriesOutcome(['0.1', '0.2', '0.3']),
+      attributes: { 'th.aging': 'descending' },
+    });
+    expect(result.status).toBe('failed');
+    const order = result.steps[0].assertions.find((item) => item.kind === 'seriesOrder');
+    const aria = result.steps[0].assertions.find((item) => item.kind === 'seriesAriaSort');
+    expect(order).toMatchObject({ passed: true });
+    expect(aria).toMatchObject({ passed: false });
+    expect(aria?.actual).toMatch(/aria-sort=descending/);
+    expect(aria?.actual).toMatch(/序列：/);
+    expect(result.steps[0].readback).toMatchObject({ aria_sort: 'descending' });
+  });
+
+  it('声明 aria_sort 但未读取到属性时按排序证据缺失收口，不得判通过', async () => {
+    const { result } = await execute({
+      id: 'series-aria-missing',
+      title: 'aria-sort 缺失',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'non-increasing',
+          aria_sort_selector: 'th.aging',
+          aria_sort: 'descending',
+        },
+      ],
+    }, { series: seriesOutcome(['0.3', '0.2', '0.1']), attributes: { 'th.aging': null } });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'sort_evidence_missing',
+    });
+    expect(result.steps[0].readback).toMatchObject({ aria_sort: null, unverified: true });
+  });
+
+  it('require_sort_evidence 在无 URL 排序参数且无 aria-sort 时不得判通过', async () => {
+    const missing = await execute({
+      id: 'series-no-sort-evidence',
+      title: '无排序证据',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'non-increasing',
+          require_sort_evidence: true,
+        },
+      ],
+    }, { series: seriesOutcome(['0.3', '0.2', '0.1']) });
+    expect(missing.result.status).toBe('blocked');
+    expect(missing.result.blockers[0].reason_code).toBe('sort_evidence_missing');
+
+    const withParam = await execute({
+      id: 'series-url-sort-noise',
+      title: 'URL 排序参数',
+      steps: [
+        { id: 'open', action: 'goto', path: '/aging?sortField=aging&ascByAging=false' },
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'non-increasing',
+          require_sort_evidence: true,
+        },
+      ],
+    }, { series: seriesOutcome(['0.3', '0.2', '0.1']) });
+    expect(withParam.result.status).toBe('passed');
+    expect(withParam.result.steps[1].readback).toMatchObject({
+      sort_evidence_present: true,
+      url_sort_params: { sortField: 'aging', ascByAging: 'false' },
+    });
+  });
+});
+
+describe('驱动缺少属性读取时的排序证据收口', () => {
+  it('驱动没有 attribute 方法且声明 aria_sort 时不得判通过', async () => {
+    const target = project();
+    const driver = new FakeCaseDriver({ series: seriesOutcome(['0.3', '0.2', '0.1']) });
+    (driver as unknown as { attribute?: unknown }).attribute = undefined;
+    const result = await runCase({
+      project: target,
+      definition: definition({
+        id: 'aria-no-attr',
+        title: '属性不可读',
+        steps: [
+          {
+            id: 'series',
+            action: 'assert_series_order',
+            selector: 'td.aging',
+            order: 'non-increasing',
+            aria_sort_selector: 'th.aging',
+            aria_sort: 'descending',
+          },
+        ],
+      }),
+      caseFile: 'case.yaml',
+      driver,
+      runId: 'aria-no-attr',
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0].reason_code).toBe('sort_evidence_missing');
+    expect(result.steps[0].readback).toMatchObject({ aria_sort: null, unverified: true });
+  });
+});
+
+describe('分页完整性与总数核对', () => {
+  const pagedRows = (values: string[]) => ({
+    rows: values.map((raw, index) => ({ index: index + 1, page: 1, raw })),
+    pages: 1,
+    rows_per_page: [values.length],
+  });
+
+  it('总数与读数不一致时收口为 pagination_unverified，不得判通过', async () => {
+    const { result } = await execute({
+      id: 'series-total-mismatch',
+      title: '总数不符',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'desc',
+          page_size: 10,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+      ],
+    }, {
+      series: {
+        ...pagedRows(['0.9', '0.5']),
+        page_size: 10,
+        total_observed: 14,
+        total_mismatch: true,
+      },
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'pagination_unverified',
+    });
+    expect(result.steps[0].readback).toMatchObject({
+      total_mismatch: true,
+      unverified: true,
+    });
+    expect(result.summary.unverified).toBe(1);
+  });
+
+  it('翻页未完成或声明每页行数不符时同样不得判通过', async () => {
+    const incomplete = await execute({
+      id: 'series-incomplete',
+      title: '翻页未完成',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'desc',
+          page_size: 10,
+          next_selector: '.next',
+        },
+      ],
+    }, {
+      series: {
+        ...pagedRows(['0.9', '0.5']),
+        page_size: 10,
+        pagination_incomplete: true,
+        pagination_stop_reason: 'next_missing',
+      },
+    });
+    expect(incomplete.result.status).toBe('blocked');
+    expect(incomplete.result.blockers[0].reason_code).toBe('pagination_unverified');
+
+    const pageSizeMismatch = await execute({
+      id: 'series-page-size',
+      title: '每页行数不符',
+      steps: [
+        {
+          id: 'series',
+          action: 'assert_series_order',
+          selector: 'td.aging',
+          order: 'desc',
+          page_size: 5,
+          next_selector: '.next',
+        },
+      ],
+    }, {
+      series: {
+        rows: Array.from({ length: 10 }, (_, index) => ({
+          index: index + 1,
+          page: 1,
+          raw: String(10 - index),
+        })),
+        pages: 1,
+        rows_per_page: [10],
+        page_size: 5,
+        total_observed: 10,
+        page_size_mismatch: true,
+      },
+    });
+    expect(pageSizeMismatch.result.status).toBe('blocked');
+    expect(pageSizeMismatch.result.blockers[0].reason_code).toBe('pagination_unverified');
+  });
+});
+
+describe('跨页读取的驱动缺失与异常', () => {
+  it('分页数据门禁在驱动缺少 readSeries 或读取抛错时按能力缺失收口', async () => {
+    const raw = {
+      id: 'paged-data-missing',
+      title: '跨页能力缺失',
+      steps: [
+        {
+          id: 'tiers',
+          action: 'assert_data_distinct',
+          selector: 'td.conf',
+          min_distinct: 2,
+          page_size: 10,
+          next_selector: '.next',
+        },
+      ],
+    };
+    const projectTarget = project();
+    const driver = new FakeCaseDriver();
+    (driver as unknown as { readSeries?: unknown }).readSeries = undefined;
+    const missing = await runCase({
+      project: projectTarget,
+      definition: definition(raw),
+      caseFile: 'case.yaml',
+      driver,
+      runId: 'paged-data-missing',
+    });
+    expect(missing.status).toBe('blocked');
+    expect(missing.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'capability_missing:cell_series_read',
+    });
+
+    const errored = await execute(raw, { seriesError: 'selector broken' });
+    expect(errored.result.status).toBe('blocked');
+    expect(errored.result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'capability_missing:cell_series_read',
+    });
+  });
+});
+
+describe('筛选逐行断言与行集合子集', () => {
+  it('require_allowed_observed 在勾选值未出现时失败', async () => {
+    const { result } = await execute({
+      id: 'rows-coverage',
+      title: '多选只生效一个',
+      steps: [
+        {
+          id: 'rows',
+          action: 'assert_rows_in_set',
+          selector: 'tr.row',
+          cell_selector: 'td.vendor',
+          allowed: ['施耐德', 'ABB'],
+          require_allowed_observed: true,
+        },
+      ],
+    }, { texts: { 'tr.row td.vendor': ['施耐德', '施耐德'] } });
+    expect(result.status).toBe('failed');
+    const coverage = result.steps[0].assertions.find((item) => item.kind === 'rowsInSetCoverage');
+    expect(coverage).toMatchObject({ passed: false });
+    expect(coverage?.actual).toMatch(/缺少勾选值：ABB/);
+    expect(result.steps[0].readback).toMatchObject({ missing_allowed: ['ABB'] });
+  });
+
+  it('行集合 subset 模式要求筛选后结果是单条件结果的子集', async () => {
+    const subset = await execute({
+      id: 'rows-subset-ok',
+      title: '子集成立',
+      steps: [
+        { id: 'base', action: 'assert_row_set', selector: 'tr', mode: 'capture' },
+        { id: 'after', action: 'assert_row_set', selector: 'tr.b', compare_to: 'base', mode: 'subset' },
+      ],
+    }, { texts: { tr: ['a', 'b'], 'tr.b': ['a'] } });
+    expect(subset.result.status).toBe('passed');
+
+    const notSubset = await execute({
+      id: 'rows-subset-bad',
+      title: '子集不成立',
+      steps: [
+        { id: 'base', action: 'assert_row_set', selector: 'tr', mode: 'capture' },
+        { id: 'after', action: 'assert_row_set', selector: 'tr.b', compare_to: 'base', mode: 'subset' },
+      ],
+    }, { texts: { tr: ['a', 'b'], 'tr.b': ['a', 'c'] } });
+    expect(notSubset.result.status).toBe('failed');
+  });
+
+  it('逐行集合跨页读取时核对总数并在完整时合并所有页面', async () => {
+    const ok = await execute({
+      id: 'rows-paged',
+      title: '跨页逐行',
+      steps: [
+        {
+          id: 'rows',
+          action: 'assert_rows_in_set',
+          selector: 'tr.row',
+          cell_selector: 'td.vendor',
+          allowed: ['施耐德'],
+          page_size: 2,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+      ],
+    }, {
+      series: {
+        rows: [
+          { index: 1, page: 1, raw: '施耐德' },
+          { index: 2, page: 1, raw: '施耐德' },
+          { index: 3, page: 2, raw: '施耐德' },
+        ],
+        pages: 2,
+        rows_per_page: [2, 1],
+        page_size: 2,
+        total_observed: 3,
+      },
+    });
+    expect(ok.result.status).toBe('passed');
+    expect(ok.result.steps[0].readback).toMatchObject({
+      row_count: 3,
+      pages: 2,
+      rows_per_page: [2, 1],
+      total_observed: 3,
+    });
+
+    const mismatch = await execute({
+      id: 'rows-paged-mismatch',
+      title: '跨页总数不符',
+      steps: [
+        {
+          id: 'rows',
+          action: 'assert_rows_in_set',
+          selector: 'tr.row',
+          cell_selector: 'td.vendor',
+          allowed: ['施耐德'],
+          page_size: 2,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+      ],
+    }, {
+      series: {
+        rows: [{ index: 1, page: 1, raw: '施耐德' }],
+        pages: 1,
+        rows_per_page: [1],
+        page_size: 2,
+        total_observed: 5,
+        total_mismatch: true,
+      },
+    });
+    expect(mismatch.result.status).toBe('blocked');
+    expect(mismatch.result.blockers[0].reason_code).toBe('pagination_unverified');
+  });
+
+  it('分页数据门禁与分页行集合读取成功时合并全部页面', async () => {
+    const data = await execute({
+      id: 'data-paged-ok',
+      title: '分页门禁',
+      steps: [
+        {
+          id: 'distinct',
+          action: 'assert_data_distinct',
+          selector: 'td.conf',
+          min_distinct: 2,
+          page_size: 2,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+      ],
+    }, {
+      series: {
+        rows: [
+          { index: 1, page: 1, raw: '高' },
+          { index: 2, page: 1, raw: '低' },
+          { index: 3, page: 2, raw: '中' },
+        ],
+        pages: 2,
+        rows_per_page: [2, 1],
+        page_size: 2,
+        total_observed: 3,
+      },
+    });
+    expect(data.result.status).toBe('passed');
+    expect(data.result.steps[0].readback).toMatchObject({
+      row_count: 3,
+      distinct_count: 3,
+      pages: 2,
+      rows_per_page: [2, 1],
+      total_observed: 3,
+    });
+
+    const pagedSet = {
+      rows: [
+        { index: 1, page: 1, raw: 'a' },
+        { index: 2, page: 1, raw: 'b' },
+      ],
+      pages: 1,
+      rows_per_page: [2],
+      page_size: 2,
+      total_observed: 2,
+    };
+    const rowSet = await execute({
+      id: 'row-set-paged-ok',
+      title: '分页行集合',
+      steps: [
+        {
+          id: 'base',
+          action: 'assert_row_set',
+          selector: 'tr',
+          mode: 'capture',
+          page_size: 2,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+        {
+          id: 'after',
+          action: 'assert_row_set',
+          selector: 'tr',
+          compare_to: 'base',
+          mode: 'same',
+          page_size: 2,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+      ],
+    }, { seriesSequence: [pagedSet, pagedSet] });
+    expect(rowSet.result.status).toBe('passed');
+    expect(rowSet.result.steps[0].readback).toMatchObject({
+      row_count: 2,
+      pages: 1,
+      rows_per_page: [2],
+      total_observed: 2,
+    });
+  });
+
+  it('图标行模式跨页总数不符时收口为 pagination_unverified', async () => {
+    const { result } = await execute({
+      id: 'icons-paged-mismatch',
+      title: '图标跨页总数不符',
+      steps: [
+        {
+          id: 'icons',
+          action: 'assert_row_pattern',
+          row_selector: 'tr.row',
+          cell_selector: '.seg.on',
+          label_selector: 'td .label',
+          expected_tiers: { 高: 3, 中: 2, 低: 1 },
+          page_size: 2,
+          next_selector: '.next',
+          total_selector: '.total',
+        },
+      ],
+    }, {
+      rowPatterns: {
+        rows: [
+          { index: 1, label: '高', segments: 3 },
+          { index: 2, label: '中', segments: 2 },
+        ],
+        pages: 1,
+        rows_per_page: [2],
+        page_size: 2,
+        total_observed: 5,
+        total_mismatch: true,
+      },
+    });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'pagination_unverified',
+    });
+    expect(result.steps[0].readback).toMatchObject({
+      total_observed: 5,
+      pagination_issue: '总数与读数不一致',
+      unverified: true,
+    });
+  });
+
+  it('tc-17 用例包含正值下箭头递减步骤与预期项', () => {
+    const definition17 = loadCaseFile(
+      path.resolve('examples/r3-cases/cases/confirmed/tc-17-correction-input.yaml'),
+    );
+    const ids = definition17.steps.map((step) => step.id);
+    expect(ids.indexOf('click-down-at-one')).toBeGreaterThan(ids.indexOf('after-up'));
+    expect(ids.indexOf('after-down')).toBeGreaterThan(ids.indexOf('click-down-at-one'));
+    const down = definition17.steps.find((step) => step.id === 'after-down');
+    expect(down).toMatchObject({ action: 'expect_value', selector: '#rate', equals: '0' });
+    const item = (definition17.expected_items ?? []).find((entry) => entry.id === 'e-arrow-down');
+    expect(item?.step_ids).toContain('after-down');
+  });
+});
+
+describe('阻塞运行的主因与未判定计数', () => {
+  it('数据缺口阻塞时主因保持为 data，预期未覆盖记 unverified 而不是推成工具主因', async () => {
+    const { result } = await execute({
+      id: 'data-blocked-with-items',
+      title: '数据缺口主因',
+      expected_items: [
+        { id: 'e-tier', description: '三档齐全', criterion: 'machine', step_ids: ['tiers'] },
+        { id: 'e-rows', description: '逐行图标', criterion: 'machine', step_ids: ['icons'] },
+      ],
+      steps: [
+        {
+          id: 'tiers',
+          action: 'assert_data_distinct',
+          selector: 'td.conf',
+          min_distinct: 3,
+          data_gate: 'missing_tier',
+          tiers: ['高', '中', '低'],
+        },
+        { id: 'icons', action: 'assert_row_pattern', row_selector: 'tr', cell_selector: '.seg' },
+      ],
+    }, { texts: { 'td.conf': ['高', '低', '高'] } });
+    expect(result.status).toBe('blocked');
+    expect(result.blockers).toHaveLength(1);
+    expect(result.blockers[0]).toMatchObject({
+      category: 'data',
+      reason_code: 'data_missing_tier',
+    });
+    expect(result.primary_blocker).toMatchObject({
+      category: 'data',
+      reason_code: 'data_missing_tier',
+    });
+    expect(result.blockers.some((item) => item.reason_code === 'expected_item_uncovered')).toBe(false);
+    expect(result.summary).toMatchObject({
+      blocked: 1,
+      blocked_by_category: { data: 1 },
+      unverified: 2,
+    });
+    expect(result.verification?.unverified).toEqual(['e-tier', 'e-rows']);
+  });
+
+  it('阻断统计自洽：total 4 / passed 3 / failed 1 / blocked 0 / unverified 1 / 主因为空', async () => {
+    const { result } = await execute({
+      id: 'c3-acceptance',
+      title: '统计自洽',
+      expected_items: [
+        { id: 'e-1', description: '项 1', criterion: 'machine', step_ids: ['ok1'] },
+        { id: 'e-2', description: '项 2', criterion: 'machine', step_ids: ['ok2'] },
+        { id: 'e-3', description: '项 3', criterion: 'machine', step_ids: ['ok3'] },
+        { id: 'e-4', description: '项 4', criterion: 'machine', step_ids: ['bad'] },
+      ],
+      steps: [
+        { id: 'ok1', action: 'expect_count', selector: '.a', min: 1 },
+        { id: 'ok2', action: 'expect_count', selector: '.b', min: 1 },
+        { id: 'ok3', action: 'expect_count', selector: '.c', min: 1 },
+        { id: 'bad', action: 'expect_text', selector: '.title', equals: '期望值' },
+      ],
+    }, {
+      queries: {
+        '.a': { visible: true, text: '', count: 1 },
+        '.b': { visible: true, text: '', count: 1 },
+        '.c': { visible: true, text: '', count: 1 },
+        '.title': { visible: true, text: '实际值', count: 1 },
+      },
+    });
+    expect(result.status).toBe('failed');
+    expect(result.summary).toMatchObject({
+      total: 4,
+      passed: 3,
+      failed: 1,
+      blocked: 0,
+      unverified: 1,
+      blocked_by_category: {},
+    });
+    expect(result.primary_blocker).toBeUndefined();
+    expect(result.verification?.unverified).toEqual(['e-4']);
+  });
+});
+
+describe('响应捕获与无新增请求', () => {
+  it('声明式捕获不提供全量计数，全量捕获才返回匹配条数', () => {
+    const target = project();
+    const declared = new NetworkRecorder({
+      project: target,
+      capture: { response: 'declared', max_body_bytes: 1024, interfaces: [] },
+    });
+    expect(declared.count({ url_contains: '/api' })).toBeUndefined();
+    const all = new NetworkRecorder({
+      project: target,
+      capture: { response: 'all', max_body_bytes: 1024, interfaces: [] },
+    });
+    expect(all.count({ url_contains: '/api' })).toBe(0);
+    const none = new NetworkRecorder({
+      project: target,
+      capture: { response: 'none', max_body_bytes: 1024, interfaces: [] },
+    });
+    expect(none.count({ url_contains: '/api' })).toBeUndefined();
+  });
+});
+
+describe('新增参数校验', () => {
+  function errorsOf(raw: Record<string, unknown>): string {
+    return parseCaseDefinition(raw).errors.join('；');
+  }
+
+  it('aria-sort、分页、逐行覆盖与子集模式逐项校验', () => {
+    const seriesBase = { action: 'assert_series_order', selector: '.v', order: 'desc' };
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...seriesBase, aria_sort: 'ascending' }] })).toMatch(
+      /声明 aria_sort 时必须同时声明 aria_sort_selector/,
+    );
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...seriesBase, aria_sort_selector: ' ' }] })).toMatch(
+      /aria_sort_selector 必须是非空字符串/,
+    );
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...seriesBase, aria_sort: 'up', aria_sort_selector: 'th' }] })).toMatch(
+      /aria_sort 只支持/,
+    );
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...seriesBase, require_sort_evidence: 'yes' }] })).toMatch(
+      /require_sort_evidence 必须是布尔值/,
+    );
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...seriesBase, next_selector: ' ' }] })).toMatch(
+      /next_selector 必须是非空字符串/,
+    );
+    expect(errorsOf({ id: 'a', title: 'b', steps: [{ ...seriesBase, prev_selector: ' ' }] })).toMatch(
+      /prev_selector 必须是非空字符串/,
+    );
+    expect(
+      errorsOf({
+        id: 'a',
+        title: 'b',
+        steps: [{ action: 'assert_row_pattern', row_selector: 'tr', cell_selector: '.seg', page_size: 0 }],
+      }),
+    ).toMatch(/page_size 必须是不小于 1/);
+    expect(
+      errorsOf({
+        id: 'a',
+        title: 'b',
+        steps: [{ action: 'assert_row_pattern', row_selector: 'tr', cell_selector: '.seg', require_all_tiers: 'yes' }],
+      }),
+    ).toMatch(/require_all_tiers 必须是布尔值/);
+    expect(
+      errorsOf({
+        id: 'a',
+        title: 'b',
+        steps: [{ action: 'assert_rows_in_set', selector: 'tr', cell_selector: 'td', allowed: ['x'], require_allowed_observed: 'yes' }],
+      }),
+    ).toMatch(/require_allowed_observed 必须是布尔值/);
+    expect(
+      errorsOf({
+        id: 'a',
+        title: 'b',
+        steps: [{ action: 'assert_rows_in_set', selector: 'tr', cell_selector: 'td', allowed: ['x'], next_selector: ' ' }],
+      }),
+    ).toMatch(/next_selector 必须是非空字符串/);
+    expect(
+      parseCaseDefinition({
+        id: 'a',
+        title: 'b',
+        steps: [
+          { id: 'base', action: 'assert_row_set', selector: 'tr', mode: 'capture' },
+          { action: 'assert_row_set', selector: 'tr', compare_to: 'base', mode: 'subset' },
+        ],
+      }),
+    ).toHaveProperty('definition');
   });
 });

@@ -414,10 +414,14 @@ export interface FakeCaseOptions {
   screenshotError?: boolean;
   texts?: Record<string, string[]>;
   textsSequence?: Record<string, Array<string[] | Error>>;
+  /** 元素属性读数；键为选择器，如 aria-sort。 */
+  attributes?: Record<string, string | null>;
   responses?: ExchangeEvidence[];
   console?: ConsoleEntry[];
   /** 序列读取结果；只用于 assert_series_order 类用例。 */
   series?: SeriesReadOutcome;
+  /** 按调用顺序返回的序列读取结果，用于验证多次状态比较。 */
+  seriesSequence?: SeriesReadOutcome[];
   /** 行内图标格数读取结果；只用于 assert_row_pattern。 */
   rowPatterns?: RowPatternOutcome;
   /** 交互窗口内的匹配请求数；只用于 expect_no_request；null 表示未开启响应捕获。 */
@@ -442,6 +446,7 @@ export class FakeCaseDriver implements CaseDriver {
   private readonly guardQueue: GuardViolation[][];
   private readonly textsBySelector: Record<string, string[]>;
   private readonly textsSequence: Record<string, Array<string[] | Error>>;
+  private readonly attributeValues: Record<string, string | null | undefined>;
   private readonly consumedResponses = new Set<string>();
   private readonly responses: ExchangeEvidence[];
   private readonly consoleEntries: ConsoleEntry[];
@@ -458,6 +463,7 @@ export class FakeCaseDriver implements CaseDriver {
     this.guardQueue = options.guard ?? [];
     this.textsBySelector = options.texts ?? {};
     this.textsSequence = options.textsSequence ?? {};
+    this.attributeValues = options.attributes ?? {};
     this.responses = options.responses ?? [];
     this.consoleEntries = options.console ?? [];
   }
@@ -527,6 +533,14 @@ export class FakeCaseDriver implements CaseDriver {
     return this.queries[selector] ?? { visible: false, text: '', count: 0 };
   }
 
+  async attribute(selector: string, name: string): Promise<string | null> {
+    const keyed = this.attributeValues[`${selector}::${name}`];
+    if (keyed !== undefined) {
+      return keyed;
+    }
+    return this.attributeValues[selector] ?? null;
+  }
+
   async httpGet(url: string): Promise<HttpResponse> {
     if (this.options.httpError) {
       throw failedError(this.options.httpError);
@@ -537,6 +551,10 @@ export class FakeCaseDriver implements CaseDriver {
   async readSeries(): Promise<SeriesReadOutcome> {
     if (this.options.seriesError) {
       throw failedError(this.options.seriesError);
+    }
+    const sequence = this.options.seriesSequence;
+    if (sequence && sequence.length > 0) {
+      return sequence.length > 1 ? (sequence.shift() as SeriesReadOutcome) : sequence[0];
     }
     return (
       this.options.series ?? {

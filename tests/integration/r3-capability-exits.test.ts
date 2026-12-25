@@ -33,20 +33,24 @@ function freePort(): Promise<number> {
   });
 }
 
-function tableHtml(variant: string): string {
+function tableHtml(variant: string, totalOverride?: string): string {
   const values = ['3', '2.4', '1.8', '1.1', '0.9', '0.4', '0.2', '0.1'];
   const rows = values.map((value, index) => ({
     aging: variant === 'shuffled' && index === 1 ? '0.0' : value,
     level: index < 2 ? 3 : index < 4 ? 2 : 1,
   }));
+  const totalText = totalOverride ?? String(rows.length);
   return `<!doctype html><html><head><meta charset="utf-8"><title>capability</title></head><body>
-<table id="grid"><tbody></tbody></table>
+<table id="grid"><thead><tr><th>设备老化率</th><th>置信度</th><th>操作</th></tr></thead><tbody></tbody></table>
+<span id="aging-sort" aria-sort="descending"></span>
+<button id="prev">上一页</button>
 <button id="next">下一页</button>
 <button id="load-btn">刷新</button>
-<span id="total">共 ${rows.length} 条</span>
+<span id="total">共 ${totalText} 条</span>
 <script>
   const data = ${JSON.stringify(rows)};
   const pageSize = 4;
+  const pages = Math.max(1, Math.ceil(data.length / pageSize));
   let page = 0;
   const body = document.querySelector('#grid tbody');
   const render = () => {
@@ -54,9 +58,14 @@ function tableHtml(variant: string): string {
       const segments = [0, 1, 2].map((offset) => '<span class="seg' + (offset < row.level ? ' on' : '') + '"></span>').join('');
       return '<tr class="row"><td class="aging">' + row.aging + '</td><td class="conf"><span class="icon">' + segments + '</span><span class="label">' + (row.level === 3 ? '高' : row.level === 2 ? '中' : '低') + '</span></td><td><button id="probe-btn" disabled>查看</button><span class="tip" hidden>请先勾选</span></td></tr>';
     }).join('');
+    document.getElementById('next').disabled = page >= pages - 1;
+    document.getElementById('prev').disabled = page <= 0;
   };
   document.getElementById('next').addEventListener('click', () => {
-    if ((page + 1) * pageSize < data.length) { page += 1; render(); }
+    if (page < pages - 1) { page += 1; render(); }
+  });
+  document.getElementById('prev').addEventListener('click', () => {
+    if (page > 0) { page -= 1; render(); }
   });
   document.getElementById('load-btn').addEventListener('click', () => {
     fetch('/api/aging').catch(() => undefined);
@@ -72,7 +81,12 @@ beforeAll(async () => {
     const url = new URL(request.url ?? '/', `http://127.0.0.1:${port}`);
     if (url.pathname === '/table') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end(tableHtml(url.searchParams.get('variant') ?? ''));
+      response.end(
+        tableHtml(
+          url.searchParams.get('variant') ?? '',
+          url.searchParams.get('total') ?? undefined,
+        ),
+      );
       return;
     }
     if (url.pathname === '/api/aging') {
@@ -103,7 +117,7 @@ function definition(raw: Record<string, unknown>): CaseDefinition {
 
 async function runSteps(
   stepList: Array<Record<string, unknown>>,
-  options: { capture?: boolean } = {},
+  options: { capture?: boolean | 'declared' } = {},
 ) {
   const project = createTestProject({ baseUrl: `http://127.0.0.1:${port}` });
   dirs.push(path.dirname(path.dirname(project.dir)));
@@ -118,7 +132,9 @@ async function runSteps(
     evidenceDir,
     ...(options.capture === false
       ? {}
-      : { capture: { response: 'all' as const, max_body_bytes: 4096, interfaces: [] } }),
+      : options.capture === 'declared'
+        ? { capture: { response: 'declared' as const, max_body_bytes: 4096, interfaces: [] } }
+        : { capture: { response: 'all' as const, max_body_bytes: 4096, interfaces: [] } }),
   });
   try {
     const driver = new PlaywrightCaseDriver(
@@ -189,10 +205,20 @@ describe('能力出口（真实浏览器）', () => {
         cell_selector: '.icon .seg.on',
         label_selector: '.label',
         expected_tiers: { 高: 3, 中: 2, 低: 1 },
+        page_size: 4,
+        next_selector: '#next',
+        prev_selector: '#prev',
+        total_selector: '#total',
       },
     ]);
     expect(result.status).toBe('passed');
-    expect(result.steps[1].readback).toMatchObject({ mismatches: [] });
+    expect(result.steps[1].readback).toMatchObject({
+      mismatches: [],
+      known_rows: 8,
+      missing_tiers: [],
+      pages: 2,
+      rows_per_page: [4, 4],
+    });
   }, 120_000);
 
   it('置灰按钮强制点击后无状态变化且无新增请求', async () => {
@@ -216,6 +242,7 @@ describe('能力出口（真实浏览器）', () => {
         order: 'non-increasing',
         page_size: 4,
         next_selector: '#next',
+        prev_selector: '#prev',
         total_selector: '#total',
       },
     ]);
@@ -248,5 +275,104 @@ describe('能力出口（真实浏览器）', () => {
     );
     expect(result.status).toBe('blocked');
     expect(result.blockers[0].reason_code).toBe('tool_limitation');
+  }, 120_000);
+
+  it('声明式捕获（未开启全量捕获）下无请求断言不得空采样通过', async () => {
+    const { result } = await runSteps(
+      [
+        { id: 'open', action: 'goto', path: '/table' },
+        { id: 'click', action: 'click', selector: '#load-btn' },
+        { id: 'no-request', action: 'expect_no_request', url_contains: '/api/aging', window_ms: 100 },
+      ],
+      { capture: 'declared' },
+    );
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'tool_limitation',
+    });
+    expect(result.steps[2].assertions.some((item) => item.kind === 'noRequest')).toBe(false);
+  }, 120_000);
+
+  it('页数与总数不符时记 unverified 并拒绝判通过', async () => {
+    const { result } = await runSteps([
+      { id: 'open', action: 'goto', path: '/table?total=14' },
+      {
+        id: 'series',
+        action: 'assert_series_order',
+        selector: '.row .aging',
+        order: 'non-increasing',
+        page_size: 4,
+        next_selector: '#next',
+        prev_selector: '#prev',
+        total_selector: '#total',
+      },
+    ]);
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'pagination_unverified',
+    });
+    expect(result.steps[1].readback).toMatchObject({
+      total_observed: 14,
+      total_mismatch: true,
+      unverified: true,
+    });
+    expect(result.summary.unverified).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('读取 aria-sort 并在与序列矛盾时失败', async () => {
+    const passed = await runSteps([
+      { id: 'open', action: 'goto', path: '/table' },
+      {
+        id: 'series',
+        action: 'assert_series_order',
+        selector: '.row .aging',
+        order: 'non-increasing',
+        aria_sort_selector: '#aging-sort',
+        aria_sort: 'descending',
+        require_sort_evidence: true,
+      },
+    ]);
+    expect(passed.result.status).toBe('passed');
+    expect(passed.result.steps[1].readback).toMatchObject({
+      aria_sort: 'descending',
+      sort_evidence_present: true,
+    });
+
+    const failed = await runSteps([
+      { id: 'open', action: 'goto', path: '/table' },
+      {
+        id: 'series',
+        action: 'assert_series_order',
+        selector: '.row .aging',
+        order: 'non-increasing',
+        aria_sort_selector: '#aging-sort',
+        aria_sort: 'ascending',
+      },
+    ]);
+    expect(failed.result.status).toBe('failed');
+    const aria = failed.result.steps[1].assertions.find((item) => item.kind === 'seriesAriaSort');
+    expect(aria).toMatchObject({ passed: false });
+    expect(aria?.actual).toMatch(/aria-sort=descending/);
+  }, 120_000);
+
+  it('行作用域内标签全部读不到时按能力缺失收口', async () => {
+    const { result } = await runSteps([
+      { id: 'open', action: 'goto', path: '/table' },
+      {
+        id: 'icons',
+        action: 'assert_row_pattern',
+        row_selector: '.row',
+        cell_selector: '.icon .seg.on',
+        label_selector: 'tbody tr td.nonexistent .label',
+        expected_tiers: { 高: 3, 中: 2, 低: 1 },
+      },
+    ]);
+    expect(result.status).toBe('blocked');
+    expect(result.blockers[0]).toMatchObject({
+      category: 'tool',
+      reason_code: 'capability_missing:icon_segment_read',
+    });
   }, 120_000);
 });

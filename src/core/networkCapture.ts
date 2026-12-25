@@ -206,8 +206,15 @@ export class NetworkRecorder {
     return this.records.length;
   }
 
-  /** 统计指定窗口内命中的请求数；用于“交互后无新增请求”类断言。 */
-  count(matcher: NetworkMatcher, window: NetworkWindow = {}): number {
+  /**
+   * 统计指定窗口内命中的请求数；用于“交互后无新增请求”类断言。
+   * 只有全量捕获才能证明“没有发生匹配请求”：声明式捕获会丢弃未声明接口，
+   * 此时返回 undefined，由调用方按工具能力缺失收口，避免把未采样当成零请求。
+   */
+  count(matcher: NetworkMatcher, window: NetworkWindow = {}): number | undefined {
+    if (this.capture.response !== 'all') {
+      return undefined;
+    }
     const since = Math.max(0, window.sinceIndex ?? 0);
     let total = 0;
     for (let index = since; index < this.records.length; index += 1) {
