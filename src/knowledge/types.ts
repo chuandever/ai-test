@@ -6,6 +6,12 @@ export interface KnowledgeStaleInfo {
   marked_at?: string;
 }
 
+/** 最近一次复用前核验未通过（探针不可用/异常或探测期间被写入）；在重新核验通过前阻断复用。 */
+export interface KnowledgeVerifyBlock {
+  reasons: string[];
+  blocked_at: string;
+}
+
 export interface KnowledgeProfileEnvironment {
   id: string;
   base_url: string;
@@ -118,6 +124,7 @@ export interface KnowledgeMapDoc {
   nav_graph: { nodes: KnowledgeNavNode[]; edges: KnowledgeNavEdge[] };
   recipe_ids: string[];
   stale: KnowledgeStaleInfo;
+  verify_blocked?: KnowledgeVerifyBlock;
   sources: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
@@ -168,6 +175,7 @@ export interface KnowledgeRecipeDoc {
   sources: Array<Record<string, unknown>>;
   tags: string[];
   stale?: KnowledgeStaleInfo;
+  verify_blocked?: KnowledgeVerifyBlock;
   legacy_ref?: string;
   [key: string]: unknown;
 }
@@ -251,6 +259,8 @@ export interface KnowledgeImportSourceRecord {
   error?: string | null;
   /** 最近一次真正写入 v1 产物的时间；未写入的结果不刷新该字段。 */
   applied_at?: string | null;
+  /** 最近一次写入的 v1 目标条目内容哈希（排除易变状态字段），用作人工修改的冲突基线。 */
+  target_sha256?: string | null;
 }
 
 export interface KnowledgeImportStateDoc {

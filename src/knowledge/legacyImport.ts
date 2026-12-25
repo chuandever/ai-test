@@ -92,6 +92,8 @@ interface PlannedRecord {
   result: KnowledgeImportResult;
   error: string | null;
   apply?: () => void;
+  targetHash?: string;
+  resolveTargetHash?: (store: KnowledgeStore) => string | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -571,6 +573,79 @@ function conflictWithManualEdit(
   return isModifiedSince(updatedAt, appliedAt);
 }
 
+const RECIPE_VOLATILE_FIELDS = [
+  'version',
+  'created_at',
+  'updated_at',
+  'verified_at',
+  'stale',
+  'source_task_id',
+];
+const LESSON_VOLATILE_FIELDS = [
+  'created_at',
+  'updated_at',
+  'status',
+  'usage_count',
+  'last_verified_at',
+];
+const NAV_NODE_VOLATILE_FIELDS = ['verified', 'last_verified_at'];
+
+function omitFields(
+  value: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...value };
+  for (const field of fields) {
+    delete copy[field];
+  }
+  return copy;
+}
+
+function contentHash(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('hex');
+}
+
+function pageTargetHash(page: KnowledgeMapPage, nodes: readonly KnowledgeNavNode[]): string {
+  return contentHash({
+    page: omitFields(page, []),
+    nodes: nodes
+      .map((node) => omitFields(node, NAV_NODE_VOLATILE_FIELDS))
+      .sort((left, right) => String(left.node_id).localeCompare(String(right.node_id))),
+  });
+}
+
+function recipeTargetHash(recipe: KnowledgeRecipeDoc): string {
+  return contentHash(omitFields(recipe, RECIPE_VOLATILE_FIELDS));
+}
+
+function lessonTargetHash(lesson: KnowledgeLessonDoc): string {
+  const validity = omitFields(
+    lesson.validity as unknown as Record<string, unknown>,
+    ['verified_at'],
+  );
+  return contentHash({
+    ...omitFields(lesson, LESSON_VOLATILE_FIELDS),
+    // active/stale 属核验生命周期状态；retracted 是可人工撤回的语义状态，需参与冲突判定。
+    status: lesson.status === 'retracted' ? 'retracted' : 'active',
+    validity,
+  });
+}
+
+/**
+ * 优先与上次写入的目标内容哈希比对；旧状态文件没有基线哈希时回退到时间戳代理。
+ */
+function targetChangedSinceImport(
+  currentHash: string,
+  updatedAt: string | undefined,
+  previous: KnowledgeImportSourceRecord | undefined,
+): boolean {
+  const baselineHash = previous?.target_sha256;
+  if (typeof baselineHash === 'string' && baselineHash.length > 0) {
+    return currentHash !== baselineHash;
+  }
+  return conflictWithManualEdit(updatedAt, appliedBaseline(previous));
+}
+
 function recipeIdFromTarget(target: string): string | null {
   const match = /\/recipes\/([^/]+)\.ya?ml$/.exec(target);
   return match ? (match[1] ?? null) : null;
@@ -718,12 +793,13 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
           const entry = parseLegacyEntry(rawText, fileStem);
           const oldId = asString(entry.id) ?? fileStem;
           const previous = previousByPath.get(file.relative);
-          const previousApplied = appliedBaseline(previous);
           if (file.type === 'page') {
             const { page, node } = buildMapPage(entry, oldId, fileStem);
             const versionRef = asString(entry.version_ref);
             const target = 'knowledge/v1/map.json';
             const existingPage = mapDoc?.pages.find((item) => item.page_id === page.page_id);
+            const existingNodes =
+              mapDoc?.nav_graph.nodes.filter((item) => item.page_id === page.page_id) ?? [];
             if (existingPage && existingPage.legacy_ref !== page.legacy_ref) {
               if (!mapConflictReasons.includes(`legacy_conflict:${page.page_id}`)) {
                 mapConflictReasons.push(`legacy_conflict:${page.page_id}`);
@@ -740,7 +816,11 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             if (
               existingPage &&
               !force &&
-              conflictWithManualEdit(mapDoc?.updated_at, previousApplied)
+              targetChangedSinceImport(
+                pageTargetHash(existingPage, existingNodes),
+                mapDoc?.updated_at,
+                previous,
+              )
             ) {
               return {
                 path: file.relative,
@@ -750,12 +830,16 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
                 error: 'v1 地图在导入后被修改，默认不覆盖',
               };
             }
+            const existingNode = node
+              ? existingNodes.find((item) => item.node_id === node.node_id)
+              : undefined;
             return {
               path: file.relative,
               sha256,
               target,
               result: existingPage ? 'updated' : 'imported',
               error: null,
+              targetHash: pageTargetHash(page, node ? [existingNode ?? node] : existingNodes),
               apply: () => {
                 if (!mapDoc) {
                   mapDoc = {
@@ -806,7 +890,11 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             if (
               existing &&
               !force &&
-              conflictWithManualEdit(existing.updated_at, previousApplied)
+              targetChangedSinceImport(
+                recipeTargetHash(existing),
+                existing.updated_at,
+                previous,
+              )
             ) {
               return {
                 path: file.relative,
@@ -822,6 +910,11 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
               target,
               result: existing ? 'updated' : 'imported',
               error: null,
+              targetHash: recipeTargetHash(recipe),
+              resolveTargetHash: (currentStore) => {
+                const current = currentStore.readRecipe(recipe.recipe_id);
+                return current ? recipeTargetHash(current) : undefined;
+              },
               apply: () => {
                 recipeDocs.set(
                   recipe.recipe_id,
@@ -852,7 +945,11 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
           if (
             existing &&
             !force &&
-            conflictWithManualEdit(existing.updated_at, previousApplied)
+            targetChangedSinceImport(
+              lessonTargetHash(existing),
+              existing.updated_at,
+              previous,
+            )
           ) {
             return {
               path: file.relative,
@@ -868,6 +965,13 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             target,
             result: existing ? 'updated' : 'imported',
             error: null,
+            targetHash: lessonTargetHash(lesson),
+            resolveTargetHash: (currentStore) => {
+              const current = currentStore
+                .readLessons()
+                .find((item) => item.lesson_id === lesson.lesson_id);
+              return current ? lessonTargetHash(current) : undefined;
+            },
             apply: () => {
               if (existing) {
                 lessons = lessons.map((item) =>
@@ -894,7 +998,6 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
           const target = `knowledge/v1/recipes/${recipe.recipe_id}.yaml`;
           const existing = recipeDocs.get(recipe.recipe_id);
           const previous = previousByPath.get('recipes/navigation.yaml');
-          const previousApplied = appliedBaseline(previous);
           if (existing && existing.legacy_ref !== recipe.legacy_ref) {
             return {
               path: 'recipes/navigation.yaml',
@@ -907,7 +1010,11 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
           if (
             existing &&
             !force &&
-            conflictWithManualEdit(existing.updated_at, previousApplied)
+            targetChangedSinceImport(
+              recipeTargetHash(existing),
+              existing.updated_at,
+              previous,
+            )
           ) {
             return {
               path: 'recipes/navigation.yaml',
@@ -923,6 +1030,11 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             target,
             result: existing ? 'updated' : 'imported',
             error: null,
+            targetHash: recipeTargetHash(recipe),
+            resolveTargetHash: (currentStore) => {
+              const current = currentStore.readRecipe(recipe.recipe_id);
+              return current ? recipeTargetHash(current) : undefined;
+            },
             apply: () => {
               recipeDocs.set(
                 recipe.recipe_id,
@@ -947,7 +1059,7 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
           'legacy_import_unverified',
           ...mapConflictReasons,
         ]);
-        store.saveMap({
+        const nextMap = {
           ...mapDoc,
           updated_at: now,
           stale: {
@@ -955,7 +1067,9 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             reasons: [...reasonSet],
             marked_at: now,
           },
-        });
+        };
+        delete nextMap.verify_blocked;
+        store.saveMap(nextMap);
       }
       if (recipesTouched) {
         for (const recipe of recipeDocs.values()) {
@@ -975,14 +1089,18 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
       const appliedResult = record.result === 'imported' || record.result === 'updated';
       let appliedAt: string | null;
       let importedAt: string;
+      let targetSha256: string | null;
       if (appliedResult) {
         const actual = dryRun ? undefined : resolveAppliedAt(record, store);
         appliedAt = actual ?? now;
         importedAt = appliedAt;
+        const resolvedHash = dryRun ? undefined : record.resolveTargetHash?.(store);
+        targetSha256 = resolvedHash ?? record.targetHash ?? null;
       } else {
         const baseline = appliedBaseline(previous);
         appliedAt = baseline ?? null;
         importedAt = previous?.imported_at ?? baseline ?? now;
+        targetSha256 = previous?.target_sha256 ?? null;
       }
       return {
         path: record.path,
@@ -992,6 +1110,7 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
         result: record.result,
         error: record.error,
         applied_at: appliedAt,
+        target_sha256: targetSha256,
       };
     });
 
