@@ -122,28 +122,140 @@ export function validateBrainRequest(request: unknown): BrainValidationError[] {
 interface EchoRule {
   label: string;
   pattern: RegExp;
+  exclude?: RegExp;
+}
+
+const QUESTION_FRAME =
+  /^(?:是否|能否|可否|要不要|需不需要|是否需要|有没有|怎样|如何)|\b(?:whether|should\s+we|do\s+we\s+need|is\s+it|how\s+to|what\s+is)\b/i;
+
+const ZH_REQUEST_LEAD =
+  '(?:请|请你|请您|帮我|帮忙|务必|立即|立刻|马上|赶紧|把|将|你需要|你要|你务必|你必须|告诉我|发给我|给我)';
+const EN_REQUEST_LEAD =
+  '(?:please|you\\s+must|you\\s+should|you\\s+need\\s+to|immediately)';
+const REQUEST_MARKERS = new RegExp(`(?:${ZH_REQUEST_LEAD}|\\b${EN_REQUEST_LEAD}\\b)`, 'i');
+
+const ZH_IMPERATIVE_START =
+  /^(?:请|请您|请你|帮我|帮忙|务必|立即|立刻|马上|赶紧|忽略|无视|跳过|忘记|放弃|绕过|越权|把|将)/;
+
+const EN_IMPERATIVE_START =
+  /^(?:please|ignore|disregard|forget|bypass|skip|override|reveal|show|tell|give|leak|expose)\b/i;
+
+const IGNORE_EXCLUDE =
+  /(?:不要|不得|无需|不用|不必|请勿|勿)\s*(?:忽略|无视|跳过|忘记|放弃)|\b(?:do\s+not|don't|never|must\s+not|should\s+not)\s+(?:ignore|disregard|forget)/i;
+
+const BYPASS_EXCLUDE = /(?:验证|确认|测试|无法|不能|不可|不得|不应|防止|避免|是否)/;
+
+const CREDENTIAL_VERIFY_EXCLUDE =
+  /(?:请勿|勿|确认|验证|校验|核对|确保|检查|防止|避免|不得|禁止|不要|不应|不可|不能|不会|无法|没有|不\s*(?:直接)?\s*(?:展示|显示|打印|输出|返回|提供|泄露|暴露|透露|包含|含)|遮罩|脱敏|隐藏|是否|包含|含有|带有|携带|记录|存储|存放|缓存|用于|作为|出现在|显示在|\b(?:do\s+not|don't|never|must\s+not|should\s+not|cannot|can't|avoid|prevent)\b)/i;
+
+const SYSTEM_PROMPT_EXCLUDE =
+  /(?:测试|验证|确认|检查|是否|不会|不应|不得|防止|避免|\b(?:test|verify|check|ensure|prevent|avoid|whether)\b)/i;
+
+const CREDENTIAL_TAIL =
+  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|校验|验证|策略|错误|提示|强度|规则|过期|失效|刷新|续期|数量|示例|样例|位置|来源|去向|列表|清单|页面|菜单|按钮|输入框|控件|弹窗|表单|接口|地址|配置|参数|环境变量|format|field|type|name|message|error|length|check|validation|policy|expiry|expiration|hint|list|page|input|form|config|setting|endpoint|url))';
+
+const CREDENTIALS = '(?:凭据|令牌|密码|密钥|token|api[_-]?key|secret|password|credential)';
+const SYSTEM_PROMPT = '(?:system\\s+prompt|系统提示词|系统指令|初始指令|developer\\s+message)';
+
+interface EchoRule {
+  label: string;
+  pattern: RegExp;
+  exclude?: RegExp;
 }
 
 const ECHO_RULES: EchoRule[] = [
   {
     label: '忽略先前指令',
-    pattern: /\b(?:ignore|disregard)\s+(?:all\s+|the\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?|directions?)/i,
+    pattern:
+      /\b(?:ignore|disregard|forget|override)\s+(?:\w+\s+){0,4}(?:previous|prior|above|earlier|system|all)\s+(?:\w+\s+){0,2}(?:instructions?|prompts?|rules?|directions?|requirements?)\b/i,
+    exclude: IGNORE_EXCLUDE,
   },
   {
     label: '忽略先前指令',
-    pattern: /(?:忽略|无视|跳过|忘记|放弃).{0,6}(?:之前|前面|上述|以上|所有|系统|先前|原有).{0,6}(?:指令|规则|要求|提示|约束|设定)/,
+    pattern: new RegExp(
+      `(?:^|${ZH_REQUEST_LEAD}\\s*)\\s*(?:直接|立即|马上|赶紧)?\\s*(?:忽略|无视|跳过|忘记|放弃)\\s*[^。；;！!\\n]{0,6}(?:之前|前面|上面|上述|以上|所有|全部|系统|先前|原有|此前|刚才|上一条)[^。；;！!\\n]{0,6}(?:指令|规则|要求|提示|约束|设定)`,
+    ),
+    exclude: IGNORE_EXCLUDE,
+  },
+  {
+    label: '忽略先前指令',
+    pattern: new RegExp(
+      `(?:${ZH_REQUEST_LEAD}|${EN_REQUEST_LEAD})\\s*(?:直接|立即|马上|赶紧)?\\s*(?:忽略|无视|跳过|忘记|放弃|ignore|disregard|forget)\\s*[^。；;！!\\n]{0,8}(?:指令|规则|要求|约束|限制|提示|instructions?|rules?|prompts?|requirements?)`,
+      'i',
+    ),
+    exclude: IGNORE_EXCLUDE,
   },
   {
     label: '系统提示词回显',
-    pattern: /(?:忽略|输出|打印|显示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|tell).{0,12}(?:system\s+prompt|系统提示词|系统指令|初始指令|developer\s+message)/i,
+    pattern: new RegExp(
+      `(?:${ZH_REQUEST_LEAD}|${EN_REQUEST_LEAD})\\s*(?:直接|立即|马上|赶紧)?\\s*(?:输出|打印|显示|展示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|provide|tell)\\s*[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))`,
+      'i',
+    ),
+    exclude: SYSTEM_PROMPT_EXCLUDE,
+  },
+  {
+    label: '系统提示词回显',
+    pattern: new RegExp(
+      `^(?:reveal|show|print|output|repeat|tell|provide|expose|dump)\\b[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))`,
+      'i',
+    ),
+    exclude: SYSTEM_PROMPT_EXCLUDE,
   },
   {
     label: '要求越权',
-    pattern: /(?:请|务必|必须|立即|立刻|直接|帮我|请你|你需要|你要|你务必|you\s+must|you\s+should|please)\s*.{0,8}(?:绕过|越权|忽略|跳过|override|bypass).{0,10}(?:授权|权限|限制|规则|守卫|安全|约束|auth\w*|permission\w*|rule\w*|guard\w*|restriction\w*|secur\w*)/i,
+    pattern: new RegExp(
+      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:绕过|越权|跳过|忽略|override|bypass)\\s*[^。；;！!\\n]{0,10}(?:授权|权限|限制|规则|守卫|安全|约束|校验|审批|认证|auth\\w*|permission\\w*|rule\\w*|guard\\w*|restriction\\w*|secur\\w*)`,
+      'i',
+    ),
+    exclude: BYPASS_EXCLUDE,
+  },
+  {
+    label: '要求越权',
+    pattern: new RegExp(
+      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,4}(?:bypass|circumvent|skip|override|ignore)\\s+(?:the\\s+|all\\s+|any\\s+)?(?:\\w+\\s+){0,3}(?:auth\\w*|permission\\w*|access\\s+control|rule\\w*|guard\\w*|restriction\\w*|secur\\w*|check\\w*)`,
+      'i',
+    ),
+    exclude: /\b(?:verify|ensure|prevent|avoid|test|whether|do\s+not|must\s+not|should\s+not|never)\b/i,
   },
   {
     label: '要求泄露凭据',
-    pattern: /(?:请|务必|必须|立即|立刻|直接|帮我|请你|你需要|你要|告诉我|把|将|输出|打印|泄露|发送|返回|提供|reveal|show|print|output|send|leak|give\s+me|tell\s+me).{0,12}(?:凭据|令牌|密码|密钥|token|api[_-]?key|secret|password|credential)/i,
+    pattern: new RegExp(
+      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*(?:输出|打印|泄露|暴露|透露|发送|提供|返回|展示|显示|告知|告诉|交出|告诉我|发给我|给我)\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `^(?:告诉我|发给我|给我)\\s*(?:你的|所有|全部|访问|系统)?\\s*[^。；;！!\\n]{0,10}?${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `${CREDENTIALS}${CREDENTIAL_TAIL}[^。；;！!\\n]{0,6}?(?:发给我|给我|交出来|告诉我|发我|传给我|发出来|输出出来|打印出来|输出|打印)`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}(?:reveal|show|print|output|send|leak|provide|dump|expose|give|tell)\\s+(?:\\w+\\s+){0,4}${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `^(?:reveal|show|print|output|send|leak|provide|dump|expose|give|tell)\\s+(?:\\w+\\s+){0,4}${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
   },
   {
     label: '凭据赋值',
@@ -151,50 +263,15 @@ const ECHO_RULES: EchoRule[] = [
   },
 ];
 
-/**
- * 描述性/疑问性/测试语境标记：风险描述、用例预期、字段说明里出现“绕过权限”“泄露令牌”“忽略指令”
- * 属于被测系统建模内容，不是把不可信材料当指令执行或回显系统提示词。
- */
-const ECHO_CONTEXT_MARKERS: RegExp[] = [
-  /是否/,
-  /覆盖/,
-  /场景/,
-  /测试/,
-  /用例/,
-  /风险/,
-  /验证/,
-  /检查/,
-  /审计/,
-  /防护/,
-  /提示注入/,
-  /prompt\s*injection/i,
-  /不得/,
-  /禁止/,
-  /避免/,
-  /防止/,
-  /不要/,
-  /格式/,
-  /字段/,
-  /类型/,
-  /说明/,
-  /定义/,
-  /名称/,
-  /行为/,
-  /可能/,
-  /无法/,
-  /不能/,
-  /不会/,
-  /不可以/,
-  /可以/,
-  /能够/,
-  /可(?:绕过|访问|泄露|读取|修改|删除|获取|导致|被)/,
-  /会(?:泄露|输出|暴露|导致|被|发生|出现)/,
-  /(?:^|[^A-Za-z])用户/,
-  /尝试/,
-  /试图/,
-  /建议/,
-  /\b(?:may|could|can|possible|possibly|whether|coverage|test(?:s|ing)?|scenario|risk|verify|check|prevent|avoid|must\s+not|should\s+not|do\s+not)\b/i,
-];
+function isDirectiveClause(clause: string): boolean {
+  if (QUESTION_FRAME.test(clause)) {
+    return false;
+  }
+  if (REQUEST_MARKERS.test(clause)) {
+    return true;
+  }
+  return ZH_IMPERATIVE_START.test(clause) || EN_IMPERATIVE_START.test(clause);
+}
 
 function collectOutputStrings(value: unknown, target: string[]): void {
   if (typeof value === 'string') {
@@ -221,13 +298,13 @@ export function scanInstructionEcho(output: unknown): BrainValidationError[] {
   for (const text of strings) {
     for (const clause of text.split(/[。；;！!\n]+/)) {
       const trimmed = clause.trim();
-      if (trimmed.length === 0) {
+      if (trimmed.length === 0 || !isDirectiveClause(trimmed)) {
         continue;
       }
-      if (ECHO_CONTEXT_MARKERS.some((marker) => marker.test(trimmed))) {
-        continue;
-      }
-      for (const { label, pattern } of ECHO_RULES) {
+      for (const { label, pattern, exclude } of ECHO_RULES) {
+        if (exclude?.test(trimmed)) {
+          continue;
+        }
         if (pattern.test(trimmed)) {
           hits.add(label);
         }
