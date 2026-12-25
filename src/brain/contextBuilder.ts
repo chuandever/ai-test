@@ -111,6 +111,35 @@ export function prepareUntrustedMaterials(
   return { materials, gaps };
 }
 
+export const MATERIAL_GAP_CODES = ['material_truncated', 'untrusted_material_too_large'] as const;
+
+export interface ParsedMaterialGapWarning {
+  code: string;
+  gap_id: string;
+  message: string;
+}
+
+/** 判断缺口是否属于材料截断/超限类，需要在判定警告与交付报告中呈现。 */
+export function isMaterialGap(gap: Gap): boolean {
+  return (MATERIAL_GAP_CODES as readonly string[]).includes(gap.code);
+}
+
+export function formatMaterialGapWarning(gap: Gap): string {
+  return `${gap.code}:${gap.gap_id}:${gap.message}`;
+}
+
+export function materialGapWarnings(gaps: readonly Gap[]): string[] {
+  return gaps.filter(isMaterialGap).map(formatMaterialGapWarning);
+}
+
+export function parseMaterialGapWarning(warning: string): ParsedMaterialGapWarning | null {
+  const match = /^(material_truncated|untrusted_material_too_large):([^:]+):(.+)$/.exec(warning);
+  if (!match) {
+    return null;
+  }
+  return { code: match[1] as string, gap_id: match[2] as string, message: match[3] as string };
+}
+
 export function computeContextHash(
   context: Record<string, unknown>,
   untrustedMaterials: readonly UntrustedMaterial[],
