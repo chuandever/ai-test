@@ -5,11 +5,13 @@ import YAML from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { V1Error } from '../../../src/contracts/errors.js';
+import { listCases } from '../../../src/core/caseWorkflow.js';
 import { loadProject, saveProject } from '../../../src/core/project.js';
 import type { InputBundle, TestCaseV1, TestPlan } from '../../../src/contracts/types.js';
 import {
   caseApprovalRecord,
   createPlanApproval,
+  createTaskCaseConfirmation,
   createWriteApproval,
   planApprovalRecord,
   planHashOf,
@@ -389,6 +391,102 @@ describe('orchestrator/approvals case confirmation', () => {
       'CONFIG',
       'confirmation_hash_mismatch',
     );
+  });
+
+  it('任务级确认记录 source_file 归一为任务相对路径且跨任务隔离', () => {
+    const project = createTestProject();
+    dirs.push(path.dirname(path.dirname(project.dir)));
+    const loaded = loadProject(project.dir);
+    const external = tempDir('aitest-external-confirm-');
+    dirs.push(external);
+    const externalCase = path.join(external, 'cases', 'draft', 'tc-1.yaml');
+    fs.mkdirSync(path.dirname(externalCase), { recursive: true });
+    fs.writeFileSync(externalCase, YAML.stringify(testCase('tc-1')), 'utf8');
+    const externalResult = createTaskCaseConfirmation({
+      project: loaded,
+      taskId: 'task-out',
+      taskDir: external,
+      caseFile: externalCase,
+      by: 'reviewer',
+      now: NOW,
+    });
+    expect(externalResult.confirmation.source_file).toBe('cases/draft/tc-1.yaml');
+    expect(externalResult.confirmation.source_file).not.toContain('..');
+    const stored = JSON.parse(
+      fs.readFileSync(taskConfirmationPath(loaded.dir, 'task-out', 'tc-1'), 'utf8'),
+    ) as { source_file?: string };
+    expect(stored.source_file).toBe('cases/draft/tc-1.yaml');
+    expect(externalResult.confirmation_ref).toBe('cases/confirmations/task-out__tc-1.json');
+    expect(fs.existsSync(path.join(loaded.dir, 'cases', 'confirmed', 'task-out__tc-1.yaml'))).toBe(true);
+
+    const internalFile = writeCaseFile(loaded.dir, testCase('tc-1'));
+    const internalResult = createTaskCaseConfirmation({
+      project: loaded,
+      taskId: 'task-1',
+      caseFile: internalFile,
+      by: 'reviewer',
+      now: NOW,
+    });
+    expect(internalResult.confirmation.source_file).toBe('cases/draft/tc-1.yaml');
+    expect(fs.existsSync(taskConfirmationPath(loaded.dir, 'task-out', 'tc-1'))).toBe(true);
+    expect(fs.existsSync(taskConfirmationPath(loaded.dir, 'task-1', 'tc-1'))).toBe(true);
+  });
+
+  it('外部任务迁移草稿确认保留迁移门禁并归一来源路径', () => {
+    const project = createTestProject();
+    dirs.push(path.dirname(path.dirname(project.dir)));
+    const loaded = loadProject(project.dir);
+    const external = tempDir('aitest-external-migrate-');
+    dirs.push(external);
+    const migrated = {
+      ...testCase('tc-mig'),
+      migration: {
+        schema: 'aitest/case-migration@1',
+        status: 'draft',
+        generated_at: NOW.toISOString(),
+        generated_by: 'legacy-migrator',
+        source_file: 'cases/legacy/tc-mig.yaml',
+        source_sha256: 'a'.repeat(64),
+      },
+    };
+    const externalCase = path.join(external, 'cases', 'draft', 'tc-mig.yaml');
+    fs.mkdirSync(path.dirname(externalCase), { recursive: true });
+    fs.writeFileSync(externalCase, YAML.stringify(migrated), 'utf8');
+    const rejected = expectV1(
+      () =>
+        createTaskCaseConfirmation({
+          project: loaded,
+          taskId: 'task-out-mig',
+          taskDir: external,
+          caseFile: externalCase,
+          by: 'reviewer',
+          now: NOW,
+        }),
+      'CONFIG',
+      'validation_failed',
+    );
+    expect(rejected.message).toContain('迁移草稿');
+    const accepted = createTaskCaseConfirmation({
+      project: loaded,
+      taskId: 'task-out-mig',
+      taskDir: external,
+      caseFile: externalCase,
+      by: 'reviewer',
+      acceptMigration: true,
+      now: NOW,
+    });
+    expect(accepted.confirmation.source_file).toBe('cases/draft/tc-mig.yaml');
+    expect(accepted.confirmation.migration?.accepted_by).toBe('reviewer');
+  });
+
+  it('任务级自动确认副本不被 case list 误列', () => {
+    const project = createTestProject();
+    dirs.push(path.dirname(path.dirname(project.dir)));
+    const loaded = loadProject(project.dir);
+    const caseFile = writeCaseFile(project.dir, testCase('tc-1'));
+    writeAutoCaseConfirmation({ project: loaded, taskId: 'task-1', caseFile, level: 'L2', now: NOW });
+    expect(fs.existsSync(path.join(loaded.dir, 'cases', 'confirmed', 'task-1__tc-1.yaml'))).toBe(true);
+    expect(listCases(loaded)).toEqual([]);
   });
 
   it('审批记录 upsert 去重更新', () => {

@@ -345,6 +345,7 @@ export function createTaskCaseConfirmation(
       force: true,
     });
   }
+  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
   let confirmed: ReturnType<typeof confirmCase>;
   try {
     confirmed = confirmCase({
@@ -354,11 +355,11 @@ export function createTaskCaseConfirmation(
       now: () => nowIso(params.now ?? new Date()),
       ...(params.acceptMigration !== undefined ? { acceptMigration: params.acceptMigration } : {}),
       namespace: params.taskId,
+      sourceRelativeBase: taskDir,
     });
   } catch (error) {
     throw toV1Error(error);
   }
-  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
   const confirmationFile = taskConfirmationPath(params.project, params.taskId, confirmed.confirmation.case_id);
   return {
     confirmation: confirmed.confirmation,
