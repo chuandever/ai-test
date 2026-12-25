@@ -106,6 +106,8 @@ function messageOf(error: unknown): string {
 export class CleanupLedger {
   private readonly records: CleanupLedgerEntry[] = [];
   private readonly ingestedRuns = new Set<string>();
+  private readonly progressRuns = new Set<string>();
+  private readonly runEntries = new Map<string, CleanupLedgerEntry[]>();
   private readonly now: () => Date;
   private readonly defaultCleanupRetries: number;
 
@@ -276,11 +278,48 @@ export class CleanupLedger {
 
   /** 把写计划执行结果（含写动作、回读与清理记录）汇入任务级账本。 */
   recordRunResult(caseId: string, run: RunResult): CleanupLedgerEntry[] {
-    const write = run.write;
-    if (!write) {
+    if (!run.write) {
       return [];
     }
     if (this.ingestedRuns.has(run.run_id)) {
+      if (!this.progressRuns.has(run.run_id)) {
+        return [];
+      }
+      this.progressRuns.delete(run.run_id);
+      return this.replaceRunEntries(caseId, run);
+    }
+    this.ingestedRuns.add(run.run_id);
+    const entries = this.buildRunEntries(caseId, run);
+    this.runEntries.set(run.run_id, entries);
+    return entries;
+  }
+
+  /** 写计划执行过程中的进度落账：同一 run_id 的新快照替换旧条目，供中断恢复使用。 */
+  recordRunProgress(caseId: string, run: RunResult): CleanupLedgerEntry[] {
+    if (!run.write) {
+      return [];
+    }
+    this.ingestedRuns.add(run.run_id);
+    this.progressRuns.add(run.run_id);
+    return this.replaceRunEntries(caseId, run);
+  }
+
+  private replaceRunEntries(caseId: string, run: RunResult): CleanupLedgerEntry[] {
+    const previous = this.runEntries.get(run.run_id) ?? [];
+    if (previous.length > 0) {
+      const remove = new Set(previous);
+      const kept = this.records.filter((entry) => !remove.has(entry));
+      this.records.length = 0;
+      this.records.push(...kept);
+    }
+    const entries = this.buildRunEntries(caseId, run);
+    this.runEntries.set(run.run_id, entries);
+    return entries;
+  }
+
+  private buildRunEntries(caseId: string, run: RunResult): CleanupLedgerEntry[] {
+    const write = run.write;
+    if (!write) {
       return [];
     }
     const hasWriteData =
@@ -291,7 +330,6 @@ export class CleanupLedger {
     if (!hasWriteData) {
       return [];
     }
-    this.ingestedRuns.add(run.run_id);
     const entries: CleanupLedgerEntry[] = [];
     const cleanupRecords = write.cleanup.records ?? [];
     const residueRecords = write.cleanup.residue ?? [];
@@ -495,6 +533,72 @@ export class CleanupLedger {
 
   list(): CleanupLedgerEntry[] {
     return [...this.records];
+  }
+
+  /** 已执行写入但尚未清理/恢复的条目（中断或清理未完成时用于恢复）。 */
+  pendingEntries(): CleanupLedgerEntry[] {
+    return this.records.filter(
+      (entry) => entry.status === 'applied' && entry.cleanup.attempted === false && !entry.residue,
+    );
+  }
+
+  private markResidueEntry(ledgerId: string, reason: string): void {
+    const entry = this.records.find((item) => item.ledger_id === ledgerId);
+    if (!entry) {
+      return;
+    }
+    entry.status = 'residue';
+    entry.residue = true;
+    entry.residue_reason = reason;
+    entry.cleanup = {
+      ...entry.cleanup,
+      attempted: false,
+      ok: false,
+      message: reason,
+    };
+  }
+
+  /**
+   * 对尚未清理的写入执行清理/恢复：提供 handler 时逐条调用，否则如实记为残留。
+   * attempted 仅表示本次恢复动作是否真正尝试处理了待清理条目。
+   */
+  async cleanupPending(
+    handler?: (entry: CleanupLedgerEntry) =>
+      | Promise<{ ok: boolean; message?: string }>
+      | { ok: boolean; message?: string },
+  ): Promise<{ attempted: boolean; ok: boolean; residue: CleanupResidue[] }> {
+    const pending = this.pendingEntries();
+    if (pending.length === 0) {
+      return { attempted: false, ok: this.residue().length === 0, residue: this.residue() };
+    }
+    for (const entry of pending) {
+      if (!handler) {
+        this.markResidueEntry(entry.ledger_id, '恢复清理未执行：缺少清理执行上下文');
+        continue;
+      }
+      let outcome: { ok: boolean; message?: string };
+      try {
+        outcome = await handler(structuredClone(entry));
+      } catch (error) {
+        outcome = { ok: false, message: error instanceof Error ? error.message : String(error) };
+      }
+      if (outcome.ok) {
+        const current = this.records.find((item) => item.ledger_id === entry.ledger_id);
+        if (current) {
+          current.status = current.cleanup.kind === 'restore' ? 'restored' : 'cleaned';
+          current.residue = false;
+          current.cleanup = {
+            ...current.cleanup,
+            attempted: true,
+            ok: true,
+            message: outcome.message ?? '恢复清理完成',
+          };
+        }
+      } else {
+        this.markResidueEntry(entry.ledger_id, outcome.message ?? '恢复清理失败');
+      }
+    }
+    return { attempted: true, ok: this.residue().length === 0, residue: this.residue() };
   }
 
   residue(): CleanupResidue[] {

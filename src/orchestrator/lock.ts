@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -6,16 +7,22 @@ import { V1Error } from '../contracts/errors.js';
 
 export interface TaskLock {
   file: string;
+  token: string;
+  /** 续期租约；锁已失效或被他人回收时返回 false。 */
+  renew: () => boolean;
   release: () => void;
 }
 
 interface TaskLockPayload {
   pid: number;
   task_id: string;
+  token?: string;
   at: string;
 }
 
-const DEFAULT_STALE_MS = 30 * 60 * 1000;
+/** 默认租约大于任务默认最长运行时间（max_seconds_per_task=3600s），并在持有期间自动续期。 */
+const DEFAULT_STALE_MS = 2 * 60 * 60 * 1000;
+const MAX_RENEW_INTERVAL_MS = 60_000;
 
 function readTaskLock(file: string): TaskLockPayload | undefined {
   try {
@@ -26,6 +33,7 @@ function readTaskLock(file: string): TaskLockPayload | undefined {
     return {
       pid: parsed.pid,
       task_id: parsed.task_id,
+      ...(typeof parsed.token === 'string' && parsed.token.length > 0 ? { token: parsed.token } : {}),
       at: typeof parsed.at === 'string' ? parsed.at : nowIso(),
     };
   } catch {
@@ -54,19 +62,20 @@ function lockedError(file: string, existing: TaskLockPayload | undefined): V1Err
 }
 
 /**
- * 任务级文件锁：同一任务同一时间只允许一个 start/resume/confirm/cancel 运行；
- * 超过 staleMs 未更新的锁视为残留，可被新运行回收。
+ * 任务级文件锁：同一任务同一时间只允许一个 start/resume/confirm/cancel 运行。
+ * 锁记录唯一 token 用于归属校验，持有期间按租约自动续期；超过 staleMs 未续期的锁视为残留可被回收。
  */
 export function acquireTaskLock(
   taskDir: string,
   taskId: string,
-  options: { now?: () => Date; staleMs?: number } = {},
+  options: { now?: () => Date; staleMs?: number; renewIntervalMs?: number } = {},
 ): TaskLock {
   ensureDir(taskDir);
   const file = path.join(taskDir, 'task.lock');
   const staleMs = options.staleMs ?? DEFAULT_STALE_MS;
   const now = options.now ?? (() => new Date());
-  const payload: TaskLockPayload = { pid: process.pid, task_id: taskId, at: nowIso(now()) };
+  const token = randomUUID();
+  const payload: TaskLockPayload = { pid: process.pid, task_id: taskId, token, at: nowIso(now()) };
 
   const tryCreate = (): void => {
     fs.writeFileSync(file, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', flag: 'wx' });
@@ -93,16 +102,38 @@ export function acquireTaskLock(
     }
   }
 
+  const rewriteIfOwned = (): boolean => {
+    const current = exists(file) ? readTaskLock(file) : undefined;
+    if (!current || current.token !== token) {
+      return false;
+    }
+    const next: TaskLockPayload = { ...payload, at: nowIso(now()) };
+    fs.writeFileSync(file, `${JSON.stringify(next)}\n`, 'utf8');
+    return true;
+  };
+
+  const intervalMs =
+    options.renewIntervalMs ?? Math.min(MAX_RENEW_INTERVAL_MS, Math.max(100, Math.floor(staleMs / 3)));
+  const timer = setInterval(() => {
+    if (!rewriteIfOwned()) {
+      clearInterval(timer);
+    }
+  }, intervalMs);
+  timer.unref?.();
+
   let released = false;
   return {
     file,
+    token,
+    renew: () => rewriteIfOwned(),
     release: () => {
       if (released) {
         return;
       }
       released = true;
+      clearInterval(timer);
       const current = exists(file) ? readTaskLock(file) : undefined;
-      if (current && current.task_id !== taskId) {
+      if (!current || current.token !== token) {
         return;
       }
       fs.rmSync(file, { force: true });

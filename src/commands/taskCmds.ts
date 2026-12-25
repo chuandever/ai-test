@@ -51,6 +51,10 @@ function taskOutcomeData(outcome: TaskRunOutcome): Record<string, unknown> {
     blockers: outcome.blockers,
     artifacts: outcome.artifacts,
     next_action: outcome.next_action,
+    ...(outcome.pending_approvals && outcome.pending_approvals.length > 0
+      ? { pending_approvals: outcome.pending_approvals }
+      : {}),
+    ...(outcome.warnings && outcome.warnings.length > 0 ? { warnings: outcome.warnings } : {}),
   };
 }
 
@@ -69,6 +73,9 @@ function outcomeLines(outcome: TaskRunOutcome): string[] {
   }
   if (outcome.pending_approvals && outcome.pending_approvals.length > 0) {
     lines.push(`待确认：${outcome.pending_approvals.join(', ')}`);
+  }
+  for (const warning of outcome.warnings ?? []) {
+    lines.push(`警告：${warning}`);
   }
   return lines;
 }
@@ -155,6 +162,9 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
           ...(status.data.status_reason ? [`说明：${status.data.status_reason}`] : []),
           `门禁：${status.data.gates.map((gate) => `${gate.gate_id}:${gate.status}`).join(' ') || '无'}`,
           `审批：${status.data.approvals.length} 条`,
+          ...(status.data.pending_approvals && status.data.pending_approvals.length > 0
+            ? [`待确认：${status.data.pending_approvals.join(', ')}`]
+            : []),
         ]);
       } catch (error) {
         emitV1Error(context, json, 'task.status', error);

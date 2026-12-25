@@ -1,4 +1,5 @@
-import { CASE_ACTIONS_V1, OBSERVATION_ACTIONS } from '../contracts/constants.js';
+import { OBSERVATION_ACTIONS } from '../contracts/constants.js';
+import { CASE_ACTIONS } from '../core/caseRunner.js';
 import { V1Error } from '../contracts/errors.js';
 import { validateWithSchema } from '../contracts/loader.js';
 import type {
@@ -12,6 +13,8 @@ import type {
 import { resolveSecretRef } from '../core/secrets.js';
 import { validateCredentialRefs } from '../intake/credentials.js';
 import { validateModelGate } from '../understand/modelValidator.js';
+import { categoryCountsMatch } from '../core/blocked.js';
+import type { RunResult } from '../types.js';
 
 export const GATE_DEFS = {
   G1: { gate_id: 'G1', name: 'InputReady' },
@@ -360,11 +363,11 @@ export function evaluateCaseStaticGate(
       }
       seenStepIds.add(stepId);
       const action = typeof step.action === 'string' ? step.action : '';
-      if (!(CASE_ACTIONS_V1 as readonly string[]).includes(action)) {
+      if (!(CASE_ACTIONS as readonly string[]).includes(action)) {
         errors.push({
           path: `${basePath}.steps`,
           code: 'case_action_unsupported',
-          message: `用例 ${caseId} 使用了未登记动作：${action}`,
+          message: `用例 ${caseId} 使用了当前阶段不可用动作：${action}`,
         });
       }
       if (OBSERVATION_ACTIONS.has(action)) {
@@ -458,14 +461,33 @@ export function evaluateCaseStaticGate(
 
 export interface VerdictGateOptions {
   minCompleteness?: number;
+  /** 与判定一一对应的运行结果；用于核对四态优先级与 blocked_by_category 统计自洽。 */
+  runs?: readonly RunResult[];
 }
 
-/** G6 VerdictGate：四态、统计自洽、证据门禁公式与归因约束。 */
+/** G6 VerdictGate：四态、统计自洽、证据门禁公式、归因约束与四态判定规则。 */
 export function evaluateVerdictGate(
   verdicts: readonly Verdict[],
   options: VerdictGateOptions = {},
 ): GateResult {
   const errors: GateIssue[] = [];
+  const passReasons = new Set(['all_expected_items_verified']);
+  const failReasons = new Set(['assertion_failed', 'step_failed']);
+  const blockedReasons = new Set([
+    'capability_missing',
+    'blocked_environment',
+    'blocked_data',
+    'blocked_tool',
+    'blocked_irreversible',
+    'write_not_authorized',
+    'dual_channel_conflict',
+    'manual_review_required',
+  ]);
+  const unverifiedReasons = new Set([
+    'expected_item_uncovered',
+    'expected_item_manual_missing',
+    'evidence_insufficient',
+  ]);
   verdicts.forEach((verdict, index) => {
     const basePath = `$.verdicts[${index}]`;
     const schema = validateWithSchema('verdict', verdict);
@@ -494,6 +516,17 @@ export function evaluateVerdictGate(
         message: `判定统计不自洽：${verdict.case_id}`,
       });
     }
+    const run = options.runs?.find((candidate) => candidate.run_id === verdict.run_id);
+    if (run?.summary.blocked_by_category !== undefined) {
+      const blocked = run.summary.blocked ?? 0;
+      if (!categoryCountsMatch(run.summary.blocked_by_category, blocked)) {
+        errors.push({
+          path: `${basePath}.summary`,
+          code: 'gate_failed',
+          message: `blocked_by_category 统计与 blocked 步骤数不一致：${verdict.case_id}`,
+        });
+      }
+    }
     const gate = verdict.evidence_gate;
     if (gate?.formula_version !== 'evidence_gate@1') {
       errors.push({
@@ -515,6 +548,28 @@ export function evaluateVerdictGate(
         });
       }
     }
+    const overridden =
+      typeof verdict.overridden_by?.by === 'string' &&
+      verdict.overridden_by.by.trim().length > 0 &&
+      typeof verdict.overridden_by?.reason === 'string' &&
+      verdict.overridden_by.reason.trim().length > 0;
+    const contradictions = Array.isArray(verdict.contradictions) ? verdict.contradictions : [];
+    if (contradictions.length > 0 && !overridden) {
+      if (verdict.status !== 'blocked' || verdict.reason_code !== 'dual_channel_conflict') {
+        errors.push({
+          path: `${basePath}.contradictions`,
+          code: 'gate_failed',
+          message: `存在双路判定冲突但未收敛为 blocked/dual_channel_conflict：${verdict.case_id}`,
+        });
+      }
+      if (verdict.status === 'pass') {
+        errors.push({
+          path: `${basePath}.status`,
+          code: 'evidence_insufficient',
+          message: `存在双路判定冲突却判定为 pass：${verdict.case_id}`,
+        });
+      }
+    }
     if (verdict.status === 'pass' || verdict.status === 'unverified') {
       if (verdict.attribution !== null || verdict.triage_source !== 'none') {
         errors.push({
@@ -524,21 +579,119 @@ export function evaluateVerdictGate(
         });
       }
     }
+    const threshold = options.minCompleteness;
+    const belowThreshold =
+      gate !== undefined &&
+      gate.required > 0 &&
+      typeof threshold === 'number' &&
+      gate.completeness < threshold;
     if (verdict.status === 'pass') {
-      const waived =
-        typeof verdict.overridden_by?.reason === 'string' &&
-        verdict.overridden_by.reason.trim().length > 0;
-      const threshold = options.minCompleteness;
-      const belowThreshold =
-        gate !== undefined &&
-        gate.required > 0 &&
-        typeof threshold === 'number' &&
-        gate.completeness < threshold;
-      if ((!gate?.passed || belowThreshold) && !waived) {
+      if (!overridden) {
+        if (!passReasons.has(verdict.reason_code)) {
+          errors.push({
+            path: `${basePath}.reason_code`,
+            code: 'gate_failed',
+            message: `pass 的 reason_code 必须为 all_expected_items_verified：${verdict.case_id}`,
+          });
+        }
+        if (items.some((item) => item.status !== 'verified')) {
+          errors.push({
+            path: `${basePath}.expected_items`,
+            code: 'evidence_insufficient',
+            message: `pass 必须所有预期项 verified：${verdict.case_id}`,
+          });
+        }
+        if (run && run.status !== 'passed') {
+          errors.push({
+            path: `${basePath}.status`,
+            code: 'evidence_insufficient',
+            message: `RunResult.status=${run.status} 却判定为 pass：${verdict.case_id}`,
+          });
+        }
+        if (!gate?.passed || belowThreshold) {
+          errors.push({
+            path: `${basePath}.evidence_gate`,
+            code: 'evidence_insufficient',
+            message: `证据门禁未通过却判定为 pass：${verdict.case_id}`,
+          });
+        }
+      }
+    } else if (verdict.status === 'fail') {
+      if (!overridden) {
+        const hasFailedEvidence =
+          failed > 0 ||
+          (run !== undefined &&
+            (run.status === 'failed' ||
+              (run.steps ?? []).some((step) => step.status === 'failed'))) ||
+          items.some((item) =>
+            (Array.isArray(item.assertions) ? item.assertions : []).some(
+              (assertion) =>
+                typeof assertion === 'object' &&
+                assertion !== null &&
+                (assertion as Record<string, unknown>).passed === false,
+            ),
+          ) ||
+          verdict.reason_code === 'step_failed';
+        if (!failReasons.has(verdict.reason_code)) {
+          errors.push({
+            path: `${basePath}.reason_code`,
+            code: 'gate_failed',
+            message: `fail 的 reason_code 必须为 assertion_failed 或 step_failed：${verdict.case_id}`,
+          });
+        }
+        if (!hasFailedEvidence) {
+          errors.push({
+            path: `${basePath}.expected_items`,
+            code: 'gate_failed',
+            message: `fail 必须存在失败预期项、失败断言或失败步骤：${verdict.case_id}`,
+          });
+        }
+      }
+    } else if (verdict.status === 'blocked') {
+      if (!overridden && !blockedReasons.has(verdict.reason_code)) {
         errors.push({
-          path: `${basePath}.evidence_gate`,
-          code: 'evidence_insufficient',
-          message: `证据门禁未通过却判定为 pass：${verdict.case_id}`,
+          path: `${basePath}.reason_code`,
+          code: 'gate_failed',
+          message: `blocked 的 reason_code 不属于阻塞原因集合：${verdict.case_id}`,
+        });
+      }
+    } else if (verdict.status === 'unverified' && !overridden) {
+      if (run && run.status !== 'passed') {
+        errors.push({
+          path: `${basePath}.status`,
+          code: 'gate_failed',
+          message: `RunResult.status=${run.status} 却判定为 unverified：${verdict.case_id}`,
+        });
+      }
+      if (!unverifiedReasons.has(verdict.reason_code)) {
+        errors.push({
+          path: `${basePath}.reason_code`,
+          code: 'gate_failed',
+          message: `unverified 的 reason_code 不属于未核验原因集合：${verdict.case_id}`,
+        });
+      }
+      if (gate?.passed === true && unverified === 0) {
+        errors.push({
+          path: `${basePath}.expected_items`,
+          code: 'gate_failed',
+          message: `unverified 必须存在未核验预期项或证据门禁未通过：${verdict.case_id}`,
+        });
+      }
+      if (verdict.reason_code === 'evidence_insufficient' && gate?.passed === true) {
+        errors.push({
+          path: `${basePath}.reason_code`,
+          code: 'gate_failed',
+          message: `evidence_insufficient 与证据门禁通过不一致：${verdict.case_id}`,
+        });
+      }
+      if (
+        verdict.reason_code === 'expected_item_manual_missing' &&
+        !items.some((item) => item.criterion === 'manual' && item.status === 'unverified')
+      ) {
+        errors.push({
+          path: `${basePath}.reason_code`,
+          code: 'gate_failed',
+          message: `expected_item_manual_missing 缺少未核验的人工预期项：${verdict.case_id}`,
         });
       }
     }

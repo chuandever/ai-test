@@ -160,6 +160,7 @@ export async function defaultUnderstandStage(
       now: context.now,
       language: context.bundle.task.delivery.language,
       promptVersion: context.config.brain.prompt_version,
+      maxAttempts: context.config.brain.max_attempts,
       maxPages: context.config.orchestrator.budgets.max_pages,
     },
   });

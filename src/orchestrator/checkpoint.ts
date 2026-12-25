@@ -11,7 +11,13 @@ import {
   writeJsonFile,
 } from '../core/fsx.js';
 import type { TaskBudgetSnapshot } from '../execute/budget.js';
-import type { ArtifactHash, TaskCheckpointRef, TaskDocument } from './taskStore.js';
+import {
+  portableTaskPath,
+  resolveTaskStoredPath,
+  type ArtifactHash,
+  type TaskCheckpointRef,
+  type TaskDocument,
+} from './taskStore.js';
 import type { TaskState } from './stateMachine.js';
 
 export interface CheckpointCaseRecord {
@@ -41,14 +47,18 @@ export interface CheckpointDocument {
 export function collectArtifactHashes(
   projectDir: string,
   files: readonly string[],
+  taskDir?: string,
 ): ArtifactHash[] {
+  const resolvedProject = path.resolve(projectDir);
   const hashes: ArtifactHash[] = [];
   const seen = new Set<string>();
   for (const file of files) {
     if (!exists(file)) {
       continue;
     }
-    const relative = relativePosix(projectDir, file);
+    const relative = taskDir
+      ? portableTaskPath(resolvedProject, path.resolve(taskDir), file)
+      : relativePosix(resolvedProject, file);
     if (seen.has(relative)) {
       continue;
     }
@@ -84,7 +94,7 @@ export function writeCheckpoint(params: WriteCheckpointParams): CheckpointDocume
     updated_at: timestamp,
     artifact_hashes:
       params.artifactPaths !== undefined
-        ? collectArtifactHashes(params.projectDir, params.artifactPaths)
+        ? collectArtifactHashes(params.projectDir, params.artifactPaths, params.taskDir)
         : (previous?.artifact_hashes ?? []),
     completed_case_ids: [...(params.completedCaseIds ?? previous?.completed_case_ids ?? [])],
     executed_cases: [...(params.executedCases ?? previous?.executed_cases ?? [])],
@@ -99,16 +109,30 @@ export function checkpointRefOf(
   projectDir: string,
   taskId: string,
   checkpoint: CheckpointDocument,
+  taskDir?: string,
 ): TaskCheckpointRef {
+  const resolvedProject = path.resolve(projectDir);
+  const resolvedTaskDir = taskDir
+    ? path.resolve(taskDir)
+    : path.join(resolvedProject, 'tasks', taskId);
   return {
     last_safe_state: checkpoint.last_safe_state,
-    checkpoint_path: `tasks/${taskId}/checkpoint.json`,
+    checkpoint_path: portableTaskPath(
+      resolvedProject,
+      resolvedTaskDir,
+      path.join(resolvedTaskDir, 'checkpoint.json'),
+    ),
     artifact_hashes: checkpoint.artifact_hashes,
   };
 }
 
-export function applyCheckpointRef(doc: TaskDocument, projectDir: string, checkpoint: CheckpointDocument): void {
-  doc.checkpoint = checkpointRefOf(projectDir, doc.task_id, checkpoint);
+export function applyCheckpointRef(
+  doc: TaskDocument,
+  projectDir: string,
+  checkpoint: CheckpointDocument,
+  taskDir?: string,
+): void {
+  doc.checkpoint = checkpointRefOf(projectDir, doc.task_id, checkpoint, taskDir);
 }
 
 export function readCheckpointDocument(taskDir: string): CheckpointDocument | undefined {
@@ -140,7 +164,10 @@ export function verifyCheckpoint(params: VerifyCheckpointParams): CheckpointDocu
   if (!checkpoint) {
     throw new V1Error('CONFIG', '断点文件缺失，无法恢复任务', {
       reasonCode: 'schema_invalid',
-      details: { checkpoint_path: relativePosix(params.projectDir, file), task_id: params.taskId },
+      details: {
+        checkpoint_path: portableTaskPath(path.resolve(params.projectDir), params.taskDir, file),
+        task_id: params.taskId,
+      },
     });
   }
   if (checkpoint.schema !== 'aitest/checkpoint@1' || checkpoint.task_id !== params.taskId) {
@@ -170,7 +197,7 @@ export function verifyCheckpoint(params: VerifyCheckpointParams): CheckpointDocu
     }
   }
   for (const artifact of checkpoint.artifact_hashes) {
-    const absolute = path.join(path.resolve(params.projectDir), artifact.path);
+    const absolute = resolveTaskStoredPath(params.projectDir, params.taskDir, artifact.path);
     if (!exists(absolute)) {
       throw mismatch('断点引用的产物缺失', { path: artifact.path });
     }

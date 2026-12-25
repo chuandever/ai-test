@@ -72,6 +72,53 @@ describe('orchestrator/lock', () => {
     }
   });
 
+  it('锁归属按 token 校验：过期回收后旧持有者不会误删新锁，续期阻止回收', () => {
+    const dir = tempDir('aitest-task-lock-');
+    try {
+      let clock = new Date('2026-12-25T05:00:00.000Z');
+      const now = () => clock;
+      const first = acquireTaskLock(dir, 'task-1', { now, staleMs: 1000, renewIntervalMs: 100000 });
+      expect(first.renew()).toBe(true);
+
+      // 续期后即使超过初始租约时间，仍不可被抢占
+      clock = new Date(clock.getTime() + 800);
+      expect(first.renew()).toBe(true);
+      clock = new Date(clock.getTime() + 1200);
+      const second = acquireTaskLock(dir, 'task-1', { now, staleMs: 1000, renewIntervalMs: 100000 });
+      expect(second.token).not.toBe(first.token);
+      // 旧持有者释放时不应删除新锁
+      first.release();
+      expect(fs.existsSync(path.join(dir, 'task.lock'))).toBe(true);
+      expect(JSON.parse(fs.readFileSync(path.join(dir, 'task.lock'), 'utf8')).token).toBe(second.token);
+      expect(first.renew()).toBe(false);
+
+      // 新持有者释放后清理锁文件
+      second.release();
+      expect(fs.existsSync(path.join(dir, 'task.lock'))).toBe(false);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('同一任务的不同 token 锁不会被旧持有者释放', () => {
+    const dir = tempDir('aitest-task-lock-');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const lockFile = path.join(dir, 'task.lock');
+      const lock = acquireTaskLock(dir, 'task-1', { renewIntervalMs: 100000 });
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: 2, task_id: 'task-1', token: 'other-token', at: new Date().toISOString() }),
+        'utf8',
+      );
+      lock.release();
+      expect(fs.existsSync(lockFile)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(lockFile, 'utf8')).token).toBe('other-token');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it('释放时不会删除他人持有的锁，非 EEXIST 错误直接上抛', () => {
     const dir = tempDir('aitest-task-lock-');
     try {

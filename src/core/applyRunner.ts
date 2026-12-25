@@ -47,6 +47,8 @@ export interface ApplyRunOptions {
   startedAt?: string;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
+  /** 写执行进度快照：供编排层在步骤之间持久化清理账本，支持中断恢复。 */
+  onProgress?: (run: RunResult) => void;
 }
 
 interface HandleState {
@@ -1185,6 +1187,59 @@ export class ApplyRunner {
     }
   }
 
+  private notifyProgress(steps: StepResult[], status: RunResult['status']): void {
+    const callback = this.options.onProgress;
+    if (!callback) {
+      return;
+    }
+    const { project, plan, environment, runId } = this.options;
+    const version = versionMeta(project);
+    const policy = project.data.write_policy;
+    callback({
+      run_id: runId,
+      kind: 'apply',
+      project: project.data.identity.name,
+      started_at: this.options.startedAt ?? nowIso(),
+      finished_at: nowIso(),
+      status,
+      state: { value: 'unknown', source: 'unknown' },
+      environment: environmentMeta(project),
+      version,
+      tool_version: version.tool,
+      summary: {
+        total: steps.length,
+        passed: steps.filter((step) => step.status === 'passed').length,
+        failed: steps.filter((step) => step.status === 'failed').length,
+        blocked: steps.filter((step) => step.status === 'blocked').length,
+      },
+      steps: [...steps],
+      blockers: [],
+      evidence_dir: '',
+      audit_file: '',
+      apply: {
+        plan: { id: plan.id, title: plan.title, file: this.options.planFile },
+        read_only: false,
+      },
+      write: {
+        authorized: this.grant !== undefined,
+        auth_ref: this.grant?.authRef ?? (policy.status === 'approved' ? policy.approval_ref ?? null : null),
+        environment: environment.id,
+        scope: plan.scope ?? this.actions[0]?.scope ?? null,
+        max_writes_per_run: policy.max_writes_per_run,
+        writes: this.writes,
+        rollback_mode: policy.rollback,
+        actions: [...this.actions],
+        cleanup: {
+          // 进度快照中文句柄仍在执行中：未清理动作按 pending 记录，由恢复/取消时从账本清理。
+          ok: true,
+          attempted: this.cleanupRecords.length,
+          records: [...this.cleanupRecords],
+          residue: [],
+        },
+      },
+    });
+  }
+
   private residueRecords(): CleanupRecord[] {
     return this.openHandles.map((name) => {
       const records = this.cleanupRecords.filter((record) => record.handle === name);
@@ -1358,6 +1413,7 @@ export class ApplyRunner {
           } else if (result.status === 'failed') {
             status = status === 'blocked' ? status : 'failed';
           }
+          this.notifyProgress(steps, status);
           if (result.status !== 'passed') {
             const evidence = await driver
               .screenshot(`failure-${result.id}`)
@@ -1371,6 +1427,7 @@ export class ApplyRunner {
       } finally {
         await this.teardownAll();
         this.options.driver.revoke();
+        this.notifyProgress(steps, status);
       }
     }
 

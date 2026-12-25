@@ -4,8 +4,18 @@ import path from 'node:path';
 import YAML from 'yaml';
 
 import { createBrainAdapter } from '../brain/index.js';
-import { FileBrainCallRecorder } from '../brain/recorder.js';
-import { parseConfigV1, loadConfigV1, type LoadedConfigV1 } from '../contracts/config.js';
+import { BrainBudget, budgetLimitsFromConfig } from '../brain/budget.js';
+import {
+  FileBrainCallRecorder,
+  type BrainCallRecorder,
+  type BrainCallRecord,
+} from '../brain/recorder.js';
+import {
+  defaultConfigV1,
+  parseConfigV1,
+  loadConfigV1,
+  type LoadedConfigV1,
+} from '../contracts/config.js';
 import type { ErrorCodeV1 } from '../contracts/errorRegistry.js';
 import { loadCapabilities } from '../core/capability.js';
 import { V1Error, toV1Error } from '../contracts/errors.js';
@@ -24,12 +34,6 @@ import { AuditLog } from '../core/audit.js';
 import { openSession, type BrowserSession } from '../core/browser.js';
 import { normalizeBlocker } from '../core/blocked.js';
 import { PlaywrightCaseDriver } from '../core/caseDriver.js';
-import {
-  caseRelative,
-  confirmCase,
-  confirmationPath,
-  loadConfirmation,
-} from '../core/caseWorkflow.js';
 import { errorMessage } from '../core/errors.js';
 import {
   ensureDir,
@@ -51,6 +55,7 @@ import {
   type TaskExecutionMode,
   type TaskExecutionResult,
   type WritePlanExecution,
+  type CleanupLedgerEntry,
 } from '../execute/index.js';
 import { effectiveCaseCapture, type CaseDriver } from '../core/caseRunner.js';
 import { judgeCaseWithTriage } from '../judge/triage.js';
@@ -58,6 +63,7 @@ import type { Blocker, CaseDefinition, LoadedProject, RunResult } from '../types
 import {
   caseApprovalRecord,
   createPlanApproval,
+  createTaskCaseConfirmation,
   createWriteApproval,
   planApprovalRecord,
   planHashOf,
@@ -123,7 +129,9 @@ import {
   generateTaskId,
   listTaskDocuments,
   loadTaskDocument,
+  portableTaskPath,
   recordGate,
+  resolveTaskStoredPath,
   registerTaskLocation,
   saveTaskDocument,
   taskDirOf,
@@ -156,6 +164,11 @@ export interface OrchestratorDeps {
   now?: () => Date;
   timeoutMs?: number;
   headed?: boolean;
+  sleep?: (ms: number) => Promise<void>;
+  /** 取消/恢复时对未清理写条目的清理执行器；未提供时如实记为残留。 */
+  cleanupPendingWrite?: (
+    entry: CleanupLedgerEntry,
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
 }
 
 export interface TaskStartOptions {
@@ -200,6 +213,7 @@ export interface TaskRunOutcome {
   artifacts: Record<string, string | undefined>;
   next_action: TaskNextAction;
   pending_approvals?: string[];
+  warnings?: string[];
   verdicts?: Verdict[];
 }
 
@@ -235,6 +249,9 @@ interface RunContext {
   deps: OrchestratorDeps;
   nowFn: () => Date;
   moduleLoader: OptionalModuleLoader;
+  brainBudget?: BrainBudget;
+  brainRecorder?: CountingBrainCallRecorder;
+  warnings: string[];
   model?: ContractSystemModel;
   plan?: TestPlan;
   cases?: TestCaseV1[];
@@ -248,7 +265,24 @@ function stamp(context: RunContext): string {
 }
 
 function relOf(context: RunContext, absolute: string): string {
-  return relativePosix(context.projectDir, path.resolve(absolute));
+  return portableTaskPath(context.projectDir, context.paths.dir, path.resolve(absolute));
+}
+
+class CountingBrainCallRecorder implements BrainCallRecorder {
+  readonly delegate: BrainCallRecorder;
+  retries: number;
+
+  constructor(delegate: BrainCallRecorder, initialRetries = 0) {
+    this.delegate = delegate;
+    this.retries = initialRetries;
+  }
+
+  record(entry: BrainCallRecord): void {
+    if (entry.meta.attempt > 1 || entry.request.metadata.retry_of !== undefined) {
+      this.retries += 1;
+    }
+    this.delegate.record(entry);
+  }
 }
 
 function displayTaskDir(projectDir: string, taskDir: string): string {
@@ -353,9 +387,10 @@ function blockerOfError(error: V1Error): Blocker {
     category === 'irreversible'
       ? category
       : undefined;
+  const blockerCategory = validCategory ?? 'tool';
   return normalizeBlocker({
-    code: error.code === 'BLOCKED' ? 'blocked:tool' : error.code,
-    ...(validCategory ? { category: validCategory } : {}),
+    code: `blocked:${blockerCategory}`,
+    category: blockerCategory,
     ...(error.reasonCode ? { reason_code: error.reasonCode } : {}),
     message: error.message,
     ...(error.hint ? { hint: error.hint } : {}),
@@ -373,6 +408,7 @@ function blockFromError(context: BlockableContext, error: unknown): never {
     context.doc.state = next;
   }
   context.doc.blockers.push(blockerOfError(v1));
+  delete context.doc.pending_approvals;
   context.doc.status_reason = v1.message;
   context.doc.updated_at = nowIso(context.nowFn());
   saveTaskDocument(context.projectDir, context.doc);
@@ -419,6 +455,22 @@ function gateRecord(
   });
 }
 
+function markGatePending(
+  context: RunContext,
+  gateId: keyof typeof GATE_DEFS,
+  details?: unknown,
+): void {
+  const def = GATE_DEFS[gateId];
+  recordGate(context.doc, {
+    gate_id: def.gate_id,
+    name: def.name,
+    status: 'pending',
+    checked_at: stamp(context),
+    ...(details !== undefined ? { details } : {}),
+  });
+  context.doc.updated_at = stamp(context);
+}
+
 function setState(
   context: RunContext,
   next: TaskState,
@@ -432,6 +484,27 @@ function setState(
     context.doc.status_reason = statusReason;
   } else {
     delete context.doc.status_reason;
+  }
+  if (next !== 'AWAITING_CONFIRMATION') {
+    delete context.doc.pending_approvals;
+  }
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+}
+
+function rememberPending(context: RunContext, pending: readonly string[]): void {
+  context.doc.pending_approvals = [...pending];
+}
+
+function syncBrainUsage(context: RunContext): void {
+  if (context.brainBudget) {
+    const snapshot = context.brainBudget.snapshot();
+    context.doc.budgets.brain_calls.used = snapshot.calls;
+    context.doc.budgets.tokens.used = snapshot.tokens;
+    context.doc.budgets.cost_usd.used = snapshot.cost_usd;
+  }
+  if (context.brainRecorder) {
+    context.doc.retries.brain.used = context.brainRecorder.retries;
   }
   context.doc.updated_at = stamp(context);
   saveTaskDocument(context.projectDir, context.doc);
@@ -525,6 +598,11 @@ function taskArtifactPaths(context: RunContext, extra: string[] = []): string[] 
   return paths.filter((file) => exists(file));
 }
 
+function currentLedgerCursor(context: RunContext): number {
+  const snapshot = readJsonFileOptional<{ entries?: unknown[] }>(context.paths.cleanupLedger);
+  return Array.isArray(snapshot?.entries) ? snapshot.entries.length : 0;
+}
+
 function writeTaskCheckpoint(
   context: RunContext,
   lastSafeState: TaskState,
@@ -532,6 +610,7 @@ function writeTaskCheckpoint(
     artifactPaths?: string[];
     completedCaseIds?: string[];
     executedCases?: CheckpointCaseRecord[];
+    writeLedgerCursor?: number;
   } = {},
 ): void {
   const checkpoint = writeCheckpoint({
@@ -542,10 +621,11 @@ function writeTaskCheckpoint(
     artifactPaths: taskArtifactPaths(context, extras.artifactPaths ?? []),
     ...(extras.completedCaseIds ? { completedCaseIds: extras.completedCaseIds } : {}),
     ...(extras.executedCases ? { executedCases: extras.executedCases } : {}),
+    writeLedgerCursor: extras.writeLedgerCursor ?? currentLedgerCursor(context),
     budget: context.doc.budgets,
     now: context.nowFn(),
   });
-  applyCheckpointRef(context.doc, context.projectDir, checkpoint);
+  applyCheckpointRef(context.doc, context.projectDir, checkpoint, context.paths.dir);
   context.doc.updated_at = stamp(context);
   saveTaskDocument(context.projectDir, context.doc);
 }
@@ -688,7 +768,8 @@ function loadExecutedRecords(context: RunContext): ExecutedCaseRecord[] {
   const byId = new Map(cases.map((candidate) => [candidate.id, candidate]));
   const records: ExecutedCaseRecord[] = [];
   for (const entry of checkpoint?.executed_cases ?? []) {
-    const runFile = path.join(context.projectDir, entry.run_dir, 'result.json');
+    const runDir = resolveTaskStoredPath(context.projectDir, context.paths.dir, entry.run_dir);
+    const runFile = path.join(runDir, 'result.json');
     const run = readJsonFileOptional<RunResult>(runFile);
     if (!run) {
       throw new V1Error('CONFIG', `断点引用的运行结果缺失：${entry.run_id}`, {
@@ -709,7 +790,7 @@ function loadExecutedRecords(context: RunContext): ExecutedCaseRecord[] {
       case_definition: definition as unknown as TaskCaseDefinition,
       run_id: entry.run_id,
       run,
-      run_dir: path.join(context.projectDir, entry.run_dir),
+      run_dir: runDir,
       run_dir_relative: entry.run_dir,
       attempts: entry.attempts,
       retried: entry.retried,
@@ -755,6 +836,16 @@ function buildOutcome(
     verdicts?: Verdict[];
   } = {},
 ): TaskRunOutcome {
+  const pending =
+    options.pendingApprovals ??
+    (context.doc.state === 'AWAITING_CONFIRMATION' ? context.doc.pending_approvals : undefined);
+  const nextAction =
+    options.nextActionOverride ??
+    (context.doc.state === 'AWAITING_CONFIRMATION' &&
+    Array.isArray(pending) &&
+    pending.length === 0
+      ? 'continue'
+      : nextActionForTaskState(context.doc.state));
   return {
     task_id: context.doc.task_id,
     task_dir: displayTaskDir(context.projectDir, context.paths.dir),
@@ -762,11 +853,9 @@ function buildOutcome(
     gaps: context.bundle?.gaps ?? [],
     blockers: context.doc.blockers,
     artifacts: context.doc.artifacts,
-    next_action:
-      options.nextActionOverride ?? nextActionForTaskState(context.doc.state),
-    ...(options.pendingApprovals && options.pendingApprovals.length > 0
-      ? { pending_approvals: options.pendingApprovals }
-      : {}),
+    next_action: nextAction,
+    ...(pending && pending.length > 0 ? { pending_approvals: pending } : {}),
+    ...(context.warnings.length > 0 ? { warnings: context.warnings } : {}),
     ...(options.verdicts ? { verdicts: options.verdicts } : {}),
   };
 }
@@ -824,7 +913,14 @@ function buildContext(params: {
     deps: params.deps,
     nowFn: params.nowFn,
     moduleLoader: params.deps.moduleLoader ?? defaultOptionalModuleLoader,
+    warnings: [],
   };
+}
+
+interface AdapterResources {
+  adapter: BrainAdapter;
+  budget?: BrainBudget;
+  recorder?: CountingBrainCallRecorder;
 }
 
 function createAdapterFor(
@@ -833,16 +929,30 @@ function createAdapterFor(
   taskDir: string,
   deps: OrchestratorDeps,
   nowFn: () => Date,
-): BrainAdapter {
+  budgets: TaskDocument['budgets'],
+  retriesBrainUsed: number,
+): AdapterResources {
   if (deps.adapter) {
-    return deps.adapter;
+    return { adapter: deps.adapter };
   }
-  return createBrainAdapter(config.brain, {
+  const budget = new BrainBudget(budgetLimitsFromConfig(config.brain.budget), {
+    calls: budgets.brain_calls.used,
+    tokens: budgets.tokens.used,
+    cost_usd: budgets.cost_usd.used,
+  });
+  const recorder = new CountingBrainCallRecorder(
+    new FileBrainCallRecorder({ taskDir }),
+    retriesBrainUsed,
+  );
+  const adapter = createBrainAdapter(config.brain, {
     baseDir: projectDir,
     env: deps.env ?? process.env,
-    recorder: new FileBrainCallRecorder({ taskDir }),
+    recorder,
+    budget,
     now: nowFn,
+    ...(deps.sleep ? { sleep: deps.sleep } : {}),
   });
+  return { adapter, budget, recorder };
 }
 
 async function runInputStages(
@@ -874,6 +984,13 @@ async function runInputStages(
     });
   } catch (error) {
     gateRecord(context, 'G1', 'failed', { error: errorMessage(error) });
+    recordGate(context.doc, {
+      gate_id: 'G1b',
+      name: 'InputGaps',
+      status: 'failed',
+      checked_at: stamp(context),
+      details: { error: errorMessage(error) },
+    });
     finishStage(context, 'intake', 'blocked');
     blockFromError(context, error);
   }
@@ -892,6 +1009,13 @@ async function runInputStages(
   gateRecord(context, 'G1', 'passed', {
     gaps: intake.gaps.length,
     blocking: 0,
+  });
+  recordGate(context.doc, {
+    gate_id: 'G1b',
+    name: 'InputGaps',
+    status: 'passed',
+    checked_at: stamp(context),
+    details: { gaps: intake.gaps.length, blocking: 0 },
   });
   finishStage(context, 'intake', 'done', [
     relOf(context, context.paths.inputBundle),
@@ -926,10 +1050,12 @@ async function runUnderstandStage(context: RunContext): Promise<void> {
       now: context.nowFn(),
     });
   } catch (error) {
+    syncBrainUsage(context);
     gateRecord(context, 'G2', 'failed', { error: errorMessage(error) });
     finishStage(context, 'understand', 'blocked');
     blockFromError(context, error);
   }
+  syncBrainUsage(context);
   if (typeof outcome?.model !== 'object' || outcome.model === null) {
     gateRecord(context, 'G2', 'failed', { error: 'missing_model' });
     finishStage(context, 'understand', 'failed');
@@ -942,6 +1068,7 @@ async function runUnderstandStage(context: RunContext): Promise<void> {
   }
   writeJsonFile(context.paths.systemModel, outcome.model);
   context.model = outcome.model;
+  context.doc.artifacts.system_model = relOf(context, context.paths.systemModel);
   const gate = evaluateModelGate(outcome.model, {
     knownMaterialIds: new Set(context.bundle.materials.map((material) => material.material_id)),
   });
@@ -984,13 +1111,16 @@ async function runPlanStage(
       now: context.nowFn(),
     });
   } catch (error) {
+    syncBrainUsage(context);
     gateRecord(context, 'G3', 'failed', { error: errorMessage(error) });
     finishStage(context, 'plan', 'blocked');
     blockFromError(context, error);
   }
+  syncBrainUsage(context);
   const plan = outcome.plan;
   writeTextAtomic(context.paths.testPlan, YAML.stringify(plan, { lineWidth: 0 }));
   context.plan = plan;
+  context.doc.artifacts.test_plan = relOf(context, context.paths.testPlan);
   const capabilityTable = loadCapabilityTable(context);
   const gate = evaluatePlanGate(plan, {
     acceptanceCriteria: (context.bundle.task.acceptance_criteria ?? []).map((item) => item.id),
@@ -1035,6 +1165,8 @@ async function runPlanStage(
   writeTaskCheckpoint(context, 'PLAN_READY');
   const decision = decidePlanApproval(context.autonomy, plan);
   if (decision.required) {
+    rememberPending(context, ['plan']);
+    markGatePending(context, 'G5', { pending: ['plan'] });
     setState(context, 'AWAITING_CONFIRMATION', decision.reason);
     writeTaskCheckpoint(context, 'AWAITING_CONFIRMATION');
     return 'awaiting';
@@ -1082,10 +1214,12 @@ async function runDesignStageOnce(
       attempt,
     });
   } catch (error) {
+    syncBrainUsage(context);
     gateRecord(context, 'G4', 'failed', { error: errorMessage(error) });
     finishStage(context, 'design', 'blocked');
     blockFromError(context, error);
   }
+  syncBrainUsage(context);
   const cases = Array.isArray(design.cases) ? design.cases : [];
   context.cases = cases;
   try {
@@ -1094,6 +1228,7 @@ async function runDesignStageOnce(
     finishStage(context, 'design', 'failed');
     blockFromError(context, error);
   }
+  context.doc.artifacts.cases_dir = relOf(context, context.paths.casesDraft);
   finishStage(context, 'design', 'done', [relOf(context, context.paths.casesDraft)]);
   setState(context, 'CASES_DRAFTED');
   return { cases, design };
@@ -1123,7 +1258,7 @@ function writeValidationArtifacts(
     generated_at: stamp(context),
     cases: coverage,
   });
-  return relativePosix(context.projectDir, reportFile);
+  return relOf(context, reportFile);
 }
 
 async function validateCasesOnce(
@@ -1173,6 +1308,8 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
     if (decision.required) {
       const verification = verifyCaseConfirmation({
         project: context.project,
+        taskId: context.doc.task_id,
+        taskDir: context.paths.dir,
         caseFile,
         caseId: candidate.id,
         requireHuman: true,
@@ -1180,7 +1317,7 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
       if (verification.ok && verification.confirmation) {
         upsertApprovalRecord(
           context.doc,
-          caseApprovalRecord(context.project, verification.confirmation),
+          caseApprovalRecord(context.projectDir, context.doc.task_id, context.paths.dir, verification.confirmation),
         );
       } else {
         pending.push(candidate.id);
@@ -1189,6 +1326,8 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
     }
     const verification = verifyCaseConfirmation({
       project: context.project,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
       caseFile,
       caseId: candidate.id,
       requireHuman: false,
@@ -1196,17 +1335,22 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
     if (verification.ok && verification.confirmation) {
       upsertApprovalRecord(
         context.doc,
-        caseApprovalRecord(context.project, verification.confirmation),
+        caseApprovalRecord(context.projectDir, context.doc.task_id, context.paths.dir, verification.confirmation),
       );
       continue;
     }
     const auto = writeAutoCaseConfirmation({
       project: context.project,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
       caseFile,
       level: context.autonomy,
       now: context.nowFn(),
     });
-    upsertApprovalRecord(context.doc, caseApprovalRecord(context.project, auto.confirmation));
+    upsertApprovalRecord(
+      context.doc,
+      caseApprovalRecord(context.projectDir, context.doc.task_id, context.paths.dir, auto.confirmation),
+    );
   }
   const writeCases = cases.filter(isWriteCase);
   if (writeCases.length > 0) {
@@ -1214,6 +1358,7 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
       project: context.project,
       projectDir: context.projectDir,
       taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
       approvals: context.doc.approvals,
     });
     if (!verification.ok || !verification.approval) {
@@ -1236,12 +1381,20 @@ async function confirmAfterValidation(
   context: RunContext,
   cases: readonly TestCaseV1[],
 ): Promise<string[]> {
-  const pending = ensureConfirmations(context, cases);
+  let pending: string[];
+  try {
+    pending = ensureConfirmations(context, cases);
+  } catch (error) {
+    blockFromError(context, error);
+  }
   if (pending.length > 0) {
+    rememberPending(context, pending);
+    markGatePending(context, 'G5', { pending });
     setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
     writeTaskCheckpoint(context, 'AWAITING_CONFIRMATION');
     return pending;
   }
+  rememberPending(context, []);
   setState(context, 'READY_TO_EXECUTE');
   gateRecord(context, 'G5', 'passed', { confirmations: cases.length });
   context.doc.updated_at = stamp(context);
@@ -1299,7 +1452,7 @@ function recordToCheckpoint(context: RunContext, record: ExecutedCaseRecord): Ch
     case_id: record.case_id,
     case_file: record.case_file,
     run_id: record.run_id,
-    run_dir: record.run_dir_relative || relOf(context, record.run_dir),
+    run_dir: relOf(context, record.run_dir),
     route: record.route,
     attempts: record.attempts,
     retried: record.retried,
@@ -1369,6 +1522,32 @@ async function runExecuteStage(context: RunContext): Promise<void> {
   const priorRaw = rawCheckpointRecords(context);
   const priorRecords = priorRaw.length > 0 ? loadExecutedRecords(context) : [];
   const priorIds = new Set(priorRaw.map((item) => item.case_id));
+  const pendingLedger = CleanupLedger.load(context.paths.cleanupLedger);
+  if (pendingLedger && pendingLedger.pendingEntries().length > 0) {
+    const recovered = await pendingLedger.cleanupPending(context.deps.cleanupPendingWrite);
+    pendingLedger.save(context.paths.cleanupLedger);
+    writeTaskCheckpoint(context, 'EXECUTING', {
+      executedCases: priorRaw,
+      writeLedgerCursor: currentLedgerCursor(context),
+    });
+    if (!recovered.ok) {
+      const reason = `恢复前写清理存在残留：${recovered.residue.map((item) => item.reason).join('；')}`;
+      const blocker = normalizeBlocker({
+        code: 'blocked:irreversible',
+        category: 'irreversible',
+        reason_code: 'blocked_irreversible',
+        message: reason,
+      });
+      context.doc.blockers.push(blocker);
+      blockFromError(
+        context,
+        new V1Error('BLOCKED', reason, {
+          reasonCode: 'blocked_irreversible',
+          details: { residue: recovered.residue },
+        }),
+      );
+    }
+  }
   const remaining = casesBundle.cases.filter((candidate) => !priorIds.has(candidate.id));
   if (remaining.length === 0) {
     finishStage(context, 'execute', 'done');
@@ -1410,7 +1589,10 @@ async function runExecuteStage(context: RunContext): Promise<void> {
       ledgerFile: context.paths.cleanupLedger,
       onCaseExecuted: (record) => {
         checkpointRecords.push(recordToCheckpoint(context, record));
-        writeTaskCheckpoint(context, 'EXECUTING', { executedCases: checkpointRecords });
+        writeTaskCheckpoint(context, 'EXECUTING', {
+          executedCases: checkpointRecords,
+          writeLedgerCursor: currentLedgerCursor(context),
+        });
       },
     });
   } catch (error) {
@@ -1423,7 +1605,11 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     (total, record) => total + Math.max(0, record.attempts - 1),
     0,
   );
-  const combined = [...priorRecords, ...execution.cases];
+  const newRecords = execution.cases.map((record) => ({
+    ...record,
+    run_dir_relative: relOf(context, record.run_dir),
+  }));
+  const combined = [...priorRecords, ...newRecords];
   const order = new Map(casesBundle.cases.map((candidate, index) => [candidate.id, index]));
   combined.sort((left, right) => (order.get(left.case_id) ?? 0) - (order.get(right.case_id) ?? 0));
   context.records = combined;
@@ -1445,7 +1631,10 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     );
   }
   finishStage(context, 'execute', 'done');
-  writeTaskCheckpoint(context, 'EXECUTING', { executedCases: checkpointRecords });
+  writeTaskCheckpoint(context, 'EXECUTING', {
+    executedCases: checkpointRecords,
+    writeLedgerCursor: currentLedgerCursor(context),
+  });
 }
 
 async function runJudgeStage(context: RunContext): Promise<void> {
@@ -1477,16 +1666,19 @@ async function runJudgeStage(context: RunContext): Promise<void> {
       });
       judged = result.verdict;
     } catch (error) {
+      syncBrainUsage(context);
       finishStage(context, 'judge', 'failed');
       blockFromError(context, error);
     }
     verdicts.push(judged);
     writeJsonFile(path.join(context.paths.verdicts, `${judged.case_id}.json`), judged);
   }
+  syncBrainUsage(context);
   context.verdicts = verdicts;
   context.doc.artifacts.verdicts_dir = relOf(context, context.paths.verdicts);
   const gate = evaluateVerdictGate(verdicts, {
     minCompleteness: context.config.orchestrator.gates.evidence_completeness,
+    runs: records.map((record) => record.run),
   });
   if (!gate.passed) {
     gateRecord(context, 'G6', 'failed', { errors: gate.errors });
@@ -1562,6 +1754,24 @@ async function runDeliverStage(context: RunContext): Promise<void> {
     );
   }
   const deliveryDir = outcome.delivery_dir ?? context.paths.delivery;
+  const requiredPieces = [
+    '01-test-plan',
+    '02-cases',
+    '03-run-results',
+    '04-evidence-pack',
+    '05-delivery-report',
+  ];
+  const missingPieces = requiredPieces.filter((piece) => !exists(path.join(deliveryDir, piece)));
+  if (missingPieces.length > 0) {
+    finishStage(context, 'deliver', 'failed');
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', `交付五件套不完整：缺少 ${missingPieces.join(', ')}`, {
+        reasonCode: 'gate_failed',
+        details: { missing_pieces: missingPieces, delivery_dir: relOf(context, deliveryDir) },
+      }),
+    );
+  }
   const files = (outcome.files ?? []).map((file) => resolveDeliverFile(context, file));
   const reportFile = path.join(deliveryDir, '05-delivery-report', 'delivery-report.json');
   const metricsFile = path.join(deliveryDir, 'metrics.json');
@@ -1609,9 +1819,12 @@ async function handleReadyToExecute(context: RunContext): Promise<TaskRunOutcome
   const { cases } = loadTaskCases(context);
   const pending = ensureConfirmations(context, cases);
   if (pending.length > 0) {
+    rememberPending(context, pending);
+    markGatePending(context, 'G5', { pending });
     setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
     return buildOutcome(context, { pendingApprovals: pending });
   }
+  rememberPending(context, []);
   return runExecuteJudgeDeliver(context);
 }
 
@@ -1626,10 +1839,14 @@ async function handleAwaiting(context: RunContext): Promise<TaskRunOutcome> {
       const verification = verifyPlanApproval({
         projectDir: context.projectDir,
         taskId: context.doc.task_id,
+        taskDir: context.paths.dir,
         plan,
         approvals: context.doc.approvals,
+        requireHuman: true,
       });
       if (!verification.ok) {
+        rememberPending(context, ['plan']);
+        markGatePending(context, 'G5', { pending: ['plan'] });
         setState(context, 'AWAITING_CONFIRMATION', pendingReason(['plan']));
         return buildOutcome(context, { pendingApprovals: ['plan'] });
       }
@@ -1645,9 +1862,12 @@ async function handleAwaiting(context: RunContext): Promise<TaskRunOutcome> {
   const { cases } = context.cases ? { cases: context.cases } : loadTaskCases(context);
   const pending = ensureConfirmations(context, cases);
   if (pending.length > 0) {
+    rememberPending(context, pending);
+    markGatePending(context, 'G5', { pending });
     setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
     return buildOutcome(context, { pendingApprovals: pending });
   }
+  rememberPending(context, []);
   setState(context, 'READY_TO_EXECUTE');
   gateRecord(context, 'G5', 'passed', { confirmations: cases.length });
   context.doc.updated_at = stamp(context);
@@ -1696,10 +1916,14 @@ async function handleResumeFromBlocked(
         const verification = verifyPlanApproval({
           projectDir: context.projectDir,
           taskId: context.doc.task_id,
+          taskDir: context.paths.dir,
           plan,
           approvals: context.doc.approvals,
+          requireHuman: true,
         });
         if (!verification.ok) {
+          rememberPending(context, ['plan']);
+          markGatePending(context, 'G5', { pending: ['plan'] });
           setState(context, 'AWAITING_CONFIRMATION', pendingReason(['plan']));
           writeTaskCheckpoint(context, 'AWAITING_CONFIRMATION');
           return buildOutcome(context, { pendingApprovals: ['plan'] });
@@ -1764,6 +1988,12 @@ export async function runTaskStart(
   const rawBundle = loadBundleFile(bundlePath);
   const configLoaded = loadConfigForStart(projectDir, options.configPath);
   const config = configLoaded.config;
+  if (!options.configPath && configLoaded.path === null) {
+    writeTextAtomic(path.join(projectDir, 'aitest.yaml'), YAML.stringify(defaultConfigV1(), { lineWidth: 0 }));
+    for (const dir of ['inputs', 'tasks', 'knowledge/v1', 'knowledge/v1/recipes']) {
+      ensureDir(path.join(projectDir, dir));
+    }
+  }
   const declared = isAutonomyLevel(rawBundle.task?.autonomy_level)
     ? rawBundle.task.autonomy_level
     : config.orchestrator.autonomy_default;
@@ -1797,7 +2027,7 @@ export async function runTaskStart(
       autonomy,
       input: {
         bundle_id: rawBundle.bundle_id,
-        bundle_path: relativePosix(projectDir, paths.inputBundle),
+        bundle_path: portableTaskPath(projectDir, paths.dir, paths.inputBundle),
         bundle_sha256: sha256File(paths.inputBundle),
         gaps_count: rawGapCount,
         degraded: (rawBundle.gaps ?? []).some((gap) => gap.severity === 'degrading'),
@@ -1806,7 +2036,7 @@ export async function runTaskStart(
       model: null,
       now: nowFn(),
     });
-    doc.artifacts.input_bundle = relativePosix(projectDir, paths.inputBundle);
+    doc.artifacts.input_bundle = portableTaskPath(projectDir, paths.dir, paths.inputBundle);
     saveTaskDocument(projectDir, doc);
     // 先写 CREATED 断点：输入校验阻塞后仍可按断点恢复。
     const initialContext = buildContext({
@@ -1819,16 +2049,28 @@ export async function runTaskStart(
       deps,
       nowFn,
     });
+    initialContext.warnings = [...configLoaded.warnings];
     writeTaskCheckpoint(initialContext, 'CREATED');
-    let adapter: BrainAdapter;
+    let resources: AdapterResources;
     try {
-      adapter = createAdapterFor(projectDir, config, paths.dir, deps, nowFn);
+      resources = createAdapterFor(
+        projectDir,
+        config,
+        paths.dir,
+        deps,
+        nowFn,
+        doc.budgets,
+        doc.retries.brain.used,
+      );
     } catch (error) {
       gateRecord(initialContext, 'G1', 'failed', { error: errorMessage(error) });
       blockFromError(initialContext, error);
     }
-    initialContext.adapter = adapter;
-    doc.version.model = adapter.describe().model ?? null;
+    initialContext.adapter = resources.adapter;
+    initialContext.brainBudget = resources.budget;
+    initialContext.brainRecorder = resources.recorder;
+    doc.version.model = resources.adapter.describe().model ?? null;
+    doc.version.backend = resources.adapter.describe().backend;
     doc.updated_at = nowIso(nowFn());
     saveTaskDocument(projectDir, doc);
     return await runInputStages(initialContext, rawBundle, options.dryRun === true)
@@ -1887,10 +2129,19 @@ export async function runTaskResume(
       doc,
     });
     const bundle = loadBundleFile(path.join(taskDir, 'input-bundle.yaml'));
-    const config = loadConfigV1(projectDir).config;
-    let adapter: BrainAdapter;
+    const configLoaded = loadConfigV1(projectDir);
+    const config = configLoaded.config;
+    let resources: AdapterResources;
     try {
-      adapter = createAdapterFor(projectDir, config, taskDir, deps, nowFn);
+      resources = createAdapterFor(
+        projectDir,
+        config,
+        taskDir,
+        deps,
+        nowFn,
+        doc.budgets,
+        doc.retries.brain.used,
+      );
     } catch (error) {
       blockFromError(
         { doc, projectDir, nowFn, paths: taskPaths(projectDir, doc.task_id) },
@@ -1903,10 +2154,13 @@ export async function runTaskResume(
       doc,
       config,
       bundle,
-      adapter,
+      adapter: resources.adapter,
       deps,
       nowFn,
     });
+    context.brainBudget = resources.budget;
+    context.brainRecorder = resources.recorder;
+    context.warnings = [...configLoaded.warnings];
     let outcome: TaskRunOutcome;
     if (doc.state === 'AWAITING_CONFIRMATION') {
       outcome = await handleAwaiting(context);
@@ -1914,7 +2168,7 @@ export async function runTaskResume(
       outcome = await handleResumeFromBlocked(context, checkpoint.last_safe_state);
     } else if (doc.state === 'CREATED') {
       outcome = await runInputStages(context, bundle, false);
-    } else if (doc.state === 'INTAKEN') {
+    } else if (doc.state === 'INTAKEN' || doc.state === 'UNDERSTANDING') {
       outcome = await continuePipeline(context);
     } else if (doc.state === 'MODEL_READY' || doc.state === 'PLANNING') {
       const planStatus = await runPlanStage(context);
@@ -1980,7 +2234,7 @@ export async function runTaskConfirm(
   const lock = acquireTaskLock(taskDir, options.taskId, { now: nowFn });
   try {
     const doc = loadTaskDocument(projectDir, options.taskId);
-    if (doc.state !== 'AWAITING_CONFIRMATION') {
+    if (doc.state !== 'AWAITING_CONFIRMATION' && doc.state !== 'READY_TO_EXECUTE') {
       throw new V1Error('USAGE', `当前任务不在待确认阶段：${doc.state}`, {
         reasonCode: 'invalid_argument',
         details: { state: doc.state },
@@ -2003,30 +2257,19 @@ export async function runTaskConfirm(
     let approval: unknown;
     if (scope === 'plan') {
       const plan = requirePlan(context);
-      const existing = doc.approvals.filter((item) => item.approval_type === 'plan');
-      if (existing.length > 0) {
-        const verification = verifyPlanApproval({
-          projectDir,
-          taskId: doc.task_id,
-          plan,
-          approvals: doc.approvals,
-        });
-        const record = existing.find((item) => item.artifact_hash === verification.approval?.plan_hash) ?? existing[0]!;
-        confirmationRefs = [record.approval_ref];
-        approval = verification.approval;
-      } else {
-        const created = createPlanApproval({
-          projectDir,
-          taskId: doc.task_id,
-          plan,
-          approvedBy: by,
-          ...(options.note ? { note: options.note } : {}),
-          now: nowFn(),
-        });
-        upsertApprovalRecord(doc, planApprovalRecord(created));
-        confirmationRefs = [created.relative];
-        approval = created.approval;
-      }
+      const created = createPlanApproval({
+        projectDir,
+        taskId: doc.task_id,
+        taskDir,
+        plan,
+        approvedBy: by,
+        ...(options.note ? { note: options.note } : {}),
+        now: nowFn(),
+      });
+      upsertApprovalRecord(doc, planApprovalRecord(created));
+      confirmationRefs = [created.relative];
+      approval = created.approval;
+      rememberPending(context, []);
       doc.status_reason = '计划已确认，执行 task resume 继续';
       doc.updated_at = stamp(context);
       saveTaskDocument(projectDir, doc);
@@ -2049,37 +2292,30 @@ export async function runTaskConfirm(
           });
         }
         const caseFile = path.join(paths.casesDraft, `${candidate.id}.yaml`);
-        const existing = loadConfirmation(options.project, candidate.id);
-        if (existing && (existing as { auto?: boolean }).auto === true) {
-          fs.rmSync(confirmationPath(options.project, candidate.id), { force: true });
-        }
-        const confirmed = confirmCase({
+        const confirmed = createTaskCaseConfirmation({
           project: options.project,
-          reference: caseFile,
+          taskId: doc.task_id,
+          taskDir,
+          caseFile,
           by,
-          now: () => nowIso(nowFn()),
+          now: nowFn(),
         });
-        upsertApprovalRecord(doc, caseApprovalRecord(options.project, confirmed.confirmation));
-        confirmationRefs.push(caseRelative(options.project, confirmationPath(options.project, candidate.id)));
+        upsertApprovalRecord(
+          doc,
+          caseApprovalRecord(projectDir, doc.task_id, taskDir, confirmed.confirmation),
+        );
+        confirmationRefs.push(confirmed.confirmation_ref);
         confirmations.push(confirmed.confirmation);
       }
       approval = confirmations.length === 1 ? confirmations[0] : { confirmations };
     } else {
       const plan = requirePlan(context);
       const casesBundle = loadTaskCases(context);
-      const existingWrite = doc.approvals.filter((item) => item.approval_type === 'write');
-      if (existingWrite.length > 0) {
-        verifyWriteApproval({
-          project: options.project,
-          projectDir,
-          taskId: doc.task_id,
-          approvals: doc.approvals,
-        });
-      }
       const created = createWriteApproval({
         project: options.project,
         projectDir,
         taskId: doc.task_id,
+        taskDir,
         bundle,
         plan,
         cases: casesBundle.cases,
@@ -2099,12 +2335,15 @@ export async function runTaskConfirm(
       const casesBundle = context.cases ? { cases: context.cases } : loadTaskCases(context);
       pending = ensureConfirmations(context, casesBundle.cases);
       if (pending.length === 0) {
+        rememberPending(context, []);
         setState(context, 'READY_TO_EXECUTE');
         gateRecord(context, 'G5', 'passed', { confirmations: casesBundle.cases.length });
         context.doc.updated_at = stamp(context);
         saveTaskDocument(projectDir, context.doc);
         writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
       } else {
+        rememberPending(context, pending);
+        markGatePending(context, 'G5', { pending });
         setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
       }
     }
@@ -2136,12 +2375,18 @@ export async function runTaskCancel(
     const doc = loadTaskDocument(projectDir, options.taskId);
     const paths = taskPaths(projectDir, doc.task_id);
     const ledger = CleanupLedger.load(paths.cleanupLedger);
-    const snapshot = ledger?.snapshot();
-    const cleanup = {
-      attempted: snapshot !== undefined && snapshot.totals.writes > 0,
-      ok: snapshot === undefined || snapshot.residue.length === 0,
-      residue: snapshot?.residue ?? [],
-    };
+    let cleanup: TaskCancelOutcome['cleanup'];
+    if (ledger) {
+      const recovered = await ledger.cleanupPending(deps.cleanupPendingWrite);
+      ledger.save(paths.cleanupLedger);
+      cleanup = {
+        attempted: recovered.attempted,
+        ok: recovered.ok,
+        residue: recovered.residue,
+      };
+    } else {
+      cleanup = { attempted: false, ok: true, residue: [] };
+    }
     if (doc.state === 'CANCELLED') {
       return { task_id: doc.task_id, state: 'CANCELLED', cleanup };
     }

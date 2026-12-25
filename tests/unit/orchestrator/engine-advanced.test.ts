@@ -1,9 +1,16 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { V1Error } from '../../../src/contracts/errors.js';
+import {
+  taskConfirmationPath,
+  verifyPlanApproval,
+  verifyWriteApproval,
+} from '../../../src/orchestrator/approvals.js';
+import { CleanupLedger } from '../../../src/execute/cleanupLedger.js';
 import { loadProject, saveProject } from '../../../src/core/project.js';
 import {
   readTaskStatus,
@@ -16,7 +23,7 @@ import {
 } from '../../../src/orchestrator/index.js';
 import type { TaskState } from '../../../src/orchestrator/stateMachine.js';
 import type { OrchestratorStageHandlers } from '../../../src/orchestrator/stages.js';
-import { cleanup, createTestProject, FakeCaseDriver } from '../../helpers.js';
+import { cleanup, createTestProject, FakeCaseDriver, tempDir } from '../../helpers.js';
 import {
   NOW,
   bundle,
@@ -168,7 +175,7 @@ describe('orchestrator/engine resume from blocked/checkpoint', () => {
       expect(outcome.state).toBe('COMPLETED');
     }
     // 直接以 INTAKEN / MODEL_READY / PLANNING / DESIGNING / JUDGING / DELIVERING 进入
-    for (const state of ['INTAKEN', 'MODEL_READY', 'PLANNING', 'DESIGNING', 'JUDGING', 'DELIVERING'] as const) {
+    for (const state of ['INTAKEN', 'UNDERSTANDING', 'MODEL_READY', 'PLANNING', 'DESIGNING', 'JUDGING', 'DELIVERING'] as const) {
       craftState(proj.dir, taskId, state, state);
       const outcome = await runTaskResume({ project: proj, taskId }, deps);
       expect(outcome.state).toBe('COMPLETED');
@@ -570,7 +577,7 @@ describe('orchestrator/engine confirm/cancel edge cases', () => {
     );
     expect(human.approval_type).toBe('cases');
     const confirmation = JSON.parse(
-      fs.readFileSync(path.join(autoProj.dir, 'cases', 'confirmations', 'tc-1.json'), 'utf8'),
+      fs.readFileSync(taskConfirmationPath(autoProj.dir, 'task-auto-replace', 'tc-1'), 'utf8'),
     ) as { auto?: boolean; confirmed_by: string };
     expect(confirmation.auto).toBeUndefined();
     expect(confirmation.confirmed_by).toBe('reviewer');
@@ -675,11 +682,59 @@ describe('orchestrator/engine confirm/cancel edge cases', () => {
       'utf8',
     );
     const withResidue = await runTaskCancel({ project: proj, taskId: 'task-cancel' }, deps);
-    expect(withResidue.cleanup).toEqual({
-      attempted: true,
-      ok: false,
-      residue: [{ ledger_id: 'ldg-1', case_id: 'tc-1', operation: 'data.seed', reason: '清理失败' }],
+    expect(withResidue.cleanup.attempted).toBe(false);
+    expect(withResidue.cleanup.ok).toBe(false);
+    expect(withResidue.cleanup.residue).toEqual([
+      { ledger_id: 'ldg-1', case_id: 'tc-1', operation: 'data.seed', reason: '清理失败' },
+    ]);
+
+    // 存在未清理的已应用写入：取消时尝试清理并按残留记录
+    const pendingProj = project();
+    const pendingFile = writeBundleFile(pendingProj.dir, bundle({}, { task_id: 'task-cancel-pending' }), 'cancel-pending.yaml');
+    await runTaskStart({ project: pendingProj, bundlePath: pendingFile, dryRun: true }, deps);
+    const pendingSnapshot = JSON.stringify({
+      entries: [
+        {
+          ledger_id: 'ldg-2',
+          case_id: 'tc-1',
+          operation: 'data.seed',
+          before: null,
+          readback: { passed: true },
+          cleanup: { attempted: false, ok: true, kind: 'cleanup', message: '无需清理/恢复' },
+          status: 'applied',
+          residue: false,
+          at: NOW.toISOString(),
+        },
+      ],
+      residue: [],
+      totals: { writes: 1, cleaned: 0, restored: 0, applied: 1, aborted: 0, residue: 0 },
     });
+    const pendingLedger = path.join(
+      readTaskWithPaths(pendingProj.dir, 'task-cancel-pending').paths.dir,
+      'cleanup-ledger.json',
+    );
+    fs.writeFileSync(pendingLedger, pendingSnapshot, 'utf8');
+    const withPending = await runTaskCancel({ project: pendingProj, taskId: 'task-cancel-pending' }, deps);
+    expect(withPending.cleanup.attempted).toBe(true);
+    expect(withPending.cleanup.ok).toBe(false);
+    expect(withPending.cleanup.residue).toEqual([
+      expect.objectContaining({ ledger_id: 'ldg-2', case_id: 'tc-1' }),
+    ]);
+    // 提供清理执行器时可完成清理
+    const pendingProj2 = project();
+    const pendingFile2 = writeBundleFile(pendingProj2.dir, bundle({}, { task_id: 'task-cancel-clean' }), 'cancel-clean.yaml');
+    await runTaskStart({ project: pendingProj2, bundlePath: pendingFile2, dryRun: true }, deps);
+    const pendingLedger2 = path.join(
+      readTaskWithPaths(pendingProj2.dir, 'task-cancel-clean').paths.dir,
+      'cleanup-ledger.json',
+    );
+    fs.writeFileSync(pendingLedger2, pendingSnapshot, 'utf8');
+    const cleaned = await runTaskCancel(
+      { project: pendingProj2, taskId: 'task-cancel-clean' },
+      { ...deps, cleanupPendingWrite: () => ({ ok: true, message: 'done' }) },
+    );
+    expect(cleaned.cleanup.attempted).toBe(true);
+    expect(cleaned.cleanup.ok).toBe(true);
 
     const missing = expectV1(
       await runTaskCancel({ project: proj, taskId: 'task-missing' }, deps).catch((e) => e),
@@ -730,6 +785,7 @@ describe('orchestrator/engine crafted resume and approval edge cases', () => {
     const taskId = 'task-l1-craft';
     const started = await completeL1(proj, taskId);
     expect(started.state).toBe('AWAITING_CONFIRMATION');
+    expect(readTaskStatus(proj.dir, taskId).doc.gates.find((gate) => gate.gate_id === 'G5')?.status).toBe('pending');
 
     // BLOCKED + PLAN_READY 且尚无计划审批 → 保持 AWAITING 等计划确认
     craftState(proj.dir, taskId, 'BLOCKED', 'PLAN_READY');
@@ -768,11 +824,11 @@ describe('orchestrator/engine crafted resume and approval edge cases', () => {
     expect((await runTaskResume({ project: proj, taskId }, deps)).state).toBe('COMPLETED');
 
     // 删除用例确认后从 DESIGNING / CASES_DRAFTED 恢复 → 回到用例确认
-    fs.rmSync(path.join(proj.dir, 'cases', 'confirmations', 'tc-1.json'), { force: true });
+    fs.rmSync(taskConfirmationPath(proj.dir, taskId, 'tc-1'), { force: true });
     craftState(proj.dir, taskId, 'BLOCKED', 'DESIGNING');
     const designingPending = await runTaskResume({ project: proj, taskId }, deps);
     expect(designingPending.pending_approvals).toEqual(['tc-1']);
-    fs.rmSync(path.join(proj.dir, 'cases', 'confirmations', 'tc-1.json'), { force: true });
+    fs.rmSync(taskConfirmationPath(proj.dir, taskId, 'tc-1'), { force: true });
     craftState(proj.dir, taskId, 'BLOCKED', 'CASES_DRAFTED');
     const casesDraftPending = await runTaskResume({ project: proj, taskId }, deps);
     expect(casesDraftPending.pending_approvals).toEqual(['tc-1']);
@@ -808,7 +864,7 @@ describe('orchestrator/engine crafted resume and approval edge cases', () => {
     const done = await runTaskResume({ project: proj, taskId: 'task-l2-manual' }, deps);
     expect(done.state).toBe('COMPLETED');
 
-    fs.rmSync(path.join(proj.dir, 'cases', 'confirmations', 'tc-1.json'), { force: true });
+    fs.rmSync(taskConfirmationPath(proj.dir, 'task-l2-manual', 'tc-1'), { force: true });
     craftState(proj.dir, 'task-l2-manual', 'BLOCKED', 'MODEL_READY');
     const pending = await runTaskResume({ project: proj, taskId: 'task-l2-manual' }, deps);
     expect(pending.state).toBe('AWAITING_CONFIRMATION');
@@ -904,5 +960,456 @@ cleanup:
       deps,
     );
     expect(full.state).toBe('READY_TO_EXECUTE');
+  });
+});
+
+describe('orchestrator/engine rework: isolation, paths, budgets, ledger, gates', () => {
+  it('同项目多任务同 ID 用例确认与副本相互隔离，人工确认不删除其他任务记录', async () => {
+    const proj = project();
+    const startFor = (taskId: string, title: string) =>
+      runTaskStart(
+        {
+          project: proj,
+          bundlePath: writeBundleFile(
+            proj.dir,
+            bundle({}, { task_id: taskId, autonomy_level: 'L2' }),
+            `${taskId}.yaml`,
+          ),
+        },
+        depsWith(stageHandlers({ cases: [caseDef('tc-1', { title })] })),
+      );
+    const first = await startFor('task-iso-a', '用例 A');
+    const second = await startFor('task-iso-b', '用例 B');
+    expect(first.state).toBe('COMPLETED');
+    expect(second.state).toBe('COMPLETED');
+
+    const confirmA = taskConfirmationPath(proj.dir, 'task-iso-a', 'tc-1');
+    const confirmB = taskConfirmationPath(proj.dir, 'task-iso-b', 'tc-1');
+    expect(fs.existsSync(confirmA)).toBe(true);
+    expect(fs.existsSync(confirmB)).toBe(true);
+    const recordA = JSON.parse(fs.readFileSync(confirmA, 'utf8')) as { case_hash: string; auto?: boolean };
+    const recordB = JSON.parse(fs.readFileSync(confirmB, 'utf8')) as { case_hash: string; auto?: boolean };
+    expect(recordA.case_hash).not.toBe(recordB.case_hash);
+    expect(recordA.auto).toBe(true);
+    expect(recordB.auto).toBe(true);
+    // 不写项目级确认记录/确认副本
+    expect(fs.existsSync(path.join(proj.dir, 'cases', 'confirmations', 'tc-1.json'))).toBe(false);
+    expect(fs.existsSync(path.join(proj.dir, 'cases', 'confirmed', 'tc-1.yaml'))).toBe(false);
+
+    // 人工确认任务 A：仅替换任务 A 的确认记录，任务 B 保持自动确认
+    const { paths } = readTaskWithPaths(proj.dir, 'task-iso-a');
+    const taskFile = path.join(paths.dir, 'task.json');
+    const doc = JSON.parse(fs.readFileSync(taskFile, 'utf8')) as { state: string };
+    doc.state = 'AWAITING_CONFIRMATION';
+    fs.writeFileSync(taskFile, JSON.stringify(doc, null, 2), 'utf8');
+    const human = await runTaskConfirm(
+      { project: proj, taskId: 'task-iso-a', scope: 'cases', all: true, by: 'reviewer' },
+      depsWith(stageHandlers()),
+    );
+    expect(human.confirmation_refs[0]).toBe(`tasks/task-iso-a/cases/confirmations/tc-1.json`);
+    const humanRecord = JSON.parse(fs.readFileSync(confirmA, 'utf8')) as { auto?: boolean; confirmed_by: string };
+    expect(humanRecord.auto).toBeUndefined();
+    expect(humanRecord.confirmed_by).toBe('reviewer');
+    const stillAuto = JSON.parse(fs.readFileSync(confirmB, 'utf8')) as { auto?: boolean; case_hash: string };
+    expect(stillAuto.auto).toBe(true);
+    expect(stillAuto.case_hash).toBe(recordB.case_hash);
+  });
+
+  it('--out 外部任务目录：审批、断点与产物路径均随任务目录且不含 ..', async () => {
+    const proj = project();
+    const external = tempDir('aitest-external-rework-');
+    roots.push(external);
+    const file = writeBundleFile(proj.dir, bundle({}, { task_id: 'task-out-rework' }), 'out-rework.yaml');
+    const deps = depsWith(stageHandlers());
+    const started = await runTaskStart(
+      { project: proj, bundlePath: file, outDir: external },
+      deps,
+    );
+    expect(started.state).toBe('AWAITING_CONFIRMATION');
+    expect(started.task_dir).toBe(path.resolve(external));
+
+    const { doc } = readTaskWithPaths(proj.dir, 'task-out-rework');
+    expect(doc.checkpoint?.checkpoint_path).toBe('checkpoint.json');
+    expect(doc.artifacts.input_bundle).toBe('input-bundle.yaml');
+    expect(doc.input.bundle_path).toBe('input-bundle.yaml');
+    expect(doc.artifacts.system_model).toBe('system-model.json');
+    expect(doc.artifacts.test_plan).toBe('test-plan.yaml');
+    expect(doc.artifacts.cases_dir).toBeUndefined();
+
+    const confirmed = await runTaskConfirm(
+      { project: proj, taskId: 'task-out-rework', scope: 'plan', by: 'reviewer' },
+      deps,
+    );
+    expect(confirmed.confirmation_refs[0]).toMatch(/^approvals\/plan-[0-9a-f]{8}\.json$/);
+    const approvalName = path.basename(confirmed.confirmation_refs[0]!);
+    expect(fs.existsSync(path.join(external, 'approvals', approvalName))).toBe(true);
+    expect(fs.existsSync(path.join(proj.dir, 'tasks', 'task-out-rework', 'approvals'))).toBe(false);
+    const taskJsonText = fs.readFileSync(path.join(external, 'task.json'), 'utf8');
+    expect(taskJsonText).not.toContain('..');
+    const checkpointText = fs.readFileSync(path.join(external, 'checkpoint.json'), 'utf8');
+    expect(checkpointText).not.toContain('..');
+
+    const resumed = await runTaskResume({ project: proj, taskId: 'task-out-rework' }, deps);
+    expect(resumed.state).toBe('AWAITING_CONFIRMATION');
+    expect(resumed.pending_approvals).toEqual(['tc-1']);
+    const afterDesign = readTaskStatus(proj.dir, 'task-out-rework').doc;
+    expect(afterDesign.artifacts.cases_dir).toBe('cases/draft');
+
+    // 外部目录任务完整走到 COMPLETED，路径保持任务相对且无 ..
+    const caseConfirm = await runTaskConfirm(
+      { project: proj, taskId: 'task-out-rework', scope: 'cases', caseIds: ['tc-1'], by: 'reviewer' },
+      deps,
+    );
+    expect(caseConfirm.state).toBe('READY_TO_EXECUTE');
+    const completed = await runTaskResume({ project: proj, taskId: 'task-out-rework' }, deps);
+    expect(completed.state).toBe('COMPLETED');
+    const finalJson = fs.readFileSync(path.join(external, 'task.json'), 'utf8');
+    expect(finalJson).not.toContain('..');
+    const finalCheckpointText = fs.readFileSync(path.join(external, 'checkpoint.json'), 'utf8');
+    expect(finalCheckpointText).not.toContain('..');
+    const finalDoc = JSON.parse(finalJson) as { artifacts: Record<string, string> };
+    expect(finalDoc.artifacts.delivery_report).toBe(
+      'delivery/05-delivery-report/delivery-report.json',
+    );
+  });
+
+  it('计划变化/写策略变化后可重新确认；自动计划审批可识别并可通过人工确认替换', async () => {
+    const proj = project();
+    const deps = depsWith(stageHandlers());
+    const l2 = await l2Start(proj, 'task-auto-plan');
+    expect(l2.state).toBe('COMPLETED');
+    const { paths } = readTaskWithPaths(proj.dir, 'task-auto-plan');
+    const parsedPlan = (await import('yaml')).default.parse(
+      fs.readFileSync(paths.testPlan, 'utf8'),
+    ) as Parameters<typeof verifyPlanApproval>[0]['plan'];
+    const doc = readTaskStatus(proj.dir, 'task-auto-plan').doc;
+    const autoVerify = verifyPlanApproval({
+      projectDir: proj.dir,
+      taskId: 'task-auto-plan',
+      plan: parsedPlan,
+      approvals: doc.approvals,
+      requireHuman: false,
+    });
+    expect(autoVerify.ok).toBe(true);
+    expect(autoVerify.approval?.approved_by).toBe('autonomy:L2');
+    const humanRequired = verifyPlanApproval({
+      projectDir: proj.dir,
+      taskId: 'task-auto-plan',
+      plan: parsedPlan,
+      approvals: doc.approvals,
+      requireHuman: true,
+    });
+    expect(humanRequired.ok).toBe(false);
+
+    doc.state = 'AWAITING_CONFIRMATION';
+    fs.writeFileSync(path.join(paths.dir, 'task.json'), JSON.stringify(doc, null, 2), 'utf8');
+    const human = await runTaskConfirm(
+      { project: proj, taskId: 'task-auto-plan', scope: 'plan', by: 'reviewer' },
+      deps,
+    );
+    expect(human.next_action).toBe('continue');
+    expect(fs.existsSync(path.join(proj.dir, human.confirmation_refs[0]!))).toBe(true);
+    const again = await runTaskConfirm(
+      { project: proj, taskId: 'task-auto-plan', scope: 'plan', by: 'reviewer' },
+      deps,
+    );
+    expect(again.confirmation_refs).toEqual(human.confirmation_refs);
+    const statusAfter = readTaskStatus(proj.dir, 'task-auto-plan').data;
+    expect(statusAfter.state).toBe('AWAITING_CONFIRMATION');
+    expect(statusAfter.next_action).toBe('continue');
+    expect(statusAfter.pending_approvals).toEqual([]);
+
+    // 写策略变化后重新确认写审批
+    const writeProj = project({ writeApproved: true });
+    const writeHandlers = stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] });
+    const writeDeps = depsWith(writeHandlers);
+    const writeFile = writeBundleFile(
+      writeProj.dir,
+      bundle({}, { task_id: 'task-write-reconfirm', autonomy_level: 'L3', execution_mode: 'readonly_then_write' }),
+      'write-reconfirm.yaml',
+    );
+    const writeStart = await runTaskStart({ project: writeProj, bundlePath: writeFile }, writeDeps);
+    expect(writeStart.pending_approvals).toEqual(['tc-write', 'write']);
+    const firstWrite = await runTaskConfirm(
+      { project: writeProj, taskId: 'task-write-reconfirm', scope: 'write', all: true, approvalRef: 'ref-1', by: 'operator' },
+      writeDeps,
+    );
+    expect(firstWrite.state).toBe('AWAITING_CONFIRMATION');
+
+    const persisted = loadProject(writeProj.dir);
+    persisted.data.write_policy = { ...persisted.data.write_policy, max_writes_per_run: 99 };
+    saveProject(persisted);
+    const mismatch = expectV1(
+      await runTaskResume({ project: loadProject(writeProj.dir), taskId: 'task-write-reconfirm' }, writeDeps).catch((e) => e),
+    );
+    expect(mismatch.code).toBe('CONFIG');
+    expect(mismatch.reasonCode).toBe('confirmation_hash_mismatch');
+
+    const secondWrite = await runTaskConfirm(
+      { project: loadProject(writeProj.dir), taskId: 'task-write-reconfirm', scope: 'write', all: true, approvalRef: 'ref-1', by: 'operator' },
+      writeDeps,
+    );
+    expect(secondWrite.confirmation_refs[0]).not.toBe(firstWrite.confirmation_refs[0]);
+    expect(fs.existsSync(path.join(writeProj.dir, secondWrite.confirmation_refs[0]!))).toBe(true);
+    const verified = verifyWriteApproval({
+      project: loadProject(writeProj.dir),
+      projectDir: writeProj.dir,
+      taskId: 'task-write-reconfirm',
+      approvals: readTaskStatus(writeProj.dir, 'task-write-reconfirm').doc.approvals,
+    });
+    expect(verified.ok).toBe(true);
+
+    // 用例确认后进入 READY_TO_EXECUTE，策略再次变化时仍可在确认阶段重新签批
+    const ready = await runTaskConfirm(
+      { project: loadProject(writeProj.dir), taskId: 'task-write-reconfirm', scope: 'cases', all: true, by: 'reviewer' },
+      writeDeps,
+    );
+    expect(ready.state).toBe('READY_TO_EXECUTE');
+    const persistedAgain = loadProject(writeProj.dir);
+    persistedAgain.data.write_policy = { ...persistedAgain.data.write_policy, max_writes_per_run: 7 };
+    saveProject(persistedAgain);
+    const readyReconfirm = await runTaskConfirm(
+      { project: loadProject(writeProj.dir), taskId: 'task-write-reconfirm', scope: 'write', all: true, approvalRef: 'ref-1', by: 'operator' },
+      writeDeps,
+    );
+    expect(readyReconfirm.state).toBe('READY_TO_EXECUTE');
+    expect(readyReconfirm.confirmation_refs[0]).not.toBe(secondWrite.confirmation_refs[0]);
+  });
+
+  it('Brain 预算与重试计数落账并在 resume 时续算', async () => {
+    const proj = project();
+    fs.writeFileSync(
+      path.join(proj.dir, 'aitest.yaml'),
+      `schema: aitest/config@1
+brain:
+  max_attempts: 1
+  budget:
+    max_calls_per_task: 1
+    max_tokens_per_task: 200000
+    max_cost_usd_per_task: 5
+    cost_per_1k_tokens_usd: 0.01
+`,
+      'utf8',
+    );
+    const file = writeBundleFile(
+      proj.dir,
+      bundle({}, { task_id: 'task-budget-cost', autonomy_level: 'L2' }),
+      'budget-cost.yaml',
+    );
+    const stages = stageHandlers();
+    const deps: OrchestratorDeps = {
+      stages: { ...stages, understand: undefined },
+      driver: new FakeCaseDriver({ queries: { '#ok': { visible: true, text: 'ok', count: 1 } } }),
+      now: () => NOW,
+      sleep: async () => undefined,
+    };
+    const failed = await runTaskStart({ project: proj, bundlePath: file }, deps).catch((e) => e);
+    expect(failed).toBeInstanceOf(V1Error);
+    const doc = readTaskStatus(proj.dir, 'task-budget-cost').doc;
+    expect(doc.state).toBe('BLOCKED');
+    expect(doc.budgets.brain_calls.used).toBe(1);
+    expect(doc.budgets.tokens.used).toBeGreaterThan(0);
+    expect(doc.budgets.cost_usd.used).toBeGreaterThan(0);
+    expect(doc.retries.brain.used).toBe(0);
+
+    // 预算跨 resume 续算：已用满 1 次，再次恢复时被预算拦截
+    const limited = expectV1(
+      await runTaskResume({ project: proj, taskId: 'task-budget-cost' }, deps).catch((e) => e),
+    );
+    expect(limited.reasonCode).toBe('brain_calls_exceeded');
+    const afterResume = readTaskStatus(proj.dir, 'task-budget-cost').doc;
+    expect(afterResume.budgets.brain_calls.used).toBe(1);
+    expect(afterResume.blockers.some((item) => item.reason_code === 'brain_calls_exceeded')).toBe(true);
+
+    // HTTP 后端 500 重试：2 次调用，重试计数 1
+    const retryProj = project();
+    const server = http.createServer((req, res) => {
+      req.resume();
+      res.statusCode = 500;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ error: { code: 'BRAIN_UNAVAILABLE', message: 'boom', retryable: true } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address() as { port: number };
+    try {
+      fs.writeFileSync(
+        path.join(retryProj.dir, 'aitest.yaml'),
+        `schema: aitest/config@1
+brain:
+  backend: http
+  base_url: http://127.0.0.1:${address.port}
+  token_ref: env:BRAIN_TEST_TOKEN
+  max_attempts: 2
+  timeout_ms: 5000
+`,
+        'utf8',
+      );
+      const retryFile = writeBundleFile(
+        retryProj.dir,
+        bundle({}, { task_id: 'task-budget-retry', autonomy_level: 'L2' }),
+        'budget-retry.yaml',
+      );
+      const retryOutcome = await runTaskStart(
+        { project: retryProj, bundlePath: retryFile },
+        { ...deps, env: { ...process.env, BRAIN_TEST_TOKEN: 'test-token' } },
+      ).catch((e) => e);
+      expect(retryOutcome).toBeInstanceOf(V1Error);
+      const retryDoc = readTaskStatus(retryProj.dir, 'task-budget-retry').doc;
+      expect(retryDoc.state).toBe('BLOCKED');
+      expect(retryDoc.budgets.brain_calls.used).toBe(2);
+      expect(retryDoc.retries.brain.used).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('恢复时按账本清理未清理写入、记录游标；清理失败则阻塞', async () => {
+    const proj = project();
+    const deps = depsWith(stageHandlers());
+    const taskId = 'task-ledger-recover';
+    expect((await l2Start(proj, taskId)).state).toBe('COMPLETED');
+    const { paths } = readTaskWithPaths(proj.dir, taskId);
+
+    const pendingSnapshot = (id: string) => JSON.stringify({
+      entries: [
+        {
+          ledger_id: id,
+          case_id: 'tc-1',
+          operation: 'data.seed',
+          before: null,
+          readback: { passed: true },
+          cleanup: { attempted: false, ok: true, kind: 'cleanup' },
+          status: 'applied',
+          residue: false,
+          at: NOW.toISOString(),
+        },
+      ],
+      residue: [],
+      totals: { writes: 1, cleaned: 0, restored: 0, applied: 1, aborted: 0, residue: 0 },
+    });
+
+    // 默认无清理执行器：遗留未清理写入记为残留并阻塞
+    fs.writeFileSync(paths.cleanupLedger, pendingSnapshot('ldg-resume'), 'utf8');
+    craftState(proj.dir, taskId, 'BLOCKED', 'EXECUTING');
+    const failed = expectV1(
+      await runTaskResume({ project: proj, taskId }, deps).catch((e) => e),
+    );
+    expect(failed.code).toBe('BLOCKED');
+    expect(failed.reasonCode).toBe('blocked_irreversible');
+    const blockedDoc = readTaskStatus(proj.dir, taskId).doc;
+    expect(blockedDoc.state).toBe('BLOCKED');
+    const checkpointAfterFail = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'checkpoint.json'), 'utf8'),
+    ) as { write_ledger_cursor: number };
+    expect(checkpointAfterFail.write_ledger_cursor).toBe(1);
+
+    // 提供清理执行器并成功：恢复继续执行并保留账本条目，游标落盘
+    const taskId2 = 'task-ledger-recover-ok';
+    expect((await l2Start(proj, taskId2)).state).toBe('COMPLETED');
+    const paths2 = readTaskWithPaths(proj.dir, taskId2).paths;
+    fs.writeFileSync(paths2.cleanupLedger, pendingSnapshot('ldg-resume-ok'), 'utf8');
+    craftState(proj.dir, taskId2, 'BLOCKED', 'EXECUTING');
+    const recovered = await runTaskResume(
+      { project: proj, taskId: taskId2 },
+      { ...deps, cleanupPendingWrite: () => ({ ok: true, message: 'done' }) },
+    );
+    expect(recovered.state).toBe('COMPLETED');
+    const ledgerAfter = CleanupLedger.load(paths2.cleanupLedger);
+    expect(ledgerAfter?.list()[0]?.status).toBe('cleaned');
+    const finalCheckpoint = JSON.parse(
+      fs.readFileSync(path.join(paths2.dir, 'checkpoint.json'), 'utf8'),
+    ) as { write_ledger_cursor: number };
+    expect(finalCheckpoint.write_ledger_cursor).toBe(1);
+  });
+
+  it('aitest.yaml 惰性写入默认配置并透出未知字段警告', async () => {
+    const proj = project();
+    expect(fs.existsSync(path.join(proj.dir, 'aitest.yaml'))).toBe(false);
+    const outcome = await l2Start(proj, 'task-lazy-config');
+    expect(outcome.state).toBe('COMPLETED');
+    expect(fs.existsSync(path.join(proj.dir, 'aitest.yaml'))).toBe(true);
+    const written = fs.readFileSync(path.join(proj.dir, 'aitest.yaml'), 'utf8');
+    expect(written).toContain('schema: aitest/config@1');
+    expect(fs.existsSync(path.join(proj.dir, 'knowledge', 'v1', 'recipes'))).toBe(true);
+
+    const configFile = path.join(proj.dir, 'warn.yaml');
+    fs.writeFileSync(configFile, 'schema: aitest/config@1\nunknown_key: true\n', 'utf8');
+    const warnFile = writeBundleFile(
+      proj.dir,
+      bundle({}, { task_id: 'task-config-warn' }),
+      'warn-bundle.yaml',
+    );
+    const warned = await runTaskStart(
+      { project: proj, bundlePath: warnFile, configPath: configFile, dryRun: true },
+      depsWith(stageHandlers()),
+    );
+    expect(warned.warnings?.some((item) => item.includes('unknown_key'))).toBe(true);
+  });
+
+  it('P2 动作被 G4 拦截；确认阶段异常落到 BLOCKED 而非悬挂 VALIDATING', async () => {
+    const proj = project();
+    const p2Case = caseDef('tc-1');
+    p2Case.steps = [{ id: 's1', action: 'assert_json', covers: ['ei-1'], timeout_ms: 0 }];
+    const p2File = writeBundleFile(
+      proj.dir,
+      bundle({}, { task_id: 'task-p2-action', autonomy_level: 'L2' }),
+      'p2.yaml',
+    );
+    const p2Error = expectV1(
+      await runTaskStart(
+        { project: proj, bundlePath: p2File },
+        depsWith(stageHandlers({ cases: [p2Case] })),
+      ).catch((e) => e),
+    );
+    expect(p2Error.code).toBe('BLOCKED');
+    expect(p2Error.reasonCode).toBe('case_static_invalid');
+    const p2Doc = readTaskStatus(proj.dir, 'task-p2-action').doc;
+    expect(p2Doc.state).toBe('BLOCKED');
+    expect(p2Doc.blockers.length).toBeGreaterThan(0);
+
+    // 通过 G4 但在确认解析阶段失败的用例：确认异常转为 BLOCKED + blocker
+    const badTimeout = caseDef('tc-1');
+    badTimeout.steps = [
+      { id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'], timeout_ms: -1 },
+    ];
+    const badFile = writeBundleFile(
+      proj.dir,
+      bundle({}, { task_id: 'task-confirm-fail', autonomy_level: 'L2' }),
+      'confirm-fail.yaml',
+    );
+    const confirmError = expectV1(
+      await runTaskStart(
+        { project: proj, bundlePath: badFile },
+        depsWith(stageHandlers({ cases: [badTimeout] })),
+      ).catch((e) => e),
+    );
+    expect(confirmError.code).toBe('CONFIG');
+    const badDoc = readTaskStatus(proj.dir, 'task-confirm-fail').doc;
+    expect(badDoc.state).toBe('BLOCKED');
+    expect(badDoc.blockers.length).toBeGreaterThan(0);
+  });
+
+  it('交付五件套缺失时拒绝 COMPLETED；产物路径回填', async () => {
+    const proj = project();
+    const missingPiece = expectV1(
+      await l2Start(
+        proj,
+        'task-missing-piece',
+        {},
+        stageHandlers({ skipPieces: ['03-run-results'] }),
+      ).catch((e) => e),
+    );
+    expect(missingPiece.code).toBe('BLOCKED');
+    expect(missingPiece.reasonCode).toBe('gate_failed');
+    const missingDoc = readTaskStatus(proj.dir, 'task-missing-piece').doc;
+    expect(missingDoc.state).toBe('BLOCKED');
+    expect(missingDoc.gates.find((gate) => gate.gate_id === 'G6')?.status).toBe('passed');
+
+    const complete = await l2Start(proj, 'task-artifacts');
+    expect(complete.state).toBe('COMPLETED');
+    const doc = readTaskStatus(proj.dir, 'task-artifacts').doc;
+    expect(doc.artifacts.system_model).toBe('tasks/task-artifacts/system-model.json');
+    expect(doc.artifacts.test_plan).toBe('tasks/task-artifacts/test-plan.yaml');
+    expect(doc.artifacts.cases_dir).toBe('tasks/task-artifacts/cases/draft');
   });
 });

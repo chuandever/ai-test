@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { V1Error } from '../contracts/errors.js';
+import { V1Error, toV1Error } from '../contracts/errors.js';
 import { canonicalJson, sha256Hex, shortHash8, validateWithSchema } from '../contracts/loader.js';
 import type {
   InputBundle,
@@ -13,10 +13,8 @@ import type {
 import { loadCapabilities } from '../core/capability.js';
 import {
   caseDefinitionHash,
-  caseDirs,
-  caseRelative,
-  confirmationPath,
-  loadConfirmation,
+  checkCase,
+  DEFERRED_RUN_GATE_CODES,
   resolveCase,
 } from '../core/caseWorkflow.js';
 import {
@@ -28,7 +26,12 @@ import {
   writeJsonFile,
 } from '../core/fsx.js';
 import type { CaseConfirmation, LoadedProject, WritePolicySpec } from '../types.js';
-import type { ApprovalRecord } from './taskStore.js';
+import {
+  portableTaskPath,
+  resolveTaskStoredPath,
+  taskPaths,
+  type ApprovalRecord,
+} from './taskStore.js';
 
 export interface AutoCaseConfirmation extends CaseConfirmation {
   auto?: boolean;
@@ -46,6 +49,10 @@ export function planApprovalFileName(planHash: string): string {
   return `plan-${planHash.slice(0, 8)}.json`;
 }
 
+export function isAutoPlanApprovalRef(ref: string): boolean {
+  return ref.startsWith('auto:plan:');
+}
+
 export function writeApprovalFileName(approval: Omit<WriteApproval, 'approved_at' | 'note'>): string {
   const semantic = {
     task_id: approval.task_id,
@@ -60,9 +67,34 @@ export function writeApprovalFileName(approval: Omit<WriteApproval, 'approved_at
   return `write-${shortHash8(canonicalJson(semantic))}.json`;
 }
 
+function defaultTaskDir(projectDir: string, taskId: string): string {
+  return taskPaths(projectDir, taskId).dir;
+}
+
+export function taskConfirmationPath(
+  projectDir: string,
+  taskId: string,
+  caseId: string,
+  taskDir?: string,
+): string {
+  const dir = taskDir ? path.resolve(taskDir) : defaultTaskDir(projectDir, taskId);
+  return path.join(dir, 'cases', 'confirmations', `${caseId}.json`);
+}
+
+export function taskConfirmedCasePath(
+  projectDir: string,
+  taskId: string,
+  caseId: string,
+  taskDir?: string,
+): string {
+  const dir = taskDir ? path.resolve(taskDir) : defaultTaskDir(projectDir, taskId);
+  return path.join(dir, 'cases', 'confirmed', `${caseId}.yaml`);
+}
+
 export interface CreatePlanApprovalParams {
   projectDir: string;
   taskId: string;
+  taskDir?: string;
   plan: TestPlan;
   planId?: string;
   approvedBy: string;
@@ -105,8 +137,11 @@ export function createPlanApproval(
       details: { errors: schema.errors },
     });
   }
-  const relative = `tasks/${params.taskId}/approvals/${planApprovalFileName(planHash)}`;
-  const file = path.join(path.resolve(params.projectDir), relative);
+  const taskDir = params.taskDir
+    ? path.resolve(params.taskDir)
+    : defaultTaskDir(path.resolve(params.projectDir), params.taskId);
+  const file = path.join(taskDir, 'approvals', planApprovalFileName(planHash));
+  const relative = portableTaskPath(path.resolve(params.projectDir), taskDir, file);
   if (exists(file)) {
     const existing = readJsonFileOptional<PlanApproval>(file);
     if (existing) {
@@ -121,19 +156,17 @@ export function createPlanApproval(
 export interface VerifyPlanApprovalParams {
   projectDir: string;
   taskId: string;
+  taskDir?: string;
   plan: TestPlan;
   approvals: readonly ApprovalRecord[];
+  /** 需要人工审批时忽略自动审批记录，仅认可带人工确认记录的审批。 */
+  requireHuman?: boolean;
 }
 
 export interface VerifyApprovalResult<T> {
   ok: boolean;
   reason?: 'missing';
   approval?: T;
-}
-
-function readApprovalFile<T>(projectDir: string, relative: string): T | undefined {
-  const file = path.join(path.resolve(projectDir), relative);
-  return readJsonFileOptional<T>(file);
 }
 
 function hashMismatch(message: string, details: Record<string, unknown>): V1Error {
@@ -147,24 +180,46 @@ function hashMismatch(message: string, details: Record<string, unknown>): V1Erro
 export function verifyPlanApproval(
   params: VerifyPlanApprovalParams,
 ): VerifyApprovalResult<PlanApproval> {
+  const projectDir = path.resolve(params.projectDir);
+  const taskDir = params.taskDir
+    ? path.resolve(params.taskDir)
+    : defaultTaskDir(projectDir, params.taskId);
   const planHash = planHashOf(params.plan);
   const records = params.approvals.filter((item) => item.approval_type === 'plan');
   if (records.length === 0) {
     return { ok: false, reason: 'missing' };
   }
-  const matching = records.find((item) => item.artifact_hash === planHash);
-  if (!matching) {
+  const matching = records.filter((item) => item.artifact_hash === planHash);
+  if (matching.length === 0) {
     throw hashMismatch('计划产物哈希与审批记录不一致', {
       expected_hash: planHash,
       recorded_hashes: records.map((item) => item.artifact_hash),
       task_id: params.taskId,
     });
   }
-  const approval = readApprovalFile<PlanApproval>(params.projectDir, matching.approval_ref);
+  const humanRecords = matching.filter((item) => !isAutoPlanApprovalRef(item.approval_ref));
+  if (params.requireHuman === true && humanRecords.length === 0) {
+    return { ok: false, reason: 'missing' };
+  }
+  const selected = humanRecords.length > 0 ? humanRecords[humanRecords.length - 1]! : matching[matching.length - 1]!;
+  if (isAutoPlanApprovalRef(selected.approval_ref)) {
+    const approval: PlanApproval = {
+      schema: 'aitest/plan-approval@1',
+      task_id: params.taskId,
+      plan_id: params.plan.plan_id,
+      plan_hash: planHash,
+      approved_by: selected.approved_by,
+      approved_at: selected.approved_at,
+      scope: 'plan',
+    };
+    return { ok: true, approval };
+  }
+  const file = resolveTaskStoredPath(projectDir, taskDir, selected.approval_ref);
+  const approval = readJsonFileOptional<PlanApproval>(file);
   if (!approval) {
     throw new V1Error('CONFIG', '计划审批记录文件缺失', {
       reasonCode: 'schema_invalid',
-      details: { approval_ref: matching.approval_ref, task_id: params.taskId },
+      details: { approval_ref: selected.approval_ref, task_id: params.taskId },
     });
   }
   const schema = validateWithSchema('plan-approval', approval);
@@ -202,13 +257,19 @@ export function planApprovalRecord(result: ApprovalWriteResult<PlanApproval>): A
 }
 
 export function caseApprovalRecord(
-  project: LoadedProject,
+  projectDir: string,
+  taskId: string,
+  taskDir: string | undefined,
   confirmation: CaseConfirmation,
 ): ApprovalRecord {
-  const relative = caseRelative(project, confirmationPath(project, confirmation.case_id));
+  const confirmationFile = taskConfirmationPath(projectDir, taskId, confirmation.case_id, taskDir);
   return {
     approval_type: 'cases',
-    approval_ref: relative,
+    approval_ref: portableTaskPath(
+      path.resolve(projectDir),
+      taskDir ? path.resolve(taskDir) : defaultTaskDir(path.resolve(projectDir), taskId),
+      confirmationFile,
+    ),
     approved_by: confirmation.confirmed_by,
     approved_at: confirmation.confirmed_at,
     scope: 'cases',
@@ -230,44 +291,119 @@ export function upsertApprovalRecord(doc: { approvals: ApprovalRecord[] }, recor
   }
 }
 
-function placeConfirmedCase(source: string, target: string, move: boolean): void {
+function copyFile(source: string, target: string): void {
   ensureDir(path.dirname(target));
   if (path.resolve(source) === path.resolve(target)) {
     return;
   }
-  if (!move) {
-    fs.copyFileSync(source, target);
-    return;
-  }
+  fs.copyFileSync(source, target);
+}
+
+function resolveCaseForTask(project: LoadedProject, caseFile: string) {
   try {
-    fs.renameSync(source, target);
-  } catch {
-    fs.copyFileSync(source, target);
+    return resolveCase(project, caseFile);
+  } catch (error) {
+    throw toV1Error(error);
   }
+}
+
+export interface CreateTaskCaseConfirmationParams {
+  project: LoadedProject;
+  taskId: string;
+  taskDir?: string;
+  caseFile: string;
+  by: string;
+  note?: string;
+  now?: Date;
+}
+
+/**
+ * 任务级人工确认：确认记录与确认副本写入任务目录，校验用例并绑定文件字节与解析语义哈希。
+ * 不触碰项目级 cases/confirmations，避免同项目多个任务出现同 ID 用例时互相覆盖。
+ */
+export function createTaskCaseConfirmation(
+  params: CreateTaskCaseConfirmationParams,
+): { confirmation: CaseConfirmation; file: string; relative: string; confirmation_ref: string } {
+  const by = params.by.trim();
+  if (by.length === 0) {
+    throw new V1Error('USAGE', '确认必须提供 --by', {
+      reasonCode: 'invalid_argument',
+      hint: '确认必须由用户本人执行，用 --by 填写真实姓名；程序不提供默认值',
+    });
+  }
+  const projectDir = path.resolve(params.project.dir);
+  const resolved = resolveCaseForTask(params.project, params.caseFile);
+  const check = checkCase(params.project, resolved.definition, {
+    requireRequirementLink: false,
+    requireAssertion: true,
+    strict: true,
+  });
+  const fatal = check.errors.filter((item) => !DEFERRED_RUN_GATE_CODES.has(item.code));
+  if (fatal.length > 0) {
+    throw new V1Error('CONFIG', `用例不符合确认条件：${resolved.definition.id}`, {
+      reasonCode: 'validation_failed',
+      hint: fatal.map((item) => item.message).join('；'),
+    });
+  }
+  const confirmedFile = taskConfirmedCasePath(projectDir, params.taskId, resolved.definition.id, params.taskDir);
+  copyFile(resolved.file, confirmedFile);
+  const confirmationFile = taskConfirmationPath(projectDir, params.taskId, resolved.definition.id, params.taskDir);
+  const confirmation: CaseConfirmation = {
+    schema: 'aitest/case-confirmation@1',
+    case_id: resolved.definition.id,
+    case_file: portableTaskPath(
+      projectDir,
+      params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId),
+      confirmedFile,
+    ),
+    case_sha256: sha256File(confirmedFile),
+    case_hash: caseDefinitionHash(resolved.definition),
+    requirement_ids: resolved.definition.requirement_ids ?? [],
+    knowledge_refs: resolved.definition.knowledge_refs ?? [],
+    confirmed_by: by,
+    confirmed_at: nowIso(params.now ?? new Date()),
+    source_file: portableTaskPath(
+      projectDir,
+      params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId),
+      resolved.file,
+    ),
+  };
+  ensureDir(path.dirname(confirmationFile));
+  writeJsonFile(confirmationFile, confirmation);
+  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
+  return {
+    confirmation,
+    file: confirmedFile,
+    relative: portableTaskPath(projectDir, taskDir, confirmedFile),
+    confirmation_ref: portableTaskPath(projectDir, taskDir, confirmationFile),
+  };
 }
 
 export interface AutoCaseConfirmationParams {
   project: LoadedProject;
+  taskId: string;
+  taskDir?: string;
   caseFile: string;
   level: 'L1' | 'L2' | 'L3';
   now?: Date;
 }
 
 /**
- * 自主级别 L2/L3 下自动确认低风险只读用例：写与人工确认同结构的确认记录，
- * 额外标记 auto=true，便于审计区分引擎确认与人工确认。
+ * 自主级别 L2/L3 下自动确认低风险只读用例：写任务级确认记录与副本，
+ * 额外标记 auto=true 便于审计区分；不影响其他任务的同名用例。
  */
 export function writeAutoCaseConfirmation(
   params: AutoCaseConfirmationParams,
-): { confirmation: AutoCaseConfirmation; file: string; relative: string } {
-  const resolved = resolveCase(params.project, params.caseFile);
-  const dirs = caseDirs(params.project);
-  const confirmedFile = path.join(dirs.confirmed, `${resolved.definition.id}.yaml`);
-  placeConfirmedCase(resolved.file, confirmedFile, resolved.location === 'draft');
+): { confirmation: AutoCaseConfirmation; file: string; relative: string; confirmation_ref: string } {
+  const projectDir = path.resolve(params.project.dir);
+  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
+  const resolved = resolveCaseForTask(params.project, params.caseFile);
+  const confirmedFile = taskConfirmedCasePath(projectDir, params.taskId, resolved.definition.id, params.taskDir);
+  copyFile(resolved.file, confirmedFile);
   const confirmation: AutoCaseConfirmation = {
     schema: 'aitest/case-confirmation@1',
     case_id: resolved.definition.id,
-    case_file: caseRelative(params.project, confirmedFile),
+    case_file: portableTaskPath(projectDir, taskDir, confirmedFile),
     case_sha256: sha256File(confirmedFile),
     case_hash: caseDefinitionHash(resolved.definition),
     requirement_ids: resolved.definition.requirement_ids ?? [],
@@ -276,13 +412,21 @@ export function writeAutoCaseConfirmation(
     confirmed_at: nowIso(params.now ?? new Date()),
     auto: true,
   };
-  const file = confirmationPath(params.project, resolved.definition.id);
-  writeJsonFile(file, confirmation);
-  return { confirmation, file, relative: caseRelative(params.project, confirmedFile) };
+  const confirmationFile = taskConfirmationPath(projectDir, params.taskId, resolved.definition.id, params.taskDir);
+  ensureDir(path.dirname(confirmationFile));
+  writeJsonFile(confirmationFile, confirmation);
+  return {
+    confirmation,
+    file: confirmedFile,
+    relative: portableTaskPath(projectDir, taskDir, confirmedFile),
+    confirmation_ref: portableTaskPath(projectDir, taskDir, confirmationFile),
+  };
 }
 
 export interface VerifyCaseConfirmationParams {
   project: LoadedProject;
+  taskId: string;
+  taskDir?: string;
   caseFile: string;
   caseId: string;
   requireHuman: boolean;
@@ -294,13 +438,14 @@ export interface VerifiedCaseConfirmation {
   confirmation?: AutoCaseConfirmation;
 }
 
-/** 校验用例确认记录与当前用例内容/解析语义的哈希绑定，以及确认方式是否符合自主级别要求。 */
+/** 校验任务级确认记录与当前用例内容/解析语义的哈希绑定，以及确认方式是否符合自主级别要求。 */
 export function verifyCaseConfirmation(
   params: VerifyCaseConfirmationParams,
 ): VerifiedCaseConfirmation {
-  const confirmation = loadConfirmation(params.project, params.caseId) as
-    | AutoCaseConfirmation
-    | undefined;
+  const projectDir = path.resolve(params.project.dir);
+  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
+  const confirmationFile = taskConfirmationPath(projectDir, params.taskId, params.caseId, params.taskDir);
+  const confirmation = readJsonFileOptional<AutoCaseConfirmation>(confirmationFile);
   if (!confirmation) {
     return { ok: false, reason: 'missing' };
   }
@@ -313,7 +458,7 @@ export function verifyCaseConfirmation(
   if (params.requireHuman && confirmation.auto === true) {
     return { ok: false, reason: 'missing' };
   }
-  const resolved = resolveCase(params.project, params.caseFile);
+  const resolved = resolveCaseForTask(params.project, params.caseFile);
   const currentHash = sha256File(params.caseFile);
   if (confirmation.case_sha256 !== currentHash) {
     throw hashMismatch('用例文件在确认后被修改', {
@@ -330,11 +475,11 @@ export function verifyCaseConfirmation(
       actual_hash: parsedHash,
     });
   }
-  const confirmedFile = path.join(caseDirs(params.project).confirmed, `${params.caseId}.yaml`);
+  const confirmedFile = taskConfirmedCasePath(projectDir, params.taskId, params.caseId, params.taskDir);
   if (!exists(confirmedFile) || sha256File(confirmedFile) !== confirmation.case_sha256) {
     throw hashMismatch('确认后的用例副本缺失或已变更', {
       case_id: params.caseId,
-      confirmed_file: caseRelative(params.project, confirmedFile),
+      confirmed_file: portableTaskPath(projectDir, taskDir, confirmedFile),
     });
   }
   return { ok: true, confirmation };
@@ -344,6 +489,7 @@ export interface CreateWriteApprovalParams {
   project: LoadedProject;
   projectDir: string;
   taskId: string;
+  taskDir?: string;
   bundle: InputBundle;
   plan: TestPlan;
   cases: readonly TestCaseV1[];
@@ -530,8 +676,10 @@ export function createWriteApproval(
       details: { errors: schema.errors },
     });
   }
-  const relative = `tasks/${params.taskId}/approvals/${writeApprovalFileName(approval)}`;
-  const file = path.join(path.resolve(params.projectDir), relative);
+  const projectDir = path.resolve(params.projectDir);
+  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
+  const file = path.join(taskDir, 'approvals', writeApprovalFileName(approval));
+  const relative = portableTaskPath(projectDir, taskDir, file);
   if (exists(file)) {
     const existing = readJsonFileOptional<WriteApproval>(file);
     if (existing) {
@@ -558,6 +706,7 @@ export interface VerifyWriteApprovalParams {
   project: LoadedProject;
   projectDir: string;
   taskId: string;
+  taskDir?: string;
   approvals: readonly ApprovalRecord[];
 }
 
@@ -578,7 +727,10 @@ export function verifyWriteApproval(
       recorded_hashes: records.map((item) => item.artifact_hash),
     });
   }
-  const approval = readApprovalFile<WriteApproval>(params.projectDir, matching.approval_ref);
+  const projectDir = path.resolve(params.projectDir);
+  const taskDir = params.taskDir ? path.resolve(params.taskDir) : defaultTaskDir(projectDir, params.taskId);
+  const file = resolveTaskStoredPath(projectDir, taskDir, matching.approval_ref);
+  const approval = readJsonFileOptional<WriteApproval>(file);
   if (!approval) {
     throw new V1Error('CONFIG', '写审批记录文件缺失', {
       reasonCode: 'schema_invalid',

@@ -293,6 +293,7 @@ export function stageHandlers(
     planError?: unknown;
     designError?: unknown;
     deliverError?: unknown;
+    skipPieces?: string[];
     planOverride?: (call: number) => TestPlan;
     designOverride?: (attempt: number) => TestCaseV1[];
   } = {},
@@ -328,15 +329,32 @@ export function stageHandlers(
       }
       const relative = '05-delivery-report/delivery-report.json';
       const reportFile = path.join(context.deliveryDir, relative);
-      fs.mkdirSync(path.dirname(reportFile), { recursive: true });
-      fs.writeFileSync(reportFile, JSON.stringify({ task_id: context.taskId, verdicts: context.verdicts.length }), 'utf8');
       const markdownFile = path.join(context.deliveryDir, '05-delivery-report', 'delivery-report.md');
-      fs.writeFileSync(markdownFile, `# 报告 ${context.taskId}\n`, 'utf8');
+      if (!(options.skipPieces ?? []).includes('05-delivery-report')) {
+        fs.mkdirSync(path.dirname(reportFile), { recursive: true });
+        fs.writeFileSync(reportFile, JSON.stringify({ task_id: context.taskId, verdicts: context.verdicts.length }), 'utf8');
+        fs.writeFileSync(markdownFile, `# 报告 ${context.taskId}\n`, 'utf8');
+      }
       const metricsFile = path.join(context.deliveryDir, 'metrics.json');
       fs.writeFileSync(metricsFile, JSON.stringify({ verdicts: context.verdicts.length }), 'utf8');
       const evidenceFile = path.join(context.deliveryDir, '04-evidence-pack', 'manifest.json');
-      fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
-      fs.writeFileSync(evidenceFile, '{}', 'utf8');
+      if (!(options.skipPieces ?? []).includes('04-evidence-pack')) {
+        fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
+        fs.writeFileSync(evidenceFile, '{}', 'utf8');
+      }
+      const pieces = [
+        ['01-test-plan', 'test-plan.yaml', 'schema: aitest/test-plan@1\n'],
+        ['02-cases', 'cases.yaml', 'cases: []\n'],
+        ['03-run-results', 'results.json', '[]\n'],
+      ] as const;
+      for (const [dir, name, content] of pieces) {
+        if ((options.skipPieces ?? []).includes(dir)) {
+          continue;
+        }
+        const file = path.join(context.deliveryDir, dir, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content, 'utf8');
+      }
       return {
         delivery_dir: context.deliveryDir,
         files: options.deliverFiles ?? [

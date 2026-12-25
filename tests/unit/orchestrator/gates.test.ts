@@ -496,3 +496,273 @@ describe('orchestrator/gates G6 VerdictGate', () => {
     expect((error.details as Record<string, unknown>).gate_id).toBe(GATE_DEFS.G4.gate_id);
   });
 });
+
+describe('orchestrator/gates G4/G6 rework rules', () => {
+  it('G4 拒绝未登记的 P2 动作，仅允许 v0.6.0 只读动作全集', () => {
+    const p2Case = structuredClone(EXAMPLE_CASE);
+    p2Case.steps = [
+      {
+        id: 's1',
+        action: 'assert_json',
+        covers: ['ei-1'],
+        evidence: { types: ['dom'], on: 'always' },
+      },
+    ];
+    const gate = evaluateCaseStaticGate([p2Case], EXAMPLE_PLAN);
+    expect(gate.passed).toBe(false);
+    expect(gate.errors.some((e) => e.code === 'case_action_unsupported')).toBe(true);
+  });
+
+  function passVerdict(): Verdict {
+    return {
+      schema: 'aitest/verdict@1',
+      verdict_id: 'vrd-1',
+      task_id: 'task-1',
+      case_id: 'tc-1',
+      run_id: 'run-1',
+      decided_at: '2026-12-25T05:00:00.000Z',
+      decided_by: 'deterministic_judge',
+      status: 'pass',
+      reason_code: 'all_expected_items_verified',
+      expected_items: [
+        {
+          expected_item_id: 'ei-1',
+          status: 'verified',
+          criterion: 'machine',
+          step_ids: ['s1'],
+          assertions: [{ passed: true }],
+          evidence_refs: ['ev-1'],
+        },
+      ],
+      evidence_gate: {
+        formula_version: 'evidence_gate@1',
+        required: 1,
+        present: 1,
+        completeness: 1,
+        passed: true,
+        gaps: [],
+      },
+      summary: { total: 1, verified: 1, failed: 0, unverified: 0 },
+      attribution: null,
+      triage_source: 'none',
+    };
+  }
+
+  it('G6 校验四态规则：pass 必须全部预期项 verified 且原因码一致', () => {
+    expect(evaluateVerdictGate([passVerdict()]).passed).toBe(true);
+
+    const failedItem = passVerdict();
+    failedItem.expected_items = [
+      {
+        expected_item_id: 'ei-1',
+        status: 'failed',
+        criterion: 'machine',
+        step_ids: ['s1'],
+        assertions: [{ passed: false }],
+        evidence_refs: [],
+      },
+    ];
+    failedItem.summary = { total: 1, verified: 0, failed: 1, unverified: 0 };
+    const failedResult = evaluateVerdictGate([failedItem]);
+    expect(failedResult.errors.some((e) => e.code === 'evidence_insufficient')).toBe(true);
+
+    const wrongReason = passVerdict();
+    wrongReason.reason_code = 'human_override';
+    wrongReason.overridden_by = { by: 'human', at: '2026-12-25T05:00:00.000Z', reason: 'override' };
+    expect(evaluateVerdictGate([wrongReason]).passed).toBe(true);
+
+    const wrongReasonNoOverride = passVerdict();
+    wrongReasonNoOverride.reason_code = 'human_override';
+    expect(evaluateVerdictGate([wrongReasonNoOverride]).errors.some((e) => e.code === 'gate_failed')).toBe(true);
+
+    const waived = passVerdict();
+    waived.expected_items = failedItem.expected_items;
+    waived.summary = failedItem.summary;
+    waived.evidence_gate.passed = false;
+    waived.overridden_by = { by: 'human', at: '2026-12-25T05:00:00.000Z', reason: '人工豁免' };
+    expect(evaluateVerdictGate([waived]).passed).toBe(true);
+  });
+
+  it('G6 校验 fail/blocked/unverified 与原因码及证据门禁的对应关系', () => {
+    const failNoEvidence = passVerdict();
+    failNoEvidence.status = 'fail';
+    failNoEvidence.reason_code = 'assertion_failed';
+    const failGate = evaluateVerdictGate([failNoEvidence]);
+    expect(failGate.errors.some((e) => e.message.includes('失败预期项') || e.message.includes('失败断言'))).toBe(true);
+
+    const failWrongReason = passVerdict();
+    failWrongReason.status = 'fail';
+    failWrongReason.reason_code = 'blocked_environment';
+    failWrongReason.expected_items = [
+      {
+        expected_item_id: 'ei-1',
+        status: 'failed',
+        criterion: 'machine',
+        step_ids: ['s1'],
+        assertions: [{ passed: false }],
+        evidence_refs: [],
+      },
+    ];
+    failWrongReason.summary = { total: 1, verified: 0, failed: 1, unverified: 0 };
+    expect(evaluateVerdictGate([failWrongReason]).errors.some((e) => e.path.endsWith('reason_code'))).toBe(true);
+
+    const stepFailed = passVerdict();
+    stepFailed.status = 'fail';
+    stepFailed.reason_code = 'step_failed';
+    expect(evaluateVerdictGate([stepFailed]).passed).toBe(true);
+
+    const blockedWrong = passVerdict();
+    blockedWrong.status = 'blocked';
+    blockedWrong.reason_code = 'assertion_failed';
+    expect(evaluateVerdictGate([blockedWrong]).errors.some((e) => e.path.endsWith('reason_code'))).toBe(true);
+
+    const conflictOk = passVerdict();
+    conflictOk.status = 'blocked';
+    conflictOk.reason_code = 'dual_channel_conflict';
+    conflictOk.contradictions = [{ channel_a: 'dom', channel_b: 'vision', detail: '不一致' }];
+    expect(evaluateVerdictGate([conflictOk]).passed).toBe(true);
+
+    const conflictPass = passVerdict();
+    conflictPass.contradictions = [{ channel_a: 'dom', channel_b: 'vision', detail: '不一致' }];
+    const conflictGate = evaluateVerdictGate([conflictPass]);
+    expect(conflictGate.errors.some((e) => e.path.endsWith('contradictions'))).toBe(true);
+    expect(conflictGate.errors.some((e) => e.path.endsWith('status'))).toBe(true);
+
+    const unverifiedNoCause = passVerdict();
+    unverifiedNoCause.status = 'unverified';
+    unverifiedNoCause.reason_code = 'evidence_insufficient';
+    const unverifiedGate = evaluateVerdictGate([unverifiedNoCause]);
+    expect(unverifiedGate.errors.length).toBeGreaterThanOrEqual(2);
+
+    const unverifiedOk = passVerdict();
+    unverifiedOk.status = 'unverified';
+    unverifiedOk.reason_code = 'expected_item_uncovered';
+    unverifiedOk.expected_items = [
+      {
+        expected_item_id: 'ei-1',
+        status: 'unverified',
+        criterion: 'machine',
+        step_ids: ['s1'],
+        assertions: [],
+        evidence_refs: [],
+      },
+    ];
+    unverifiedOk.summary = { total: 1, verified: 0, failed: 0, unverified: 1 };
+    unverifiedOk.evidence_gate.passed = false;
+    expect(evaluateVerdictGate([unverifiedOk]).passed).toBe(true);
+
+    const manualMissingWithoutManual = passVerdict();
+    manualMissingWithoutManual.status = 'unverified';
+    manualMissingWithoutManual.reason_code = 'expected_item_manual_missing';
+    manualMissingWithoutManual.expected_items = [
+      {
+        expected_item_id: 'ei-1',
+        status: 'unverified',
+        criterion: 'machine',
+        step_ids: ['s1'],
+        assertions: [],
+        evidence_refs: [],
+      },
+    ];
+    manualMissingWithoutManual.summary = { total: 1, verified: 0, failed: 0, unverified: 1 };
+    manualMissingWithoutManual.evidence_gate.passed = false;
+    expect(
+      evaluateVerdictGate([manualMissingWithoutManual]).errors.some((e) =>
+        e.message.includes('人工预期项'),
+      ),
+    ).toBe(true);
+
+    const unverifiedWrongReason = passVerdict();
+    unverifiedWrongReason.status = 'unverified';
+    unverifiedWrongReason.reason_code = 'assertion_failed';
+    expect(
+      evaluateVerdictGate([unverifiedWrongReason]).errors.some((e) => e.path.endsWith('reason_code')),
+    ).toBe(true);
+  });
+});
+
+describe('orchestrator/gates G6 与 RunResult 交叉校验', () => {
+  it('核对 pass/fail/unverified 与运行状态及 blocked_by_category 统计自洽', () => {
+    const baseRun = {
+      run_id: 'run-1',
+      kind: 'case' as const,
+      project: 'demo',
+      started_at: '2026-12-25T05:00:00.000Z',
+      finished_at: '2026-12-25T05:00:01.000Z',
+      status: 'passed' as const,
+      summary: { total: 1, passed: 1, failed: 0, blocked: 0 },
+      steps: [],
+      blockers: [],
+      evidence_dir: '',
+      audit_file: '',
+    };
+    const passVerdict: Verdict = {
+      schema: 'aitest/verdict@1',
+      verdict_id: 'vrd-1',
+      task_id: 'task-1',
+      case_id: 'tc-1',
+      run_id: 'run-1',
+      decided_at: '2026-12-25T05:00:00.000Z',
+      decided_by: 'deterministic_judge',
+      status: 'pass',
+      reason_code: 'all_expected_items_verified',
+      expected_items: [
+        {
+          expected_item_id: 'ei-1',
+          status: 'verified',
+          criterion: 'machine',
+          step_ids: ['s1'],
+          assertions: [{ passed: true }],
+          evidence_refs: [],
+        },
+      ],
+      evidence_gate: {
+        formula_version: 'evidence_gate@1',
+        required: 1,
+        present: 1,
+        completeness: 1,
+        passed: true,
+        gaps: [],
+      },
+      summary: { total: 1, verified: 1, failed: 0, unverified: 0 },
+      attribution: null,
+      triage_source: 'none',
+    };
+    expect(evaluateVerdictGate([passVerdict], { runs: [baseRun] }).passed).toBe(true);
+
+    const passButBlockedRun = evaluateVerdictGate([passVerdict], {
+      runs: [{ ...baseRun, status: 'blocked' as const }],
+    });
+    expect(passButBlockedRun.errors.some((e) => e.message.includes('RunResult.status=blocked'))).toBe(true);
+
+    const unverifiedButFailedRun = structuredClone(passVerdict);
+    unverifiedButFailedRun.status = 'unverified';
+    unverifiedButFailedRun.reason_code = 'expected_item_uncovered';
+    unverifiedButFailedRun.expected_items[0]!.status = 'unverified';
+    unverifiedButFailedRun.summary = { total: 1, verified: 0, failed: 0, unverified: 1 };
+    const unverifiedRunFail = evaluateVerdictGate([unverifiedButFailedRun], {
+      runs: [{ ...baseRun, status: 'failed' as const }],
+    });
+    expect(unverifiedRunFail.errors.some((e) => e.message.includes('RunResult.status=failed'))).toBe(true);
+
+    const failWithFailedRun = structuredClone(passVerdict);
+    failWithFailedRun.status = 'fail';
+    failWithFailedRun.reason_code = 'step_failed';
+    expect(
+      evaluateVerdictGate([failWithFailedRun], {
+        runs: [{ ...baseRun, status: 'failed' as const, steps: [{ id: 's1', status: 'failed' } as never] }],
+      }).passed,
+    ).toBe(true);
+
+    const badCounts = evaluateVerdictGate([passVerdict], {
+      runs: [
+        {
+          ...baseRun,
+          status: 'blocked' as const,
+          summary: { total: 1, passed: 0, failed: 0, blocked: 1, blocked_by_category: { tool: 2 } },
+        },
+      ],
+    });
+    expect(badCounts.errors.some((e) => e.message.includes('blocked_by_category'))).toBe(true);
+  });
+});

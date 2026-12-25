@@ -14,6 +14,8 @@ import {
   planApprovalRecord,
   planHashOf,
   upsertApprovalRecord,
+  taskConfirmationPath,
+  taskConfirmedCasePath,
   verifyCaseConfirmation,
   verifyPlanApproval,
   verifyWriteApproval,
@@ -22,7 +24,7 @@ import {
   writeAutoCaseConfirmation,
   writePolicyHashOf,
 } from '../../../src/orchestrator/approvals.js';
-import { confirmationPath, loadConfirmation } from '../../../src/core/caseWorkflow.js';
+
 import { cleanup, createTestProject, tempDir } from '../../helpers.js';
 
 const NOW = new Date('2026-12-25T05:00:00.000Z');
@@ -311,41 +313,46 @@ describe('orchestrator/approvals plan approval', () => {
 });
 
 describe('orchestrator/approvals case confirmation', () => {
-  it('自动确认记录写入并在人工要求下不可用；哈希失效与缺失被拦截', () => {
+  it('任务级自动确认记录写入并在人工要求下不可用；哈希失效与缺失被拦截', () => {
     const project = createTestProject();
     dirs.push(path.dirname(path.dirname(project.dir)));
     const loaded = loadProject(project.dir);
     const candidate = testCase('tc-1');
     const caseFile = writeCaseFile(project.dir, candidate);
+    const taskId = 'task-1';
 
     expect(
-      verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: true }),
+      verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: true }),
     ).toEqual({ ok: false, reason: 'missing' });
 
-    const auto = writeAutoCaseConfirmation({ project: loaded, caseFile, level: 'L2', now: NOW });
+    const auto = writeAutoCaseConfirmation({ project: loaded, taskId, caseFile, level: 'L2', now: NOW });
     expect(auto.confirmation.auto).toBe(true);
     expect(auto.confirmation.confirmed_by).toBe('autonomy:L2');
     expect(fs.existsSync(auto.file)).toBe(true);
-    const stored = loadConfirmation(loaded, 'tc-1') as { auto?: boolean };
+    expect(auto.file).toContain(path.join('tasks', taskId, 'cases', 'confirmed'));
+    const stored = JSON.parse(
+      fs.readFileSync(taskConfirmationPath(loaded.dir, taskId, 'tc-1'), 'utf8'),
+    ) as { auto?: boolean };
     expect(stored.auto).toBe(true);
+    expect(fs.existsSync(path.join(loaded.dir, 'cases', 'confirmations', 'tc-1.json'))).toBe(false);
 
     expect(
-      verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: false }).ok,
+      verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: false }).ok,
     ).toBe(true);
     expect(
-      verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: true }),
+      verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: true }),
     ).toEqual({ ok: false, reason: 'missing' });
 
-    const record = caseApprovalRecord(loaded, auto.confirmation);
+    const record = caseApprovalRecord(loaded.dir, taskId, undefined, auto.confirmation);
     expect(record.approval_type).toBe('cases');
     expect(record.artifact_hash).toBe(auto.confirmation.case_hash);
 
     // 确认记录 case_id 不一致
-    const recordFile = confirmationPath(loaded, 'tc-1');
+    const recordFile = taskConfirmationPath(loaded.dir, taskId, 'tc-1');
     const original = fs.readFileSync(recordFile, 'utf8');
     fs.writeFileSync(recordFile, JSON.stringify({ ...auto.confirmation, case_id: 'tc-other' }), 'utf8');
     expectV1(
-      () => verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: false }),
+      () => verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: false }),
       'CONFIG',
       'confirmation_hash_mismatch',
     );
@@ -358,7 +365,7 @@ describe('orchestrator/approvals case confirmation', () => {
       'utf8',
     );
     expectV1(
-      () => verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: false }),
+      () => verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: false }),
       'CONFIG',
       'confirmation_hash_mismatch',
     );
@@ -367,17 +374,17 @@ describe('orchestrator/approvals case confirmation', () => {
     // 用例文件在确认后被修改
     fs.writeFileSync(caseFile, YAML.stringify({ ...candidate, title: 'changed' }), 'utf8');
     expectV1(
-      () => verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: false }),
+      () => verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: false }),
       'CONFIG',
       'confirmation_hash_mismatch',
     );
     fs.writeFileSync(caseFile, YAML.stringify(candidate), 'utf8');
 
     // 确认后的副本缺失
-    const confirmedFile = path.join(loaded.dir, 'cases', 'confirmed', 'tc-1.yaml');
+    const confirmedFile = taskConfirmedCasePath(loaded.dir, taskId, 'tc-1');
     fs.rmSync(confirmedFile);
     expectV1(
-      () => verifyCaseConfirmation({ project: loaded, caseFile, caseId: 'tc-1', requireHuman: false }),
+      () => verifyCaseConfirmation({ project: loaded, taskId, caseFile, caseId: 'tc-1', requireHuman: false }),
       'CONFIG',
       'confirmation_hash_mismatch',
     );

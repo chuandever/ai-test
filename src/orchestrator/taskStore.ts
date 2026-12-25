@@ -12,6 +12,7 @@ import {
   isDirectory,
   nowIso,
   readJsonFileOptional,
+  relativePosix,
   writeJsonFile,
 } from '../core/fsx.js';
 import type { Blocker } from '../types.js';
@@ -22,6 +23,32 @@ import {
   type TaskNextAction,
   type TaskState,
 } from './stateMachine.js';
+
+/** 任务内文件的存储路径：优先项目内相对路径，任务在项目外时退回任务目录相对路径，避免出现 `..`。 */
+export function portableTaskPath(projectDir: string, taskDir: string, absolute: string): string {
+  const resolved = path.resolve(absolute);
+  const fromProject = relativePosix(projectDir, resolved);
+  if (!fromProject.startsWith('..') && !path.isAbsolute(fromProject)) {
+    return fromProject;
+  }
+  const fromTask = relativePosix(taskDir, resolved);
+  if (!fromTask.startsWith('..') && !path.isAbsolute(fromTask)) {
+    return fromTask;
+  }
+  return path.basename(resolved);
+}
+
+/** 解析任务内存储路径：相对路径先按任务目录解析，再按项目目录解析。 */
+export function resolveTaskStoredPath(projectDir: string, taskDir: string, stored: string): string {
+  if (path.isAbsolute(stored)) {
+    return stored;
+  }
+  const fromTask = path.resolve(taskDir, stored);
+  if (exists(fromTask)) {
+    return fromTask;
+  }
+  return path.resolve(projectDir, stored);
+}
 
 export const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -102,6 +129,8 @@ export interface TaskDocument {
   retries: RetriesSnapshot;
   artifacts: Record<string, string | undefined>;
   blockers: Blocker[];
+  /** 当前待人工确认项；state=AWAITING_CONFIRMATION 时用于 status/resume 结构化返回。 */
+  pending_approvals?: string[];
   checkpoint?: TaskCheckpointRef;
   knowledge: { hits: unknown[]; stale: unknown[]; updated: unknown[] };
   version: {
@@ -163,6 +192,7 @@ export interface TaskStatusData {
   blockers: Blocker[];
   artifacts: Record<string, string | undefined>;
   next_action: TaskNextAction;
+  pending_approvals?: string[];
 }
 
 function invalidTaskId(taskId: string): V1Error {
@@ -515,6 +545,11 @@ export function listTaskDocuments(
 }
 
 export function taskStatusData(doc: TaskDocument): TaskStatusData {
+  const pending = doc.pending_approvals;
+  const nextAction =
+    doc.state === 'AWAITING_CONFIRMATION' && Array.isArray(pending) && pending.length === 0
+      ? 'continue'
+      : nextActionForTaskState(doc.state);
   return {
     task_id: doc.task_id,
     state: doc.state,
@@ -525,6 +560,7 @@ export function taskStatusData(doc: TaskDocument): TaskStatusData {
     budgets: doc.budgets,
     blockers: doc.blockers,
     artifacts: doc.artifacts,
-    next_action: nextActionForTaskState(doc.state),
+    next_action: nextAction,
+    ...(pending !== undefined ? { pending_approvals: pending } : {}),
   };
 }

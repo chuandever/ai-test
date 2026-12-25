@@ -5,8 +5,13 @@ import YAML from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { V1Error } from '../../../src/contracts/errors.js';
+import {
+  taskConfirmationPath,
+  verifyPlanApproval,
+} from '../../../src/orchestrator/approvals.js';
 import { validateWithSchema } from '../../../src/contracts/loader.js';
 import { loadProject, saveProject } from '../../../src/core/project.js';
+import type { TestPlan } from '../../../src/contracts/types.js';
 import {
   parseFailOn,
   readTaskList,
@@ -368,7 +373,7 @@ describe('orchestrator/engine full pipeline', () => {
     expect(doc.approvals.some((item) => item.approval_type === 'plan' && item.approved_by === 'autonomy:L2')).toBe(true);
     expect(doc.approvals.some((item) => item.approval_type === 'cases' && item.approved_by === 'autonomy:L2')).toBe(true);
     const confirmation = JSON.parse(
-      fs.readFileSync(path.join(proj.dir, 'cases', 'confirmations', 'tc-1.json'), 'utf8'),
+      fs.readFileSync(taskConfirmationPath(proj.dir, 'task-l2', 'tc-1'), 'utf8'),
     ) as { auto?: boolean };
     expect(confirmation.auto).toBe(true);
 
@@ -487,20 +492,40 @@ describe('orchestrator/engine full pipeline', () => {
     const handlers = stageHandlers();
     const deps = depsWith(handlers);
     await runTaskStart({ project: proj, bundlePath: bundleFile }, deps);
-    await runTaskConfirm({ project: proj, taskId: 'task-hash', scope: 'plan', by: 'reviewer' }, deps);
+    const firstConfirm = await runTaskConfirm(
+      { project: proj, taskId: 'task-hash', scope: 'plan', by: 'reviewer' },
+      deps,
+    );
+    const planConfirmRef = firstConfirm.confirmation_refs[0];
     const { paths } = readTaskWithPaths(proj.dir, 'task-hash');
     const originalPlan = fs.readFileSync(paths.testPlan, 'utf8');
     const changed = YAML.parse(originalPlan) as Record<string, unknown>;
     changed.objective = '计划被修改';
     fs.writeFileSync(paths.testPlan, YAML.stringify(changed), 'utf8');
-    const mismatch = expectV1(
-      await runTaskConfirm(
-        { project: proj, taskId: 'task-hash', scope: 'plan', by: 'reviewer' },
-        deps,
-      ).catch((e) => e),
+    // 旧审批与新计划哈希不一致（失效）
+    const docBefore = readTaskStatus(proj.dir, 'task-hash').doc;
+    const changedPlan = YAML.parse(fs.readFileSync(paths.testPlan, 'utf8')) as TestPlan;
+    let mismatchError: unknown;
+    try {
+      verifyPlanApproval({
+        projectDir: proj.dir,
+        taskId: 'task-hash',
+        plan: changedPlan,
+        approvals: docBefore.approvals,
+      });
+    } catch (error) {
+      mismatchError = error;
+    }
+    const mismatchV1 = expectV1(mismatchError);
+    expect(mismatchV1.code).toBe('CONFIG');
+    expect(mismatchV1.reasonCode).toBe('confirmation_hash_mismatch');
+    // 重新确认可为新产物生成新的哈希绑定审批
+    const reconfirmed = await runTaskConfirm(
+      { project: proj, taskId: 'task-hash', scope: 'plan', by: 'reviewer' },
+      deps,
     );
-    expect(mismatch.code).toBe('CONFIG');
-    expect(mismatch.reasonCode).toBe('confirmation_hash_mismatch');
+    expect(reconfirmed.approval_type).toBe('plan');
+    expect(reconfirmed.confirmation_refs[0]).not.toBe(planConfirmRef);
     fs.writeFileSync(paths.testPlan, originalPlan, 'utf8');
 
     // 用例确认后在 READY_TO_EXECUTE 阶段修改用例 → 恢复时哈希不匹配
@@ -514,7 +539,7 @@ describe('orchestrator/engine full pipeline', () => {
     const doc = readTaskStatus(proj.dir, 'task-case-hash').doc;
     doc.state = 'READY_TO_EXECUTE';
     fs.writeFileSync(path.join(l2Paths.paths.dir, 'task.json'), JSON.stringify(doc, null, 2), 'utf8');
-    const confirmationFile = path.join(proj.dir, 'cases', 'confirmations', 'tc-1.json');
+    const confirmationFile = taskConfirmationPath(proj.dir, 'task-case-hash', 'tc-1');
     const confirmationRaw = fs.readFileSync(confirmationFile, 'utf8');
     const confirmation = JSON.parse(confirmationRaw) as Record<string, unknown>;
     fs.writeFileSync(

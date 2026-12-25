@@ -109,6 +109,28 @@ describe('task CLI', () => {
     expect(data.next_action).toBe('none');
     expect(Array.isArray(data.gaps)).toBe(true);
 
+    const warnConfig = path.join(h.projectDir, 'warn.yaml');
+    fs.writeFileSync(warnConfig, 'schema: aitest/config@1\nunknown_field: true\n', 'utf8');
+    const warnBundle = writeBundleFile(
+      h.projectDir,
+      bundle({}, { task_id: 'task-cli-warn' }),
+      'warn-bundle.yaml',
+    );
+    const warned = await h.run(
+      ['task', 'start', '--bundle', warnBundle, '--config', warnConfig, '--dry-run', '--json'],
+      { cwd: h.projectDir, deps: deps() },
+    );
+    expect(warned.code).toBe(0);
+    expect((parseEnvelope(warned.out).data as Record<string, unknown>).warnings).toEqual([
+      expect.stringContaining('unknown_field'),
+    ]);
+    const warnedHuman = await h.run(
+      ['task', 'start', '--bundle', writeBundleFile(h.projectDir, bundle({}, { task_id: 'task-cli-warn2' }), 'warn-bundle2.yaml'), '--config', warnConfig, '--dry-run'],
+      { cwd: h.projectDir, deps: deps() },
+    );
+    expect(warnedHuman.code).toBe(0);
+    expect(warnedHuman.out).toContain('警告：');
+
     const human = await h.run(
       ['task', 'start', '--bundle', writeBundleFile(h.projectDir, bundle({}, { task_id: 'task-cli-dry2' }), 'b2.yaml'), '--dry-run'],
       { cwd: h.projectDir, deps: deps() },
@@ -138,6 +160,7 @@ describe('task CLI', () => {
     const startEnvelope = parseEnvelope(start.out);
     expect(startEnvelope.status).toBe('ok');
     expect((startEnvelope.data as Record<string, unknown>).state).toBe('AWAITING_CONFIRMATION');
+    expect((startEnvelope.data as Record<string, unknown>).pending_approvals).toEqual(['plan']);
 
     const status = await h.run(['task', 'status', 'task-cli-l1', '--json'], {
       cwd: h.projectDir,
@@ -179,13 +202,22 @@ describe('task CLI', () => {
     );
     expect(confirmHuman.code).toBe(0);
     expect(confirmHuman.out).toContain('已确认 plan');
+    const statusAfterPlan = await h.run(['task', 'status', 'task-cli-l1', '--json'], {
+      cwd: h.projectDir,
+      deps: deps(),
+    });
+    const afterPlanData = parseEnvelope(statusAfterPlan.out).data as Record<string, unknown>;
+    expect(afterPlanData.next_action).toBe('continue');
+    expect(afterPlanData.pending_approvals).toEqual([]);
 
     const resume = await h.run(['task', 'resume', 'task-cli-l1', '--json'], {
       cwd: h.projectDir,
       deps: deps(),
     });
     expect(resume.code).toBe(3);
-    expect((parseEnvelope(resume.out).data as Record<string, unknown>).state).toBe('AWAITING_CONFIRMATION');
+    const resumeData = parseEnvelope(resume.out).data as Record<string, unknown>;
+    expect(resumeData.state).toBe('AWAITING_CONFIRMATION');
+    expect(resumeData.pending_approvals).toEqual(['tc-1']);
 
     const confirmCases = await h.run(
       ['task', 'confirm', 'task-cli-l1', '--scope', 'cases', '--case', 'tc-1', '--by', 'reviewer', '--json'],
@@ -481,7 +513,7 @@ describe('knowledge CLI', () => {
           captured.verifyOptions = options;
           return { verified: [], stale: [], failed: [] };
         },
-        importLegacyKnowledge: (options: Record<string, unknown>) => {
+        importLegacyKnowledge: async (options: Record<string, unknown>) => {
           captured.importOptions = options;
           return { dry_run: options.dryRun === true, imported: 1, updated: 0, skipped: 0, errors: [] };
         },

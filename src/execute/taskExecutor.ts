@@ -468,7 +468,12 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
     ? path.resolve(options.taskDir)
     : path.join(options.project.dir, 'tasks', options.taskId);
   ensureDir(taskDir);
-  const ledger = new CleanupLedger({ now, cleanupRetries: retryPolicy.cleanup_retries });
+  const ledger = options.ledgerFile
+    ? (CleanupLedger.load(options.ledgerFile, {
+        now,
+        cleanupRetries: retryPolicy.cleanup_retries,
+      }) ?? new CleanupLedger({ now, cleanupRetries: retryPolicy.cleanup_retries }))
+    : new CleanupLedger({ now, cleanupRetries: retryPolicy.cleanup_retries });
   const taskBlockers: Blocker[] = [];
   const executed: ExecutedCaseRecord[] = [];
   const skipped: SkippedCase[] = [];
@@ -593,6 +598,12 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
                   runId,
                   environment: planExecution.environment,
                   startedAt: nowIso(now()),
+                  onProgress: (partial) => {
+                    ledger.recordRunProgress(caseId, partial);
+                    if (options.ledgerFile) {
+                      ledger.save(options.ledgerFile);
+                    }
+                  },
                 });
                 ledger.recordRunResult(caseId, run);
                 const caseLedgerEntries = ledger.list().slice(ledgerStart);
@@ -711,6 +722,9 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
       detail: `用例 ${caseId} 执行完成：${run.status}`,
     });
     writeRunArtifacts(options.project, runDir, run);
+    if (options.ledgerFile) {
+      ledger.save(options.ledgerFile);
+    }
     const ledgerEntries = ledger.list().slice(ledgerStart).map((entry) => entry.ledger_id);
     const record: ExecutedCaseRecord = {
       case_id: caseId,

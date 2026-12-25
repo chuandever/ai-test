@@ -30,7 +30,7 @@ interface KnowledgeModule {
     projectDir: string;
     dryRun?: boolean;
     now?: Date;
-  }) => unknown;
+  }) => unknown | Promise<unknown>;
 }
 
 function stringOption(options: AnyOptions, name: string): string | undefined {
@@ -163,11 +163,13 @@ export function registerKnowledgeCommands(program: Command, context: CliContext)
         const project = projectOf(context, program);
         const loader = context.orchestrator?.moduleLoader ?? defaultOptionalModuleLoader;
         const module = await loadKnowledgeModule(loader);
-        const result = module.importLegacyKnowledge({
-          projectDir: project.dir,
-          dryRun: options.dryRun === true,
-          now: new Date(),
-        });
+        const result = await Promise.resolve(
+          module.importLegacyKnowledge({
+            projectDir: project.dir,
+            dryRun: options.dryRun === true,
+            now: new Date(),
+          }),
+        );
         emitV1Ok(context, json, 'knowledge.import-legacy', result, [
           `旧知识导入完成（dry_run=${options.dryRun === true}）`,
           `结果：${JSON.stringify(result)}`,
