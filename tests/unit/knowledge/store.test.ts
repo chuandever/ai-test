@@ -309,6 +309,37 @@ describe('KnowledgeStore recipes 与 lessons', () => {
     const emptyId = makeLesson('  ');
     expect(errorOf(() => store.replaceLessons([emptyId])).code).toBe('CONFIG');
   });
+
+  it('replaceLessons 可修复损坏的经验文件', () => {
+    const { store } = newStore();
+    fs.mkdirSync(store.dir, { recursive: true });
+    fs.writeFileSync(store.lessonsFile(), '{broken\n');
+    const replaced = store.replaceLessons([makeLesson('lsn-repaired')]);
+    expect(replaced.map((lesson) => lesson.lesson_id)).toEqual(['lsn-repaired']);
+    expect(store.readLessons().map((lesson) => lesson.lesson_id)).toEqual(['lsn-repaired']);
+  });
+
+  it('replaceLessons 内容变化时刷新时间戳，未变化时保持原时间', () => {
+    let current = new Date(T0);
+    const { store } = newStore({ now: () => current });
+    store.replaceLessons([makeLesson('lsn-a')]);
+
+    current = new Date(T1);
+    const unchanged = store.replaceLessons([
+      makeLesson('lsn-a', { title: '未登录访问受限页面需同时断言 URL 与列表不可见' }),
+    ]);
+    expect(unchanged[0]?.updated_at).toBe(T0);
+
+    const edited = store.replaceLessons([makeLesson('lsn-a', { title: '人工修改' })]);
+    expect(edited[0]?.updated_at).toBe(T1);
+    expect(store.readLessons()[0]?.updated_at).toBe(T1);
+
+    current = new Date(T2);
+    const olderUnchanged = store.replaceLessons([
+      makeLesson('lsn-a', { title: '人工修改', updated_at: T0 }),
+    ]);
+    expect(olderUnchanged[0]?.updated_at).toBe(T1);
+  });
 });
 
 describe('KnowledgeStore index、status 与异常边界', () => {
