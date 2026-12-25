@@ -362,6 +362,10 @@ describe('浏览器启动重试', () => {
     ).toBe(true);
     expect(isTransientBrowserError(new Error('spawn /opt/chrome EAGAIN'))).toBe(true);
     expect(isTransientBrowserError(new Error('Resource temporarily unavailable'))).toBe(true);
+    expect(
+      isTransientBrowserError(new Error('browserType.launch: Timeout 15000ms exceeded.')),
+    ).toBe(true);
+    expect(isTransientBrowserError(new Error('浏览器会话准备超时（20ms）'))).toBe(true);
     expect(isTransientBrowserError(missingEdge())).toBe(false);
     expect(isTransientBrowserError('非 Error 值')).toBe(false);
   });
@@ -401,10 +405,10 @@ describe('浏览器启动重试', () => {
     expect(result.channel).toBe('chrome');
     expect(result.prepared.browser).toBe(fakeBrowser);
     expect(launches).toEqual([
-      { channel: 'msedge', headless: false, timeout: 10_000 },
-      { channel: 'chrome', headless: false, timeout: 10_000 },
-      { channel: undefined, headless: false, timeout: 10_000 },
-      { channel: 'chrome', headless: false, timeout: 10_000 },
+      { channel: 'msedge', headless: false, timeout: 15_000 },
+      { channel: 'chrome', headless: false, timeout: 15_000 },
+      { channel: undefined, headless: false, timeout: 15_000 },
+      { channel: 'chrome', headless: false, timeout: 15_000 },
     ]);
     expect(delays).toEqual([500]);
   });
@@ -434,7 +438,7 @@ describe('浏览器启动重试', () => {
     expect(launched).toEqual(['msedge', 'chrome', undefined]);
     expect(delays).toEqual([]);
     expect(error.code).toBe('ENV');
-    expect(error.message).toContain('无法启动浏览器');
+    expect(error.message).toBe('无法启动浏览器（已依次尝试 Edge / Chrome / 内置 Chromium）');
     expect(error.hint).toContain('chrome（第 1 次）');
     expect(error.hint).toContain("is not found at /opt/google/chrome/chrome");
   });
@@ -500,6 +504,150 @@ describe('浏览器启动重试', () => {
     expect(prepares).toBe(2);
     expect(closed).toEqual([fakeBrowser]);
     expect(delays).toEqual([500]);
+  });
+
+  it('准备阶段挂起超过单次尝试时限时关闭浏览器并重试', async () => {
+    const project = setup();
+    project.data.browser.channel = 'chrome';
+    const closed: Browser[] = [];
+    const delays: number[] = [];
+    let launches = 0;
+    let prepares = 0;
+    const result = await launchBrowser(
+      project,
+      false,
+      async (browser) => {
+        prepares += 1;
+        if (prepares === 1) {
+          return new Promise<never>(() => undefined);
+        }
+        return browser;
+      },
+      {
+        launch: async () => {
+          launches += 1;
+          return fakeBrowser;
+        },
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+        close: async (browser) => {
+          closed.push(browser);
+        },
+        attemptTimeoutMs: 20,
+        closeTimeoutMs: 20,
+      },
+    );
+    expect(result.prepared).toBe(fakeBrowser);
+    expect(launches).toBe(2);
+    expect(prepares).toBe(2);
+    expect(closed).toEqual([fakeBrowser]);
+    expect(delays).toEqual([500]);
+  });
+
+  it('关闭浏览器挂起时按关闭超时继续重试', async () => {
+    const project = setup();
+    project.data.browser.channel = 'chrome';
+    const delays: number[] = [];
+    let launches = 0;
+    let prepares = 0;
+    let closes = 0;
+    const result = await launchBrowser(
+      project,
+      false,
+      async (browser) => {
+        prepares += 1;
+        if (prepares === 1) {
+          throw crashed();
+        }
+        return browser;
+      },
+      {
+        launch: async () => {
+          launches += 1;
+          return fakeBrowser;
+        },
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+        close: async () => {
+          closes += 1;
+          return new Promise<never>(() => undefined);
+        },
+        attemptTimeoutMs: 100,
+        closeTimeoutMs: 15,
+      },
+    );
+    expect(result.prepared).toBe(fakeBrowser);
+    expect(launches).toBe(2);
+    expect(closes).toBe(1);
+    expect(delays).toEqual([500]);
+  });
+
+  it('准备阶段持续超时耗尽重试后抛出环境错误', async () => {
+    const project = setup();
+    project.data.browser.channel = 'chrome';
+    const delays: number[] = [];
+    let launches = 0;
+    let closes = 0;
+    const error = await captureLaunchError(
+      launchBrowser(
+        project,
+        false,
+        async () => new Promise<never>(() => undefined),
+        {
+          launch: async () => {
+            launches += 1;
+            return fakeBrowser;
+          },
+          sleep: async (ms) => {
+            delays.push(ms);
+          },
+          close: async () => {
+            closes += 1;
+          },
+          attemptTimeoutMs: 5,
+          closeTimeoutMs: 5,
+        },
+      ),
+    );
+    expect(launches).toBe(5);
+    expect(closes).toBe(5);
+    expect(delays).toEqual([500, 1000, 2000, 4000]);
+    expect(error.code).toBe('ENV');
+    expect(error.message).toBe('无法启动浏览器（已依次尝试 Chrome）');
+    expect(error.hint).toContain('第 5 次');
+    expect(error.hint).toContain('超时');
+  });
+
+  it('准备阶段确定性错误不会被当作候选跳过', async () => {
+    const project = setup();
+    project.data.browser.channel = 'auto';
+    const closed: Browser[] = [];
+    let launches = 0;
+    const failure = new Error("Executable doesn't exist at /opt/chromium/chrome");
+    const error = await captureLaunchError(
+      launchBrowser(
+        project,
+        false,
+        async () => {
+          throw failure;
+        },
+        {
+          launch: async () => {
+            launches += 1;
+            return fakeBrowser;
+          },
+          sleep: async () => undefined,
+          close: async (browser) => {
+            closed.push(browser);
+          },
+        },
+      ),
+    );
+    expect(error).toBe(failure);
+    expect(launches).toBe(1);
+    expect(closed).toEqual([fakeBrowser]);
   });
 
   it('准备阶段非瞬态错误关闭浏览器后原样抛出', async () => {
