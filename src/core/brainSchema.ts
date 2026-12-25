@@ -119,12 +119,48 @@ function validateType(
   return false;
 }
 
+interface ValidationContext {
+  root: unknown;
+  refDepth: number;
+}
+
+const MAX_REF_DEPTH = 64;
+
+function resolveLocalRef(root: unknown, ref: string): unknown {
+  if (ref === '#') {
+    return root;
+  }
+  if (!ref.startsWith('#/')) {
+    return undefined;
+  }
+  const segments = ref
+    .slice(2)
+    .split('/')
+    .map((part) => part.replace(/~1/g, '/').replace(/~0/g, '~'));
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (Array.isArray(current)) {
+      const index = Number(segment);
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) {
+        return undefined;
+      }
+      current = current[index];
+    } else if (isRecord(current) && Object.prototype.hasOwnProperty.call(current, segment)) {
+      current = current[segment];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
 function validateCombinator(
   keyword: 'allOf' | 'anyOf' | 'oneOf',
   rawBranches: unknown,
   value: unknown,
   path: string,
   errors: SchemaValidationError[],
+  ctx: ValidationContext,
 ): void {
   if (!Array.isArray(rawBranches) || rawBranches.length === 0) {
     errors.push({ path, keyword, message: `${keyword} 必须是非空数组` });
@@ -132,7 +168,7 @@ function validateCombinator(
   }
   const results = rawBranches.map((branch) => {
     const collected: SchemaValidationError[] = [];
-    validateNode(branch, value, path, collected);
+    validateNode(branch, value, path, collected, ctx);
     return collected;
   });
   if (keyword === 'allOf') {
@@ -221,6 +257,7 @@ function validateArray(
   value: unknown[],
   path: string,
   errors: SchemaValidationError[],
+  ctx: ValidationContext,
 ): void {
   if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
     errors.push({
@@ -240,12 +277,12 @@ function validateArray(
     if (Array.isArray(schema.items)) {
       schema.items.forEach((itemSchema, index) => {
         if (index < value.length) {
-          validateNode(itemSchema, value[index], `${path}[${index}]`, errors);
+          validateNode(itemSchema, value[index], `${path}[${index}]`, errors, ctx);
         }
       });
     } else {
       value.forEach((item, index) => {
-        validateNode(schema.items, item, `${path}[${index}]`, errors);
+        validateNode(schema.items, item, `${path}[${index}]`, errors, ctx);
       });
     }
   }
@@ -256,6 +293,7 @@ function validateObject(
   value: Record<string, unknown>,
   path: string,
   errors: SchemaValidationError[],
+  ctx: ValidationContext,
 ): void {
   if ('required' in schema) {
     if (!Array.isArray(schema.required)) {
@@ -280,7 +318,7 @@ function validateObject(
   if (properties) {
     for (const [key, propertySchema] of Object.entries(properties)) {
       if (Object.prototype.hasOwnProperty.call(value, key)) {
-        validateNode(propertySchema, value[key], childPath(path, key), errors);
+        validateNode(propertySchema, value[key], childPath(path, key), errors, ctx);
       }
     }
   }
@@ -301,7 +339,7 @@ function validateObject(
     } else if (additional !== true) {
       if (isRecord(additional) || typeof additional === 'boolean') {
         for (const key of extraKeys) {
-          validateNode(additional, value[key], childPath(path, key), errors);
+          validateNode(additional, value[key], childPath(path, key), errors, ctx);
         }
       } else {
         errors.push({
@@ -319,6 +357,7 @@ function validateNode(
   value: unknown,
   path: string,
   errors: SchemaValidationError[],
+  ctx: ValidationContext,
 ): void {
   if (schema === true) {
     return;
@@ -332,14 +371,41 @@ function validateNode(
     return;
   }
 
+  if ('$ref' in schema) {
+    if (typeof schema.$ref !== 'string') {
+      errors.push({ path, keyword: '$ref', message: '$ref 必须是字符串' });
+    } else if (ctx.refDepth >= MAX_REF_DEPTH) {
+      errors.push({ path, keyword: '$ref', message: `$ref 嵌套超过 ${MAX_REF_DEPTH} 层` });
+    } else {
+      const target = resolveLocalRef(ctx.root, schema.$ref);
+      if (target === undefined) {
+        errors.push({ path, keyword: '$ref', message: `无法解析 $ref：${schema.$ref}` });
+      } else {
+        validateNode(target, value, path, errors, { root: ctx.root, refDepth: ctx.refDepth + 1 });
+      }
+    }
+  }
+
+  if ('if' in schema) {
+    const conditionErrors: SchemaValidationError[] = [];
+    validateNode(schema.if, value, path, conditionErrors, ctx);
+    if (conditionErrors.length === 0) {
+      if ('then' in schema) {
+        validateNode(schema.then, value, path, errors, ctx);
+      }
+    } else if ('else' in schema) {
+      validateNode(schema.else, value, path, errors, ctx);
+    }
+  }
+
   for (const keyword of ['allOf', 'anyOf', 'oneOf'] as const) {
     if (keyword in schema) {
-      validateCombinator(keyword, schema[keyword], value, path, errors);
+      validateCombinator(keyword, schema[keyword], value, path, errors, ctx);
     }
   }
   if ('not' in schema) {
     const branchErrors: SchemaValidationError[] = [];
-    validateNode(schema.not, value, path, branchErrors);
+    validateNode(schema.not, value, path, branchErrors, ctx);
     if (branchErrors.length === 0) {
       errors.push({ path, keyword: 'not', message: '命中了 not 禁止的 schema' });
     }
@@ -375,15 +441,15 @@ function validateNode(
     validateNumber(schema, value, path, errors);
   }
   if (Array.isArray(value)) {
-    validateArray(schema, value, path, errors);
+    validateArray(schema, value, path, errors, ctx);
   }
   if (isRecord(value)) {
-    validateObject(schema, value, path, errors);
+    validateObject(schema, value, path, errors, ctx);
   }
 }
 
 export function validateJsonSchema(schema: unknown, value: unknown): SchemaValidationError[] {
   const errors: SchemaValidationError[] = [];
-  validateNode(schema, value, '$', errors);
+  validateNode(schema, value, '$', errors, { root: schema, refDepth: 0 });
   return errors;
 }

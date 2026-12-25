@@ -105,9 +105,10 @@ interface BrainResponse<T = unknown> {
 - 数组：`items`（单个 schema 或元组数组）、`minItems`、`maxItems`；
 - 字符串：`minLength`、`maxLength`、`pattern`；
 - 数字：`minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`；
-- 组合：`allOf`、`anyOf`、`oneOf`、`not`。
+- 组合：`allOf`、`anyOf`、`oneOf`、`not`；`if` / `then` / `else`；
+- `$ref`：仅本地 JSON Pointer（`#`、`#/$defs/...`、`#/definitions/...` 等，含 `~0` / `~1` 转义）；不支持远程引用；嵌套上限 64 层，循环引用会在上限处报错。
 
-不支持的 JSON Schema 关键字（如 `$ref`、`format`、`patternProperties`、`unevaluatedProperties`）会被忽略；如果 P0-1 冻结的契约 schema 使用了这些关键字，需要补充实现与单测，或改用经审批的校验器。错误路径形如 `$.pages[0].name`，非标识符键写作 `$["bad-key"]`。
+不支持的 JSON Schema 关键字（如 `format`、`patternProperties`、`unevaluatedProperties`）会被忽略；如契约 schema 需要这些关键字，需补充实现与单测，或改用经审批的校验器。错误路径形如 `$.pages[0].name`，非标识符键写作 `$["bad-key"]`。
 
 ## 3. 代码结构
 
@@ -143,18 +144,49 @@ node scripts/brain-smoke.mjs --out logs/brain-smoke/evidence.json
 
 - 导出的 agent 档案：`aitest-brain`，`model=deepseek-v4.1-flash-1214`，`instructions` 1084 字符（含末尾换行），sha256 前缀 `983fde215a2051d0`；正文与 `docs/brain/aitest-brain.md` 的指令段落逐字符一致（忽略末尾换行）。
 - 指令扫描：内置规则（issue 编号、内网 IP、凭据形态、邮箱、URL）+ 14 个工作区产品/团队/通用性标记，命中 0 类；指令只含通用规则与输出协议，不含项目/团队/环境信息。
-- `understand`：通过；attempts=1；耗时 36313ms；usage input 30 / output 7245；输出顶层字段 `roles/pages/flows/fields/rules/risks/conflicts/unknowns`，schema 校验 0 错误。
-- `design`：通过；attempts=1；耗时 33353ms；usage input 22 / output 5177；输出 `test_cases`，schema 校验 0 错误。
+- `understand`：通过；attempts=1；耗时 29906ms；usage input 30 / output 6142；输出顶层字段 `roles/pages/flows/fields/rules/risks/conflicts/unknowns`，schema 校验 0 错误。
+- `design`：通过；attempts=1；耗时 33479ms；usage input 22 / output 5854；输出 `test_cases`，schema 校验 0 错误。
 - 每次请求的 `messages` 只有一条用户消息，内容仅含当次 `task/schema/context`；第二次调用不携带第一次的上下文（单测与证据同时覆盖）。
 - 证据文件 `logs/brain-smoke/evidence.json`：包含请求（task/schema/context）、响应原始文本、模型名、usage、尝试次数、耗时、校验结果与指令扫描；不记录端点主机与凭据，已检查不含 apiKey。
 - 过程发现：初次使用 `max_tokens=4096` 时，模型思考块耗尽预算，`understand` 输出被截断、`design` 只剩思考块无文本；适配器分别报 `INVALID_JSON` / `EMPTY_RESPONSE` 并按策略重试后失败。据此增加 `TRUNCATED`（检测 `stop_reason=max_tokens`）并把默认 `maxTokens` 提升到 16384，再跑通过。该路径已有单测保护。
 
-## 5. 后续 TODO（P1 / 契约冻结时处理）
+## 5. 与 contract-v1 的关系
 
-1. **契约对齐**：P0-1 技术设计冻结 `BrainRequest/BrainResponse` 后，核对字段名、错误结构、task 枚举与输出 schema；当前最小契约只覆盖冒烟所需字段。
-2. **接入编排层**：由编排器从 InputBundle / SystemModel / TestPlan 组装 `context`，调用 `HttpBrainClient`，把 `rawText`、`usage`、`attempts`、`durationMs` 写入运行元数据/审计；失败时按 `brain_code` 决定重试或 `blocked`，不得回退 Mock。
-3. **档案与指令同步**：agent `instructions` 变更后重新导出 `examples/brain/agent-profile.json` 并跑指令扫描；核心代码不得硬编码项目知识。
+P0-1 技术设计（`contract-v1`，评审修订 1）已定义对外冻结的 `BrainRequest`（`aitest/brain-request@1`）/ `BrainResponse`（`aitest/brain-response@1`）与 `BrainAdapter` 三后端（`multica-agent` / `http` / `mock`），并要求 Multica 调用方式封装在适配器/桥接之后、不改变外层契约。本任务是 P0 最小冒烟，按任务书实现的是传输层最小负载 `{ task, schema, context }`，与 contract-v1 的关系和未实现项如下：
+
+| 本阶段最小实现 | contract-v1 对应 | 说明 |
+| --- | --- | --- |
+| `BrainRequest.task` | `BrainRequest.task` | 四类任务枚举一致 |
+| `BrainRequest.schema`（JSON Schema 对象） | `BrainRequest.output.json_schema` | 外层 `schema_id`、`request_id`、`prompt_version`、`untrusted_materials`、`constraints`、`metadata` 由 P1 的外层封装生成 |
+| `BrainRequest.context` | `BrainRequest.context` | 业务上下文仍只放当次材料，不进 agent 指令；`untrusted_materials` 的拆分与截断由 P1 处理 |
+| `BrainResponse.output` / `rawText` / `usage` / `attempts` / `durationMs` | `BrainResponse.output` / `usage` / `status` / `echo` | 外层封装、`request_id` 回显、`status=partial/rejected`、`warnings` 与语义不变量校验由 P1 补齐 |
+| `HttpBrainClient`（Anthropic Messages 端点） | 模型端点传输层（可复用） | **不是** contract-v1 §4.5 的 `brain.backend=http` 业务后端（后者为 `POST /v1/brain/invoke`，收发 `BrainRequest`/`BrainResponse`）；P1 实现该后端或桥接时可在内部复用本传输层 |
+| `BrainError`（`brain_code`） | §2.2 错误码表 | 映射见下表；具体到 `blocked` 原因码与退出码由 P1 按 contract-v1 落地 |
+
+错误码映射建议（供 P1 对齐）：
+
+| 本阶段 `brain_code` | contract-v1 对应 | 备注 |
+| --- | --- | --- |
+| `INVALID_REQUEST` | `BRAIN_REQUEST_INVALID` | 调用前本地报错 |
+| `CONFIG` | 配置/鉴权错误（`BRAIN_AUTH_FAILED` 等） | 调用前本地报错 |
+| `TIMEOUT` | `BRAIN_TIMEOUT` | 可重试 |
+| `NETWORK` | `BRAIN_UNAVAILABLE` | 可重试 |
+| `HTTP`（429） | `BRAIN_RATE_LIMITED` | 可重试；contract-v1 要求遵循 `Retry-After`，本阶段未读取该响应头 |
+| `HTTP`（408/409/5xx） | `BRAIN_TIMEOUT` / `BRAIN_UNAVAILABLE` | 可重试 |
+| `HTTP`（其他 4xx） | `BRAIN_REQUEST_INVALID` / `BRAIN_AUTH_FAILED` / `BRAIN_UNAVAILABLE` | 不可重试 |
+| `EMPTY_RESPONSE` / `INVALID_JSON` / `SCHEMA_INVALID` | `BRAIN_SCHEMA_INVALID` | 可重试；contract-v1 要求重试时把 `validation_errors` 写入下一次 `metadata` |
+| `TRUNCATED` | 新发现的传输错误（`stop_reason=max_tokens`） | 需在 P1 映射到预算或校验类错误码并保留原因；本阶段明确失败、不使用残缺输出 |
+
+尚未实现（属 P1 / 完整适配器范围）：外层 `BrainRequest`/`BrainResponse` 封装与语义不变量校验、`metadata.validation_errors` 重试、`untrusted_materials` 处理、`mock` 后端与后端切换、`src/brain/prompts/brain.v1.md` 版本化指令副本、调用落盘（`tasks/<task_id>/brain/calls/...`）、`BrainAdapter.describe()` 与 `aitest brain check` 命令。
+
+**对 §4.6 `multica-agent` 桥接的影响**：本环境未发现可同步触发 Multica agent 的 API/CLI（见 §1.1），私有 agent 还受 owner 权限门禁限制；已实测可行的路径是"导出 agent 模型与提示词配置 + 调用 Anthropic 兼容端点"，可在桥接命令内部复用本传输层，再按 contract-v1 包装为 stdin `BrainRequest` → stdout `BrainResponse`。若后续要求通过 Multica 平台 run 触发，需另行解决权限与异步等待，外层契约不变。
+
+## 6. 后续 TODO（P1 / 契约冻结时处理）
+
+1. **适配器外层封装**：按 contract-v1 实现 `BrainAdapter`（`multica-agent` / `http` / `mock`）与 `BrainRequest`/`BrainResponse` 封装、语义校验、错误码映射；在 `BrainRequest.output.json_schema` 与当前 `{task, schema, context}` 传输层之间做映射。
+2. **接入编排层**：由编排器从 InputBundle / SystemModel / TestPlan 组装 `context`，调用适配器，把 `rawText`、`usage`、`attempts`、`durationMs` 写入运行元数据/审计；失败时按契约错误码决定重试或 `blocked`，不得回退 Mock。
+3. **档案与指令同步**：agent `instructions` 变更后重新导出 `examples/brain/agent-profile.json` 并跑指令扫描；按 contract-v1 增加 `prompts/brain.v1.md` 版本化副本并提升 `prompt_version`；核心代码不得硬编码项目知识。
 4. **凭据与配置注入**：生产路径明确 endpoint 与凭据来源（环境变量或只读密钥文件），禁止写入仓库、命令输出、证据或报告；如需密钥管理器引用，沿项目既有 `env:/file:` 引用风格实现。
-5. **平台触发适配（按需）**：若需要 Multica 侧审计或统一配置管理，再增加异步触发适配器（issue 指派/评论提及，处理 owner 权限、run 等待、从评论文本抽取 JSON）；不能假定私有 agent 对所有调用方可见或可触发。
-6. **Schema 扩展**：若冻结 schema 使用 `$ref`、`format` 等未支持关键字，在 `brainSchema.ts` 补齐并补单测，或经审批引入校验依赖。
+5. **平台触发适配（按需）**：若需要 Multica 侧审计或统一配置管理，再评估平台 API/任务排队触发（处理 owner 权限、run 等待、从评论文本抽取 JSON）；不能假定私有 agent 对所有调用方可见或可触发。
+6. **Schema 扩展**：如契约 schema 使用 `format` 等尚未支持的关键字，在 `brainSchema.ts` 补齐并补单测，或经审批引入校验依赖。
 7. **冒烟升级**：用真实任务上下文替换 `examples/brain/fixtures/` 中的假数据；保留 `understand` 与 `design` 的最小回归冒烟。

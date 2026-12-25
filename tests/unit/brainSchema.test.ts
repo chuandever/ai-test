@@ -192,4 +192,87 @@ describe('brainSchema / JSON Schema 最小校验器', () => {
     const errors = validateJsonSchema({ anyOf: [{ type: 'boolean' }], type: 'integer' }, 'x');
     expect(errors.map((item) => item.keyword)).toEqual(['anyOf', 'type']);
   });
+
+  it('$ref 解析本地定义、转义字符与数组索引', () => {
+    const schema = {
+      $defs: {
+        positiveInt: { type: 'integer', minimum: 1 },
+        'a/b': { type: 'string' },
+        list: [{ type: 'string' }, { type: 'boolean' }],
+      },
+      type: 'object',
+      required: ['count', 'label'],
+      properties: {
+        count: { $ref: '#/$defs/positiveInt' },
+        label: { $ref: '#/$defs/a~1b' },
+      },
+    };
+    expect(validateJsonSchema(schema, { count: 2, label: 'ok' })).toEqual([]);
+    expect(validateJsonSchema(schema, { count: 0, label: 1 })).toEqual([
+      { path: '$.count', keyword: 'minimum', message: '值应不小于 1，实际为 0' },
+      { path: '$.label', keyword: 'type', message: '类型应为 string，实际为 number' },
+    ]);
+    const recursive = {
+      type: 'object',
+      required: ['name'],
+      properties: { name: { type: 'string' }, child: { $ref: '#' } },
+    };
+    expect(validateJsonSchema(recursive, { name: 'a', child: { name: 'b' } })).toEqual([]);
+    expect(validateJsonSchema(recursive, { name: 'a', child: {} })[0]).toMatchObject({
+      path: '$.child.name',
+      keyword: 'required',
+    });
+    expect(validateJsonSchema({ $defs: { list: [{ type: 'string' }] }, $ref: '#/$defs/list/0' }, 'x')).toEqual([]);
+    expect(validateJsonSchema({ $ref: 123 }, 'x')[0]).toMatchObject({
+      keyword: '$ref',
+      message: '$ref 必须是字符串',
+    });
+    expect(validateJsonSchema({ $ref: '#/$defs/missing' }, 'x')[0]).toMatchObject({
+      keyword: '$ref',
+      message: '无法解析 $ref：#/$defs/missing',
+    });
+    expect(validateJsonSchema({ $ref: 'other.json#/a' }, 'x')[0]).toMatchObject({ keyword: '$ref' });
+    expect(
+      validateJsonSchema({ $defs: { list: [{ type: 'string' }] }, $ref: '#/$defs/list/2' }, 'x')[0],
+    ).toMatchObject({ keyword: '$ref', message: '无法解析 $ref：#/$defs/list/2' });
+    expect(validateJsonSchema({ $defs: { x: 1 }, $ref: '#/$defs/x' }, 'x')[0]).toMatchObject({
+      keyword: 'schema',
+    });
+  });
+
+  it('$ref 循环引用在深度上限处失败', () => {
+    const errors = validateJsonSchema({ $ref: '#' }, 1);
+    expect(errors[0]).toMatchObject({ keyword: '$ref', message: '$ref 嵌套超过 64 层' });
+  });
+
+  it('if / then / else 按条件分支校验', () => {
+    const schema = {
+      type: 'object',
+      properties: { kind: { enum: ['a', 'b'] }, value: {} },
+      if: { properties: { kind: { const: 'a' } }, required: ['kind'] },
+      then: { required: ['value'], properties: { value: { type: 'string', minLength: 1 } } },
+      else: { properties: { value: { type: 'integer' } } },
+    };
+    expect(validateJsonSchema(schema, { kind: 'a', value: 'x' })).toEqual([]);
+    expect(validateJsonSchema(schema, { kind: 'a', value: '' })[0]).toMatchObject({
+      keyword: 'minLength',
+      path: '$.value',
+    });
+    expect(validateJsonSchema(schema, { kind: 'a' })[0]).toMatchObject({
+      keyword: 'required',
+      path: '$.value',
+    });
+    expect(validateJsonSchema(schema, { kind: 'b', value: 3 })).toEqual([]);
+    expect(validateJsonSchema(schema, { kind: 'b', value: 'x' })[0]).toMatchObject({
+      keyword: 'type',
+      path: '$.value',
+    });
+    expect(validateJsonSchema({ if: { type: 'string' } }, 1)).toEqual([]);
+    expect(validateJsonSchema({ if: { type: 'string' }, then: { minLength: 5 } }, 'ab')[0].keyword).toBe(
+      'minLength',
+    );
+    expect(validateJsonSchema({ if: { type: 'string' }, else: { type: 'integer' } }, 1.5)[0].keyword).toBe(
+      'type',
+    );
+  });
 });
