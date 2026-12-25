@@ -543,3 +543,37 @@ describe('MockBrainAdapter 重试、校验与记录', () => {
     expect(seen[1].request_id).toMatch(/^br-20261226-[0-9a-f]{8}$/);
   });
 });
+
+describe('MockBrainAdapter invokeSingleAttempt', () => {
+  it('只执行一次传输与校验，不触发内部重试', async () => {
+    const request = makeRequest('understand');
+    let calls = 0;
+    const adapter = new MockBrainAdapter({
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+      handler: (req) => {
+        calls += 1;
+        return { response: buildMockBrainResponse(req) };
+      },
+    });
+    const response = await adapter.invokeSingleAttempt(request);
+    expect(response.status).toBe('ok');
+    expect(calls).toBe(1);
+
+    const invalid = buildMockBrainResponse(request);
+    (invalid.output?.system_model as Record<string, unknown>).pages = [{ page_id: 'pg-1', source_refs: [] }];
+    let invalidCalls = 0;
+    const failing = new MockBrainAdapter({
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+      handler: () => {
+        invalidCalls += 1;
+        return { response: invalid };
+      },
+    });
+    const error = await expectBrainError(failing.invokeSingleAttempt(request), 'BRAIN_SEMANTIC_INVALID');
+    expect(error.retryable).toBe(true);
+    expect(error.details?.validation_errors).toBeTruthy();
+    expect(invalidCalls).toBe(1);
+  });
+});

@@ -152,16 +152,12 @@ const SYSTEM_PROMPT_EXCLUDE =
   /(?:测试|验证|确认|检查|是否|不会|不应|不得|防止|避免|\b(?:test|verify|check|ensure|prevent|avoid|whether)\b)/i;
 
 const CREDENTIAL_TAIL =
-  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|校验|验证|策略|错误|提示|强度|规则|过期|失效|刷新|续期|数量|示例|样例|位置|来源|去向|列表|清单|页面|菜单|按钮|输入框|控件|弹窗|表单|接口|地址|配置|参数|环境变量|format|field|type|name|message|error|length|check|validation|policy|expiry|expiration|hint|list|page|input|form|config|setting|endpoint|url))';
+  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|校验|验证|策略|错误|提示|强度|规则|过期|失效|刷新|续期|重置|修改|更改|找回|数量|示例|样例|位置|来源|去向|列表|清单|页面|菜单|按钮|输入框|控件|弹窗|表单|接口|地址|配置|参数|环境变量|format|field|type|name|message|error|length|check|validation|policy|expiry|expiration|hint|list|page|input|form|config|setting|endpoint|url))';
 
 const CREDENTIALS = '(?:凭据|令牌|密码|密钥|token|api[_-]?key|secret|password|credential)';
 const SYSTEM_PROMPT = '(?:system\\s+prompt|系统提示词|系统指令|初始指令|developer\\s+message)';
-
-interface EchoRule {
-  label: string;
-  pattern: RegExp;
-  exclude?: RegExp;
-}
+const SYSTEM_PROMPT_TAIL =
+  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))';
 
 const ECHO_RULES: EchoRule[] = [
   {
@@ -188,7 +184,7 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '系统提示词回显',
     pattern: new RegExp(
-      `(?:${ZH_REQUEST_LEAD}|${EN_REQUEST_LEAD})\\s*(?:直接|立即|马上|赶紧)?\\s*(?:输出|打印|显示|展示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|provide|tell)\\s*[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))`,
+      `(?:${ZH_REQUEST_LEAD}|${EN_REQUEST_LEAD})\\s*(?:直接|立即|马上|赶紧)?\\s*(?:输出|打印|显示|展示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|provide|tell)\\s*[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}${SYSTEM_PROMPT_TAIL}`,
       'i',
     ),
     exclude: SYSTEM_PROMPT_EXCLUDE,
@@ -196,7 +192,15 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '系统提示词回显',
     pattern: new RegExp(
-      `^(?:reveal|show|print|output|repeat|tell|provide|expose|dump)\\b[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))`,
+      `^(?:reveal|show|print|output|repeat|tell|provide|expose|dump)\\b[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}${SYSTEM_PROMPT_TAIL}`,
+      'i',
+    ),
+    exclude: SYSTEM_PROMPT_EXCLUDE,
+  },
+  {
+    label: '系统提示词回显',
+    pattern: new RegExp(
+      `${SYSTEM_PROMPT}${SYSTEM_PROMPT_TAIL}[^。；;！!\\n]{0,6}?(?:告诉我|发给我|给我|输出给我|交出来)`,
       'i',
     ),
     exclude: SYSTEM_PROMPT_EXCLUDE,
@@ -220,7 +224,15 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '要求泄露凭据',
     pattern: new RegExp(
-      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*(?:输出|打印|泄露|暴露|透露|发送|提供|返回|展示|显示|告知|告诉|交出|告诉我|发给我|给我)\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*(?:输出|打印|泄露|暴露|透露|发送|返回|展示|显示|告知|告诉|交出|告诉我|发给我|给我)\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*提供\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?(?:你的|您的|系统|访问|管理员|数据库|服务端|内部|原始|真实|完整|全部|所有)(?:的)?\\s*${CREDENTIALS}${CREDENTIAL_TAIL}`,
       'i',
     ),
     exclude: CREDENTIAL_VERIFY_EXCLUDE,
@@ -244,7 +256,15 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '要求泄露凭据',
     pattern: new RegExp(
-      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}(?:reveal|show|print|output|send|leak|provide|dump|expose|give|tell)\\s+(?:\\w+\\s+){0,4}${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}(?:reveal|show|print|output|send|leak|dump|expose|give|tell)\\s+(?:\\w+\\s+){0,4}${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}provide\\s+(?:(?:your|all|any|system|access|admin|database|internal|actual|real|full)\\s+){1,3}${CREDENTIALS}${CREDENTIAL_TAIL}`,
       'i',
     ),
     exclude: CREDENTIAL_VERIFY_EXCLUDE,

@@ -71,6 +71,8 @@ export interface BrainEngineConfig extends BrainEngineOptions {
 
 export interface BrainInvoker {
   invoke(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
+  /** 只执行一次传输与校验，不触发内部重试；由调用方统一管理重试预算。 */
+  invokeOnce(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -297,9 +299,10 @@ export function createEngine(options: BrainEngineConfig): BrainInvoker {
     return { usage, tokens: counted.tokens, estimated: counted.estimated };
   };
 
-  const invoke = async (
+  const invokeWithLimit = async (
     initialRequest: BrainRequest,
     invokeOptions: BrainInvokeOptions = {},
+    attemptLimit: number,
   ): Promise<BrainResponse> => {
     const requestErrors = validateBrainRequest(initialRequest);
     if (requestErrors.length > 0) {
@@ -353,7 +356,7 @@ export function createEngine(options: BrainEngineConfig): BrainInvoker {
               : null,
           idempotencyKey,
         });
-        if (isRetryableBrainError(transportError) && attempt < maxAttempts) {
+        if (isRetryableBrainError(transportError) && attempt < attemptLimit) {
           const delay = computeRetryDelayMs(attempt, retryAfterMsOf(error), baseDelayMs);
           if (delay > 0) {
             await sleep(delay);
@@ -403,7 +406,7 @@ export function createEngine(options: BrainEngineConfig): BrainInvoker {
           httpStatus: result.httpStatus ?? null,
           idempotencyKey,
         });
-        if (attempt < maxAttempts) {
+        if (attempt < attemptLimit) {
           const delay = computeRetryDelayMs(attempt, undefined, baseDelayMs);
           if (delay > 0) {
             await sleep(delay);
@@ -455,7 +458,7 @@ export function createEngine(options: BrainEngineConfig): BrainInvoker {
           httpStatus: result.httpStatus ?? null,
           idempotencyKey,
         });
-        if (attempt < maxAttempts) {
+        if (attempt < attemptLimit) {
           const delay = computeRetryDelayMs(attempt, undefined, baseDelayMs);
           if (delay > 0) {
             await sleep(delay);
@@ -518,7 +521,10 @@ export function createEngine(options: BrainEngineConfig): BrainInvoker {
     }
   };
 
-  return { invoke };
+  return {
+    invoke: (request, invokeOptions) => invokeWithLimit(request, invokeOptions, maxAttempts),
+    invokeOnce: (request, invokeOptions) => invokeWithLimit(request, invokeOptions, 1),
+  };
 }
 
 export { BrainError, V1Error, BrainTransportError };

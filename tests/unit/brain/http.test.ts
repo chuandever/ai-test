@@ -414,3 +414,37 @@ describe('HttpBrainAdapter 契约请求与响应', () => {
     expect(recorder.records[0].meta.http_status).toBe(200);
   });
 });
+
+describe('HttpBrainAdapter invokeSingleAttempt', () => {
+  it('成功请求只发送一次；可重试错误不触发内部重试', async () => {
+    const server = await startServer((_req, res, body) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(okResponse(JSON.parse(body) as BrainRequest)));
+    });
+    const adapter = new HttpBrainAdapter({
+      baseUrl: server.url,
+      token: 't',
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+    });
+    const ok = await adapter.invokeSingleAttempt(makeRequest());
+    expect(ok.status).toBe('ok');
+    expect(server.requests).toHaveLength(1);
+
+    let calls = 0;
+    const failing = await startServer((_req, res) => {
+      calls += 1;
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'BRAIN_UNAVAILABLE', message: 'down', retryable: true } }));
+    });
+    const failingAdapter = new HttpBrainAdapter({
+      baseUrl: failing.url,
+      token: 't',
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+    });
+    const error = await expectBrainError(failingAdapter.invokeSingleAttempt(makeRequest()), 'BRAIN_UNAVAILABLE');
+    expect(error.retryable).toBe(true);
+    expect(calls).toBe(1);
+  });
+});
