@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-03-confidence-sort
 title: tc-03 置信度排序：首次进入排序态升序、再点降序、再点升序
-description: 依据 T-R3-03 / T-R3-v3；未知档单列且不折算数值，首载态不计入本项判决。
+description: 未知档单列且不折算数值，首载态不计入本项判决。
 read_only: true
 expected_items:
   - id: e-s1-asc

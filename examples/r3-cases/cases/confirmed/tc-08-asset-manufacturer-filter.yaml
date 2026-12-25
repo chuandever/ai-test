@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-08-asset-manufacturer-filter
 title: tc-08 资产名称 + 生产厂家组合筛选
-description: 依据 T-R3-08；资产名称先确认区分力，生产厂家无区分力时以 data_not_distinct 收口。
+description: 资产名称先确认区分力，生产厂家无区分力时以 data_not_distinct 收口。
 read_only: true
 expected_items:
   - id: e-asset-distinct
