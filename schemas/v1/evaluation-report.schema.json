@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/evaluation-report.schema.json",
+  "title": "aitest EvaluationReport v1",
+  "type": "object",
+  "required": ["schema", "suite_id", "variant", "repeats", "started_at", "finished_at", "cases", "metrics", "gates", "environment"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/evaluation-report@1" },
+    "suite_id": { "type": "string" },
+    "variant": { "enum": ["clean", "seeded", "mixed"] },
+    "repeats": { "type": "integer", "minimum": 1 },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "fixture_id", "function_point_ids", "variant", "repeat", "task_id",
+          "expected", "verdict_status", "run_status", "matched",
+          "evidence_refs", "cost"
+        ],
+        "properties": {
+          "fixture_id": { "type": "string" },
+          "function_point_ids": { "type": "array", "items": { "type": "string" } },
+          "variant": { "enum": ["clean", "seeded"] },
+          "repeat": { "type": "integer", "minimum": 1 },
+          "task_id": { "type": "string" },
+          "expected": { "enum": ["pass", "fail", "blocked"] },
+          "verdict_status": { "enum": ["pass", "fail", "blocked", "unverified"] },
+          "run_status": { "enum": ["passed", "failed", "blocked"] },
+          "attribution_category": {
+            "enum": ["product_defect", "environment", "data", "test_defect", "tool_capability", "flaky", "unknown"]
+          },
+          "matched": { "type": "boolean" },
+          "evidence_refs": { "type": "array", "items": { "type": "string" } },
+          "cost": {
+            "type": "object",
+            "required": ["brain_calls", "tokens", "cost_usd", "seconds"],
+            "properties": {
+              "brain_calls": { "type": "integer", "minimum": 0 },
+              "tokens": { "type": "integer", "minimum": 0 },
+              "cost_usd": { "type": "number", "minimum": 0 },
+              "seconds": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "false_pass_count", "false_pass_rate",
+        "acceptance_criteria_coverage", "test_point_coverage",
+        "expected_source_coverage", "evidence_completeness",
+        "human_agreement_rate", "flaky_rate",
+        "write_success_rate", "residue_count",
+        "knowledge_hit_rate", "stale_detection_rate",
+        "total_brain_calls", "total_tokens", "estimated_cost_usd", "average_task_seconds"
+      ],
+      "additionalProperties": { "type": "number" }
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["metric", "operator", "threshold", "actual", "passed"],
+        "properties": {
+          "metric": { "type": "string" },
+          "operator": { "enum": [">=", "<=", "=="] },
+          "threshold": { "type": "number" },
+          "actual": { "type": "number" },
+          "passed": { "type": "boolean" }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["base_url"],
+      "properties": {
+        "base_url": { "type": "string" },
+        "commit": { "type": "string" },
+        "reset_ref": { "type": "string" }
+      }
+    },
+    "baseline_ref": { "type": "string" }
+  }
+}

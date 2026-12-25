@@ -1,0 +1,10 @@
+{
+  "schema": "aitest/plan-approval@1",
+  "task_id": "task-20261225-1a2b3c4d",
+  "plan_id": "plan-1a2b3c4d",
+  "plan_hash": "3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b",
+  "approved_by": "reviewer",
+  "approved_at": "2026-12-25T05:46:00.000Z",
+  "scope": "plan",
+  "note": "L1 自主级别：计划范围与风险点核对通过"
+}

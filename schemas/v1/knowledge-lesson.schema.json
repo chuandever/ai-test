@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/knowledge-lesson.schema.json",
+  "title": "aitest Knowledge Lesson v1",
+  "type": "object",
+  "required": [
+    "schema", "lesson_id", "title", "situation", "lesson", "applies_to",
+    "evidence_refs", "source_task_id", "created_at", "updated_at",
+    "confidence", "status", "validity", "usage_count"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/knowledge-lesson@1" },
+    "lesson_id": { "type": "string" },
+    "title": { "type": "string" },
+    "situation": { "type": "string" },
+    "lesson": { "type": "string" },
+    "applies_to": {
+      "type": "object",
+      "required": ["page_ids", "rule_ids", "test_point_kinds", "task_goal_terms"],
+      "properties": {
+        "page_ids": { "type": "array", "items": { "type": "string" } },
+        "rule_ids": { "type": "array", "items": { "type": "string" } },
+        "test_point_kinds": { "type": "array", "items": { "type": "string" } },
+        "task_goal_terms": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "evidence_refs": { "type": "array", "items": { "type": "string" } },
+    "source_task_id": { "type": "string" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "confidence": { "enum": ["high", "medium", "low"] },
+    "status": { "enum": ["active", "stale", "retracted"] },
+    "validity": {
+      "type": "object",
+      "required": ["verify_on_use"],
+      "properties": {
+        "version_ref": { "type": "string" },
+        "verified_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "verify_on_use": { "const": true }
+      }
+    },
+    "usage_count": { "type": "integer", "minimum": 0 },
+    "last_verified_at": { "type": "string", "format": "date-time" }
+  }
+}

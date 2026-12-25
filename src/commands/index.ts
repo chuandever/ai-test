@@ -16,6 +16,7 @@ import { registerEvidenceCommands } from './evidenceCmds.js';
 import { registerCapabilityCommands } from './capabilityCmds.js';
 import { registerWriteCommands } from './writeCmds.js';
 import { registerApplyCommands } from './applyCmds.js';
+import { registerBrainCommands } from './brainCmds.js';
 
 export const VERSION = TOOL_VERSION;
 
@@ -42,6 +43,7 @@ const HELP_AFTER = `
   aitest write policy set --status approved --allow-op data.seed --allow-env local --allow-scope data --approval-ref <授权引用>
   aitest apply run examples/demo-app/plans/items-write.yaml
   aitest report show
+  aitest brain check --smoke
 
 写操作默认拒绝；只有 write_policy 显式授权、能力声明了回读与清理/恢复的计划才会执行，并全程写入审计日志。
 `;
@@ -83,6 +85,7 @@ export function buildProgram(context: CliContext, options: BuildProgramOptions =
   registerCapabilityCommands(program, context);
   registerWriteCommands(program, context);
   registerApplyCommands(program, context);
+  registerBrainCommands(program, context);
 
   program.addHelpText('after', HELP_AFTER);
   return program;

@@ -1,0 +1,83 @@
+{
+  "schema": "aitest/knowledge-map@1",
+  "map_id": "map-1a2b3c4d",
+  "version_ref": "commit:abc1234",
+  "verified_at": "2026-12-25T05:50:00.000Z",
+  "updated_at": "2026-12-25T05:50:00.000Z",
+  "source_task_id": "task-20261225-1a2b3c4d",
+  "pages": [
+    {
+      "page_id": "pg-login-a1b2c3d4",
+      "url_pattern": "/login",
+      "title": "登录",
+      "menu_path": [],
+      "breadcrumbs": [],
+      "key_selectors": [
+        { "selector": "#username", "role": "field" },
+        { "selector": "#password", "role": "field" }
+      ],
+      "fields_summary": [
+        { "field_id": "fld-login-username", "label": "用户名", "selector": "#username", "control": "input" },
+        { "field_id": "fld-login-password", "label": "密码", "selector": "#password", "control": "input" }
+      ],
+      "state": "unknown",
+      "disambiguator": "唯一登录页",
+      "confidence": "high"
+    },
+    {
+      "page_id": "pg-articles-a1b2c3d4",
+      "url_pattern": "/articles",
+      "title": "文章列表",
+      "menu_path": ["文章"],
+      "breadcrumbs": ["首页", "文章"],
+      "key_selectors": [
+        { "selector": "[data-testid=\"article-list\"]", "role": "container" },
+        { "selector": "[data-testid=\"article-row\"]", "role": "row" }
+      ],
+      "fields_summary": [
+        { "field_id": "fld-article-title", "label": "标题", "selector": "#article-title", "control": "input" }
+      ],
+      "state": "view",
+      "disambiguator": "菜单路径「文章」+ 面包屑「首页>文章」",
+      "confidence": "high"
+    }
+  ],
+  "nav_graph": {
+    "nodes": [
+      {
+        "node_id": "nav-login",
+        "page_id": "pg-login-a1b2c3d4",
+        "label": "登录",
+        "menu_path": [],
+        "selectors": ["#submit"],
+        "reachable_by": { "kind": "url" },
+        "verified": true
+      },
+      {
+        "node_id": "nav-articles",
+        "page_id": "pg-articles-a1b2c3d4",
+        "label": "文章",
+        "menu_path": ["文章"],
+        "selectors": ["nav a[href='/articles']"],
+        "reachable_by": { "kind": "recipe", "recipe_id": "rcp-login-a1b2c3d4" },
+        "verified": true
+      }
+    ],
+    "edges": [
+      {
+        "edge_id": "edge-login-to-articles",
+        "from_node_id": "nav-login",
+        "to_node_id": "nav-articles",
+        "action": "recipe",
+        "recipe_id": "rcp-login-a1b2c3d4",
+        "verified": true
+      }
+    ]
+  },
+  "recipe_ids": ["rcp-login-a1b2c3d4"],
+  "stale": { "is_stale": false, "reasons": [] },
+  "sources": [
+    { "ref_id": "src-req-1", "kind": "requirement", "locator": "req:REQ-001#L1-L12", "trust": "untrusted" },
+    { "ref_id": "src-page-articles", "kind": "runtime", "locator": "page:http://127.0.0.1:4173/articles", "trust": "verified" }
+  ]
+}

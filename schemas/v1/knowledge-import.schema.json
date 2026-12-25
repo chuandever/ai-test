@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/knowledge-import.schema.json",
+  "title": "aitest knowledge import state v1",
+  "type": "object",
+  "required": ["schema", "updated_at", "sources"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/knowledge-import@1" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256", "imported_at", "target", "result"],
+        "properties": {
+          "path": { "type": "string" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "imported_at": { "type": "string", "format": "date-time" },
+          "target": { "type": "string" },
+          "result": { "enum": ["imported", "skipped", "updated", "skipped_conflict", "error"] },
+          "error": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

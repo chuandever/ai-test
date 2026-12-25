@@ -1,0 +1,47 @@
+schema: aitest/knowledge-profile@1
+profile_id: profile-1a2b3c4d
+name: 示例内容系统
+description: 通用内容发布系统示例配置
+language: zh-CN
+version: 1
+created_at: '2026-12-25T05:45:25.000Z'
+updated_at: '2026-12-25T05:50:00.000Z'
+scope:
+  in_scope:
+    - 账号与登录
+    - 文章创建与展示
+  out_of_scope:
+    - 评论
+    - 收藏
+environments:
+  - id: local
+    base_url: http://127.0.0.1:4173
+    allowed_hosts: [127.0.0.1]
+    auth_refs:
+      username: env:AITEST_USER
+      password: env:AITEST_PASSWORD
+    notes: 本地重置数据后使用
+roles:
+  - role_id: role-guest
+    name: 访客
+    description: 未登录用户
+  - role_id: role-user
+    name: 登录用户
+    description: 已注册并登录的用户
+    credential_refs:
+      username: env:AITEST_USER
+      password: env:AITEST_PASSWORD
+conventions:
+  delivery_formats: [json, markdown]
+  default_autonomy: L1
+  naming: 用例以 tc-<主题>-<序号> 命名
+sources:
+  - ref_id: src-req-1
+    kind: requirement
+    locator: req:REQ-001#L1-L12
+    trust: untrusted
+validity:
+  version_ref: commit:abc1234
+  verified_at: '2026-12-25T05:50:00.000Z'
+  expires_at: '2027-01-24T05:50:00.000Z'
+  verify_on_use: true

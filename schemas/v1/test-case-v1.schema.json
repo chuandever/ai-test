@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/test-case-v1.schema.json",
+  "title": "aitest TestCase v1 (aitest/case@1 + v1 extensions)",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "title",
+    "read_only",
+    "plan_id",
+    "test_point_ids",
+    "source",
+    "expected_items",
+    "evidence_plan",
+    "steps"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "aitest/case@1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "maxLength": 128
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "read_only": {
+      "type": "boolean"
+    },
+    "write": {
+      "type": "boolean"
+    },
+    "phase": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "test_point_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "risk_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "requirement_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "knowledge_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "generated",
+            "legacy_import",
+            "manual"
+          ]
+        },
+        "generator": {
+          "enum": [
+            "aitest-brain",
+            "human"
+          ]
+        },
+        "prompt_version": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source_file": {
+          "type": "string"
+        },
+        "source_sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "preconditions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "description"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "data_ref": {
+            "type": "string"
+          },
+          "capability_ref": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "data_preconditions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "description"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "min_distinct": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dimension": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "capability_claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "capability",
+          "available_at_design_time",
+          "fallback"
+        ],
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "available_at_design_time": {
+            "type": "boolean"
+          },
+          "fallback": {
+            "enum": [
+              "blocked",
+              "manual",
+              "skip"
+            ]
+          }
+        }
+      }
+    },
+    "expected_items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "description",
+          "criterion",
+          "source",
+          "evidence_type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "criterion": {
+            "enum": [
+              "machine",
+              "manual"
+            ]
+          },
+          "source": {
+            "type": "object",
+            "required": [
+              "kind",
+              "ref"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "requirement",
+                  "rule",
+                  "interface_contract",
+                  "permission",
+                  "state",
+                  "ui_design",
+                  "legacy_case",
+                  "knowledge"
+                ]
+              },
+              "ref": {
+                "type": "string"
+              },
+              "locator": {
+                "type": "string"
+              },
+              "quote": {
+                "type": "string"
+              }
+            },
+            "description": "预期依据来源；kind=knowledge 仅允许已验证的 profile/map/recipe 资产，不得指向 lessons（Q16）。"
+          },
+          "evidence_type": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "enum": [
+                "dom",
+                "api",
+                "data",
+                "screenshot",
+                "file",
+                "manual"
+              ]
+            },
+            "description": "非空；machine 项不得只含 manual。"
+          },
+          "step_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "acceptance_criterion_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "manual_evidence": {
+            "type": "object",
+            "required": [
+              "confirmed_by",
+              "confirmed_at"
+            ],
+            "properties": {
+              "confirmed_by": {
+                "type": "string"
+              },
+              "confirmed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "evidence_plan": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "description": "证据计划；required=true 恒计入分母，required=false 仅 RunResult.status 为 failed/blocked 时计入（evidence_gate@1，见 api-contract §5.4.2）。",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "evidence_id",
+              "type",
+              "step_id",
+              "purpose",
+              "required"
+            ],
+            "properties": {
+              "evidence_id": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "dom",
+                  "api",
+                  "data",
+                  "screenshot",
+                  "file",
+                  "manual"
+                ]
+              },
+              "step_id": {
+                "type": "string"
+              },
+              "expected_item_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "purpose": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              }
+            }
+          },
+          "description": "required=true 恒计入分母；required=false 仅 RunResult.status 为 failed/blocked 时计入（evidence_gate@1）。"
+        },
+        "min_completeness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.95
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "required": [
+        "steps",
+        "always_run"
+      ],
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "always_run": {
+          "const": true
+        }
+      }
+    },
+    "capture": {
+      "type": "object"
+    },
+    "on_failure": {
+      "enum": [
+        "stop",
+        "continue_readonly"
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "owner": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "write"
+        ],
+        "properties": {
+          "write": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "cleanup"
+        ],
+        "properties": {
+          "read_only": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "phase"
+        ],
+        "properties": {
+          "phase": {
+            "const": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "cleanup"
+        ],
+        "properties": {
+          "read_only": {
+            "const": false
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "step": {
+      "type": "object",
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "covers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "types": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "dom",
+                  "api",
+                  "data",
+                  "screenshot",
+                  "file"
+                ]
+              }
+            },
+            "on": {
+              "enum": [
+                "always",
+                "failure"
+              ]
+            }
+          }
+        },
+        "requirement_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "knowledge_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "selector": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "description": "aitest TestCase v1 (aitest/case@1 + v1 extensions)。约束规范化后的 v1 用例（G4 唯一入口）；legacy_import 由 design/legacyAdapter.ts 规范化后必须通过本 Schema；manual 用例须原生满足。"
+}

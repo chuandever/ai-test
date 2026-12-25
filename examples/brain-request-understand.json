@@ -1,0 +1,82 @@
+{
+  "schema": "aitest/brain-request@1",
+  "request_id": "br-20261225-a1b2c3d4",
+  "task": "understand",
+  "prompt_version": "brain.v1",
+  "output": {
+    "schema_id": "aitest/brain-response@1#understand",
+    "json_schema": {
+      "type": "object",
+      "required": ["system_model", "gaps", "questions", "navigation_recipes"]
+    }
+  },
+  "context": {
+    "objective": "理解被测系统并产出可测试系统模型",
+    "task_goal": "验证注册、登录、文章创建与编辑的只读闭环",
+    "scope": {
+      "in_scope": ["注册与登录", "文章创建与列表/详情展示"],
+      "out_of_scope": ["评论", "收藏"]
+    },
+    "acceptance_criteria": [
+      { "id": "AC-1", "text": "已注册用户可登录并进入应用主页" },
+      { "id": "AC-2", "text": "登录用户可创建文章并在列表与详情中看到该文章" }
+    ],
+    "target": { "base_url": "http://127.0.0.1:4173" },
+    "input_bundle_ref": "bundle-1a2b3c4d",
+    "input_summary": {
+      "materials": [
+        { "material_id": "mat-001", "kind": "requirement", "title": "文章功能需求摘录" }
+      ]
+    },
+    "runtime_observation": {
+      "pages": [
+        {
+          "url": "http://127.0.0.1:4173/login",
+          "title": "登录",
+          "headings": ["登录"],
+          "form_fields": [
+            { "label": "用户名", "selector": "#username", "control": "input" },
+            { "label": "密码", "selector": "#password", "control": "input" }
+          ]
+        }
+      ],
+      "nav_items": [],
+      "form_fields": [],
+      "captured_requests": []
+    },
+    "source_index_summary": {
+      "routes": [],
+      "apis": [],
+      "fields": [],
+      "validations": [],
+      "permissions": []
+    },
+    "existing_model": null,
+    "knowledge_hits": { "profile": null, "map_summary": null, "recipes": [], "lessons": [] }
+  },
+  "untrusted_materials": [
+    {
+      "material_id": "mat-001",
+      "kind": "requirement",
+      "source_ref": "req:REQ-001#L1-L12",
+      "content": "用户可以注册并登录。登录后可以创建文章，文章标题为必填且最长 100 字符；创建成功后应出现在文章列表与详情页。",
+      "sha256": "5f0a4d3c2b1e9a8f7c6d5e4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+      "truncated": false,
+      "original_length": 62
+    }
+  ],
+  "constraints": {
+    "language": "zh-CN",
+    "max_items": 200,
+    "max_output_tokens": 16000,
+    "timeout_ms": 120000,
+    "output_only_json": true,
+    "no_external_knowledge": true
+  },
+  "metadata": {
+    "tool_version": "1.0.0",
+    "created_at": "2026-12-25T05:45:25.123Z",
+    "context_hash": "sha256:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b",
+    "correlation_id": "task-20261225-1a2b3c4d"
+  }
+}

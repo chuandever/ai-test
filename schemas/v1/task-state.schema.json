@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/task-state.schema.json",
+  "title": "aitest Task state v1",
+  "type": "object",
+  "required": [
+    "schema", "task_id", "project_id", "created_at", "updated_at", "state",
+    "goal", "autonomy", "input", "stages", "gates", "approvals", "budgets",
+    "retries", "artifacts", "blockers", "knowledge", "version"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/task@1" },
+    "task_id": { "type": "string" },
+    "project_id": { "type": "string" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "state": {
+      "enum": [
+        "CREATED", "INTAKEN", "UNDERSTANDING", "MODEL_READY", "PLANNING",
+        "PLAN_READY", "DESIGNING", "CASES_DRAFTED", "VALIDATING",
+        "AWAITING_CONFIRMATION", "READY_TO_EXECUTE", "EXECUTING", "JUDGING",
+        "DELIVERING", "COMPLETED", "BLOCKED", "FAILED", "CANCELLED"
+      ]
+    },
+    "status_reason": { "type": "string" },
+    "goal": { "type": "string" },
+    "autonomy": { "enum": ["L1", "L2", "L3"] },
+    "input": {
+      "type": "object",
+      "required": ["bundle_id", "bundle_path", "bundle_sha256", "gaps_count", "degraded"],
+      "properties": {
+        "bundle_id": { "type": "string" },
+        "bundle_path": { "type": "string" },
+        "bundle_sha256": { "type": "string" },
+        "gaps_count": { "type": "integer", "minimum": 0 },
+        "degraded": { "type": "boolean" }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["status", "attempts", "artifact_refs"],
+        "properties": {
+          "status": { "enum": ["pending", "running", "done", "failed", "blocked", "skipped"] },
+          "started_at": { "type": "string", "format": "date-time" },
+          "finished_at": { "type": "string", "format": "date-time" },
+          "attempts": { "type": "integer", "minimum": 0 },
+          "artifact_refs": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["gate_id", "name", "status"],
+        "properties": {
+          "gate_id": { "type": "string" },
+          "name": { "type": "string" },
+          "status": { "enum": ["pending", "passed", "failed"] },
+          "checked_at": { "type": "string", "format": "date-time" },
+          "details": {}
+        }
+      }
+    },
+    "approvals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["approval_type", "approval_ref", "approved_by", "approved_at", "scope", "artifact_hash"],
+        "properties": {
+          "approval_type": { "enum": ["plan", "cases", "write"] },
+          "approval_ref": { "type": "string" },
+          "approved_by": { "type": "string" },
+          "approved_at": { "type": "string", "format": "date-time" },
+          "scope": { "type": "string" },
+          "artifact_hash": { "type": "string" }
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "required": ["brain_calls", "tokens", "cost_usd", "seconds", "writes", "pages", "cases"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["used", "max"],
+        "properties": {
+          "used": { "type": "number", "minimum": 0 },
+          "max": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "retries": {
+      "type": "object",
+      "required": ["brain", "step", "case"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["used", "max"],
+        "properties": {
+          "used": { "type": "integer", "minimum": 0 },
+          "max": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "required": ["input_bundle"],
+      "properties": {
+        "input_bundle": { "type": "string" },
+        "system_model": { "type": "string" },
+        "test_plan": { "type": "string" },
+        "cases_dir": { "type": "string" },
+        "verdicts_dir": { "type": "string" },
+        "evidence_pack": { "type": "string" },
+        "delivery_report": { "type": "string" },
+        "metrics": { "type": "string" }
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "step_id": { "type": "string" },
+          "code": { "type": "string" },
+          "category": { "enum": ["tool", "environment", "data", "irreversible"] },
+          "reason_code": { "type": "string" },
+          "message": { "type": "string" },
+          "hint": { "type": "string" }
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "required": ["last_safe_state", "checkpoint_path", "artifact_hashes"],
+      "properties": {
+        "last_safe_state": { "type": "string" },
+        "checkpoint_path": { "type": "string" },
+        "artifact_hashes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "knowledge": {
+      "type": "object",
+      "required": ["hits", "stale", "updated"],
+      "properties": {
+        "hits": { "type": "array", "items": { "type": "object" } },
+        "stale": { "type": "array", "items": { "type": "object" } },
+        "updated": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "version": {
+      "type": "object",
+      "required": ["tool_version", "contract_version", "prompt_version", "model", "backend"],
+      "properties": {
+        "tool_version": { "type": "string" },
+        "contract_version": { "const": "contract-v1" },
+        "prompt_version": { "type": "string" },
+        "model": { "type": ["string", "null"] },
+        "backend": { "enum": ["multica-agent", "http", "mock"] }
+      }
+    }
+  }
+}
