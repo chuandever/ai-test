@@ -275,7 +275,7 @@ describe('brain / HttpBrainClient 配置校验', () => {
         content: JSON.stringify({ task: REQUEST.task, schema: REQUEST.schema, context: REQUEST.context }, null, 2),
       },
     ]);
-    expect(DEFAULT_BRAIN_TIMEOUT_MS).toBe(60_000);
+    expect(DEFAULT_BRAIN_TIMEOUT_MS).toBe(120_000);
   });
 
   it('透传自定义 maxTokens 与 anthropicVersion，缺失 usage/model 时保持稳健', async () => {

@@ -93,7 +93,7 @@ interface BrainResponse<T = unknown> {
 | `INVALID_JSON` | 文本无法解析为 JSON（含单行围栏等非预期格式） | 是 |
 | `SCHEMA_INVALID` | 输出不满足传入的 `schema`，`details.schema_errors` 列出路径与原因 | 是 |
 
-默认值：`timeoutMs=60000`、`maxRetries=2`、`retryDelayMs=500`（指数退避 `500ms × 2^n`）、`maxTokens=16384`、`anthropicVersion=2023-06-01`。每次尝试使用新的超时定时器；错误文案会对 apiKey 做脱敏。
+默认值：`timeoutMs=120000`（与 contract-v1 默认 `brain.timeout_ms` 对齐）、`maxRetries=2`、`retryDelayMs=500`（指数退避 `500ms × 2^n`）、`maxTokens=16384`、`anthropicVersion=2023-06-01`。每次尝试使用新的超时定时器；错误文案会对 apiKey 做脱敏。冒烟脚本因思考模型耗时波动较大，默认超时设为 180000ms 并可通过 `--timeout-ms` 调整。
 
 ### 2.4 JSON Schema 支持范围
 
@@ -144,8 +144,9 @@ node scripts/brain-smoke.mjs --out logs/brain-smoke/evidence.json
 
 - 导出的 agent 档案：`aitest-brain`，`model=deepseek-v4.1-flash-1214`，`instructions` 1084 字符（含末尾换行），sha256 前缀 `983fde215a2051d0`；正文与 `docs/brain/aitest-brain.md` 的指令段落逐字符一致（忽略末尾换行）。
 - 指令扫描：内置规则（issue 编号、内网 IP、凭据形态、邮箱、URL）+ 14 个工作区产品/团队/通用性标记，命中 0 类；指令只含通用规则与输出协议，不含项目/团队/环境信息。
-- `understand`：通过；attempts=1；耗时 29906ms；usage input 30 / output 6142；输出顶层字段 `roles/pages/flows/fields/rules/risks/conflicts/unknowns`，schema 校验 0 错误。
-- `design`：通过；attempts=1；耗时 33479ms；usage input 22 / output 5854；输出 `test_cases`，schema 校验 0 错误。
+- `understand`：通过；attempts=1；耗时 34773ms；usage input 30 / output 6694；输出顶层字段 `roles/pages/flows/fields/rules/risks/conflicts/unknowns`，schema 校验 0 错误。
+- `design`：通过；attempts=1；耗时 47220ms；usage input 22 / output 9460；输出 `test_cases`，schema 校验 0 错误。
+- 同一提交另跑一次冒烟（输出到独立文件）同样通过：understand 53786ms、design 68805ms，退出码 0；说明思考模型耗时波动明显，冒烟默认 180000ms 超时仍有裕量。两次成功只证明可重复跑通，不构成稳定性结论。
 - 每次请求的 `messages` 只有一条用户消息，内容仅含当次 `task/schema/context`；第二次调用不携带第一次的上下文（单测与证据同时覆盖）。
 - 证据文件 `logs/brain-smoke/evidence.json`：包含请求（task/schema/context）、响应原始文本、模型名、usage、尝试次数、耗时、校验结果与指令扫描；不记录端点主机与凭据，已检查不含 apiKey。
 - 过程发现：初次使用 `max_tokens=4096` 时，模型思考块耗尽预算，`understand` 输出被截断、`design` 只剩思考块无文本；适配器分别报 `INVALID_JSON` / `EMPTY_RESPONSE` 并按策略重试后失败。据此增加 `TRUNCATED`（检测 `stop_reason=max_tokens`）并把默认 `maxTokens` 提升到 16384，再跑通过。该路径已有单测保护。

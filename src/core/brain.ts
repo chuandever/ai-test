@@ -6,7 +6,7 @@ import { validateJsonSchema, type SchemaValidationError } from './brainSchema.js
 export const BRAIN_TASKS = ['understand', 'plan', 'design', 'triage'] as const;
 export type BrainTask = (typeof BRAIN_TASKS)[number];
 
-export const DEFAULT_BRAIN_TIMEOUT_MS = 60_000;
+export const DEFAULT_BRAIN_TIMEOUT_MS = 120_000;
 export const DEFAULT_BRAIN_MAX_RETRIES = 2;
 export const DEFAULT_BRAIN_RETRY_DELAY_MS = 500;
 export const DEFAULT_BRAIN_MAX_TOKENS = 16_384;
