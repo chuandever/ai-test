@@ -659,3 +659,235 @@ describe('normalizeIntake 安全与降级产物', () => {
     expect(fs.existsSync(path.join(projectDir, result.bundle.materials[0]?.content_ref ?? ''))).toBe(true);
   });
 });
+
+describe('normalizeIntake 凭据脱敏（Q11）与扩展名回退', () => {
+  it('URL locator 派生的摘要、缺口、占位文件与 bundle.yaml 均不含明文凭据', async () => {
+    const dir = workDir();
+    const projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    const secretUrl = 'https://admin:topsecret@example.test/docs/a.md?token=secret123#frag';
+    const result = await normalizeIntake(
+      baseRequest({
+        gaps: [
+          {
+            gap_id: 'gap-in',
+            code: 'custom_gap',
+            severity: 'info',
+            area: 'requirement',
+            message: `参考 ${secretUrl}`,
+            impact: `影响 ${secretUrl}`,
+            needed_from: secretUrl,
+          },
+        ],
+        materials: [
+          {
+            material_id: 'mat-url',
+            kind: 'doc',
+            source: { kind: 'url', locator: secretUrl },
+            title: `标题 ${secretUrl}`,
+            notes: `备注 ${secretUrl}`,
+          },
+          {
+            material_id: 'mat-token',
+            kind: 'requirement',
+            source: { kind: 'text', locator: 'req.md' },
+            content: `# 需求\n参见 ${secretUrl}`,
+            notes: '无敏感',
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, projectDir },
+    );
+    const serializedBundle = JSON.stringify(result.bundle);
+    const bundleYaml = fs.readFileSync(
+      path.join(projectDir, 'inputs', result.bundle.bundle_id, 'bundle.yaml'),
+      'utf8',
+    );
+    for (const secret of ['topsecret', 'secret123', 'admin:']) {
+      expect(serializedBundle, secret).not.toContain(secret);
+      expect(bundleYaml, secret).not.toContain(secret);
+    }
+    const urlMaterial = result.bundle.materials.find((item) => item.material_id === 'mat-url');
+    expect(urlMaterial?.source.locator).not.toContain('topsecret');
+    expect(urlMaterial?.source.locator).not.toContain('secret123');
+    expect(urlMaterial?.extracted.summary ?? '').not.toContain('secret123');
+    expect(urlMaterial?.extracted.summary ?? '').not.toContain('topsecret');
+    expect(urlMaterial?.title ?? '').not.toContain('secret123');
+    expect(urlMaterial?.notes ?? '').not.toContain('secret123');
+    const placeholderFile = path.join(projectDir, urlMaterial?.content_ref ?? '');
+    const placeholder = fs.readFileSync(placeholderFile, 'utf8');
+    expect(placeholder).not.toContain('secret123');
+    expect(placeholder).not.toContain('topsecret');
+    for (const gap of result.bundle.gaps) {
+      expect(JSON.stringify(gap)).not.toContain('secret123');
+      expect(JSON.stringify(gap)).not.toContain('topsecret');
+    }
+    const requirement = result.bundle.materials.find((item) => item.material_id === 'mat-token');
+    expect(requirement?.extracted.text ?? '').not.toContain('secret123');
+    expect(requirement?.extracted.text ?? '').not.toContain('topsecret');
+    expect(validateWithSchema('input-bundle', result.bundle).valid).toBe(true);
+  });
+
+  it('base_url 与入口 URL 的明文凭据被拒绝且不回显敏感值', async () => {
+    const userinfoUrl = 'http://admin:topsecret@127.0.0.1:4173';
+    const queryUrl = 'http://127.0.0.1:4173/?token=secret123';
+    for (const url of [userinfoUrl, queryUrl]) {
+      let caught: V1Error | undefined;
+      try {
+        await normalizeIntake(
+          baseRequest({
+            target: { environments: [{ id: 'local', base_url: url, allowed_hosts: ['127.0.0.1'] }] },
+          }),
+          { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+        );
+      } catch (error) {
+        caught = error as V1Error;
+      }
+      expect(caught).toBeInstanceOf(V1Error);
+      expect(caught?.code).toBe('INPUT_INVALID');
+      expect(caught?.reasonCode).toBe('validation_failed');
+      expect(JSON.stringify({ message: caught?.message, details: caught?.details })).not.toContain(
+        'topsecret',
+      );
+      expect(JSON.stringify({ message: caught?.message, details: caught?.details })).not.toContain(
+        'secret123',
+      );
+    }
+
+    let noteError: V1Error | undefined;
+    try {
+      await normalizeIntake(
+        baseRequest({
+          target: undefined,
+          materials: [
+            {
+              kind: 'env_note',
+              source: { kind: 'text', locator: 'env.yaml' },
+              content: 'base_url: http://admin:topsecret@env.test\n',
+            },
+          ],
+        }),
+        { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+      );
+    } catch (error) {
+      noteError = error as V1Error;
+    }
+    expect(noteError?.code).toBe('INPUT_INVALID');
+    expect(noteError?.reasonCode).toBe('validation_failed');
+    expect(noteError?.message).not.toContain('topsecret');
+
+    await expectV1(
+      baseRequest({
+        target: {
+          environments: [{ id: 'local', base_url: 'http://127.0.0.1:4173', allowed_hosts: ['127.0.0.1'] }],
+          entry_points: [{ role: 'user', url: 'http://user:passtoken@127.0.0.1:4173/app' }],
+        },
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+
+    let entryError: V1Error | undefined;
+    try {
+      await normalizeIntake(
+        baseRequest({
+          target: undefined,
+          materials: [
+            {
+              kind: 'env_note',
+              source: { kind: 'text', locator: 'env.yaml' },
+              content: 'base_url: http://env.test\nentry_points: ["http://env.test/app?token=secret999"]\n',
+            },
+          ],
+        }),
+        { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+      );
+    } catch (error) {
+      entryError = error as V1Error;
+    }
+    expect(entryError?.code).toBe('INPUT_INVALID');
+    expect(entryError?.message).not.toContain('secret999');
+  });
+
+  it('无扩展名源文件回退 .bin 并复制落盘', async () => {
+    const dir = workDir();
+    const projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    const assetPath = path.join(dir, 'assetfile');
+    fs.writeFileSync(assetPath, Buffer.from([1, 2, 3, 4]));
+    const registry = {
+      resolve: () => ({
+        adapter: {
+          kind: 'binary-custom',
+          accepts: () => true,
+          normalize: () => ({
+            adapter: 'binary-custom',
+            title: '二进制资产',
+            extracted: { status: 'ok' as const, summary: '资产' },
+            sourceFile: assetPath,
+            gaps: [],
+          }),
+        },
+      }),
+    };
+    const result = await normalizeIntake(
+      baseRequest({
+        materials: [{ material_id: 'mat-bin', kind: 'doc', source: { kind: 'file', locator: 'assetfile' } }],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, projectDir, adapterRegistry: registry },
+    );
+    const contentRef = result.bundle.materials[0]?.content_ref ?? '';
+    expect(contentRef).toMatch(/\/mat-bin\.bin$/);
+    expect(fs.readFileSync(path.join(projectDir, contentRef)).equals(fs.readFileSync(assetPath))).toBe(true);
+  });
+});
+
+describe('normalizeIntake 适配器异常与材料假设', () => {
+  it('非契约异常降级并脱敏，材料假设补齐 ID', async () => {
+    const dir = workDir();
+    const registry = {
+      resolve: (material: { material_id?: string }) => ({
+        adapter: {
+          kind: 'custom',
+          accepts: () => true,
+          normalize: () => {
+            if (material.material_id === 'mat-throw') {
+              throw new Error('boom https://example.test/x?token=secret9');
+            }
+            return {
+              adapter: 'custom',
+              title: '带假设材料',
+              extracted: { status: 'ok' as const, text: '内容', summary: '摘要' },
+              content: '内容',
+              contentExtension: '.md',
+              gaps: [],
+              assumptions: [
+                {
+                  assumption_id: '',
+                  statement: '来自材料的假设',
+                  source_refs: [],
+                  confidence: 'high' as const,
+                  status: 'accepted' as const,
+                },
+              ],
+            };
+          },
+        },
+      }),
+    };
+    const result = await normalizeIntake(
+      baseRequest({
+        materials: [
+          { material_id: 'mat-throw', kind: 'doc', source: { kind: 'text', locator: 'a.md' } },
+          { material_id: 'mat-assume', kind: 'doc', source: { kind: 'text', locator: 'b.md' } },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, adapterRegistry: registry },
+    );
+    const failed = result.bundle.materials.find((item) => item.material_id === 'mat-throw');
+    expect(failed?.extracted.status).toBe('degraded');
+    expect(JSON.stringify(result.bundle)).not.toContain('secret9');
+    expect(result.bundle.assumptions.some((item) => item.statement === '来自材料的假设')).toBe(true);
+    expect(result.bundle.assumptions.every((item) => item.assumption_id.length > 0)).toBe(true);
+  });
+});

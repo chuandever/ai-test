@@ -19,6 +19,8 @@ import {
   readTextSource,
   resolveLocalPath,
   sanitizeLocator,
+  sanitizeText,
+  unsafeUrlReason,
   stripExtension,
   truncateText,
   validateCredentialRefs,
@@ -70,6 +72,16 @@ describe('intake gaps 与 credentials', () => {
     expect(() => validateCredentialRefs({ password: null } as unknown as Record<string, unknown>, 'field')).not.toThrow();
     expect(sanitizeLocator('https://user:pass@example.test/a?token=secret')).not.toContain('secret');
     expect(sanitizeLocator(' req.md ')).toBe('req.md');
+    expect(sanitizeLocator('https://user:pass@example.test/a?token=secret')).not.toContain('user');
+    expect(sanitizeLocator('https://user:pass@example.test/a?token=secret')).not.toContain('pass');
+    expect(unsafeUrlReason('not a url')).toBeUndefined();
+    expect(unsafeUrlReason('http://user:pass@x.test')).toBe('userinfo');
+    expect(unsafeUrlReason('http://x.test/?token=1')).toBe('query');
+    expect(unsafeUrlReason('/login?token=1', 'http://placeholder.local')).toBe('query');
+    expect(sanitizeText('访问 https://user:pass@x.test/a?token=secret 与 https://x.test/?token=t2')).not.toContain(
+      'secret',
+    );
+    expect(sanitizeText('访问 https://user:pass@x.test/a?token=secret')).not.toContain('pass');
   });
 });
 

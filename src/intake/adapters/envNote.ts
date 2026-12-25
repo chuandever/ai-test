@@ -1,5 +1,6 @@
 import YAML from 'yaml';
 
+import { V1Error } from '../../contracts/errors.js';
 import type {
   AdapterOutcome,
   InputAdapter,
@@ -9,7 +10,7 @@ import type {
   IntakeResetSpec,
 } from '../types.js';
 import { makeGap } from '../gaps.js';
-import { validateCredentialRefs } from '../credentials.js';
+import { unsafeUrlReason, validateCredentialRefs } from '../credentials.js';
 import { readTextSource, truncateText } from './source.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -237,13 +238,22 @@ export class EnvNoteAdapter implements InputAdapter {
         baseUrlValid = false;
       }
     }
+    if (baseUrlValid) {
+      const reason = unsafeUrlReason(baseUrl);
+      if (reason !== undefined) {
+        throw new V1Error('INPUT_INVALID', `环境说明中的 base_url 不得包含凭据（${reason}）`, {
+          reasonCode: 'validation_failed',
+          details: { field: 'environment.base_url' },
+        });
+      }
+    }
     if (baseUrl.length > 0 && !baseUrlValid) {
       gaps.push(
         makeGap(
           'env_note_invalid',
           'degrading',
           'environment',
-          `环境说明中的 base_url 不合法：${baseUrl}`,
+          '环境说明中的 base_url 不合法（仅支持 http/https）',
           '该环境说明被忽略，环境需由任务方单独提供',
         ),
       );
@@ -283,6 +293,15 @@ export class EnvNoteAdapter implements InputAdapter {
       ...(reset !== undefined ? { reset } : {}),
     };
     const entryPoints = normalizeEntryPoints(rawEnv.entry_points ?? parsed.entry_points);
+    entryPoints.forEach((point, index) => {
+      const reason = unsafeUrlReason(point.url, 'http://placeholder.local');
+      if (reason !== undefined) {
+        throw new V1Error('INPUT_INVALID', `环境说明中的入口 URL 不得包含凭据（${reason}）`, {
+          reasonCode: 'validation_failed',
+          details: { field: `environment.entry_points[${index}].url` },
+        });
+      }
+    });
     const summary = `环境说明：base_url=${baseUrl}${entryPoints.length > 0 ? `，入口 ${entryPoints.length} 个` : ''}`;
     return {
       adapter: this.kind,

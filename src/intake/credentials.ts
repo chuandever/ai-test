@@ -1,4 +1,4 @@
-import { redactUrl } from '../core/redact.js';
+import { isSensitiveUrlKey, redactDeep, redactUrl } from '../core/redact.js';
 import { V1Error } from '../contracts/errors.js';
 
 const SECRET_REF_PATTERN = /^(?:env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$/;
@@ -40,11 +40,47 @@ export function validateCredentialRefs(
   }
 }
 
-/** 材料定位符落盘前脱敏：去掉 URL 中的凭据与敏感查询参数。 */
+export type UnsafeUrlReason = 'userinfo' | 'query';
+
+/** 检测 URL 中明文凭据：userinfo 或敏感查询参数。解析失败返回 undefined。 */
+export function unsafeUrlReason(raw: string, base?: string): UnsafeUrlReason | undefined {
+  try {
+    const url = base === undefined ? new URL(raw) : new URL(raw, base);
+    if (url.username !== '' || url.password !== '') {
+      return 'userinfo';
+    }
+    for (const key of url.searchParams.keys()) {
+      if (isSensitiveUrlKey(key)) {
+        return 'query';
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** 材料定位符落盘前脱敏：移除 URL userinfo，并遮蔽敏感查询参数。 */
 export function sanitizeLocator(locator: string): string {
   const trimmed = locator.trim();
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (url.username !== '' || url.password !== '') {
+        url.username = '';
+        url.password = '';
+        return redactUrl(url.toString());
+      }
+    } catch {
+      return redactUrl(trimmed);
+    }
     return redactUrl(trimmed);
   }
   return trimmed;
+}
+
+/** 文本字段落盘/入模前脱敏：移除 URL userinfo，并遮蔽查询参数与敏感 JSON 字段。 */
+export function sanitizeText(text: string): string {
+  const stripped = text.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s)"'`<>|]+/g, (match) => sanitizeLocator(match));
+  return redactDeep(stripped);
 }

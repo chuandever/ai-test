@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { MockBrainAdapter } from '../../../src/brain/backends/mock.js';
 import { validateBrainRequest } from '../../../src/brain/validator.js';
-import { V1Error } from '../../../src/contracts/errors.js';
+import { BrainError, V1Error } from '../../../src/contracts/errors.js';
 import { validateWithSchema } from '../../../src/contracts/loader.js';
 import type {
   BrainAdapter,
@@ -567,5 +567,114 @@ describe('buildUnderstandOutputSchema 与支撑函数', () => {
     ).toBe('note');
     expect(untrustedKindForMaterial('code_ref')).toBe('code');
     expect(untrustedKindForMaterial('env_note')).toBe('runtime');
+  });
+});
+
+describe('runUnderstand 凭据脱敏与未覆盖分支（Q12/Q15）', () => {
+  it('本地绝对路径材料与含凭据 URL 材料不把敏感信息送入 Brain', async () => {
+    const bundle = loadExampleBundle();
+    bundle.materials = [
+      {
+        ...bundle.materials[0],
+        material_id: 'mat-local',
+        source: { kind: 'file', locator: '/tmp/aitest-secret-dir/requirements/REQ-001.md' },
+        content_ref: 'inputs/bundle-1a2b3c4d/materials/mat-local.md',
+      },
+      {
+        ...bundle.materials[0],
+        material_id: 'mat-url',
+        source: { kind: 'url', locator: 'https://admin:topsecret@example.test/req.md?token=secret123' },
+        content_ref: 'inputs/bundle-1a2b3c4d/materials/mat-url.md',
+      },
+    ];
+    const { adapter } = demoAdapter();
+    const result = await runUnderstand({
+      bundle,
+      adapter,
+      runtime: { kind: 'observation', observation: demoRuntimeObservation() as never },
+      options: { now: NOW },
+    });
+    const materialRefs = result.request.untrusted_materials.map((item) => item.source_ref);
+    expect(materialRefs).toEqual(['req:mat-local', 'https://example.test/req.md?token=***']);
+    expect(materialRefs.join(' ')).not.toContain('/tmp');
+    expect(materialRefs.join(' ')).not.toContain('topsecret');
+    expect(materialRefs.join(' ')).not.toContain('secret123');
+  });
+
+  it('传输重试耗尽保留原始 BRAIN 错误并走默认退避；无 details 校验错误走兜底', async () => {
+    const bundle = loadExampleBundle();
+    let timeoutCalls = 0;
+    const timeoutAdapter = new MockBrainAdapter({
+      maxAttempts: 3,
+      handler: () => {
+        timeoutCalls += 1;
+        return {
+          error: {
+            code: 'BRAIN_TIMEOUT',
+            reason_code: 'request_timeout',
+            message: '超时',
+            retryable: true,
+          },
+        };
+      },
+    });
+    let timeoutError: V1Error | undefined;
+    try {
+      await runUnderstand({
+        bundle,
+        adapter: timeoutAdapter,
+        runtime: { kind: 'observation', observation: demoRuntimeObservation() as never },
+        options: { now: NOW, maxAttempts: 2, retryBaseDelayMs: 1 },
+      });
+    } catch (error) {
+      timeoutError = v1ErrorOf(error);
+    }
+    expect(timeoutError?.code).toBe('BRAIN_TIMEOUT');
+    expect(timeoutError?.reasonCode).toBe('request_timeout');
+    expect(timeoutCalls).toBe(2);
+
+    let fallbackCalls = 0;
+    const fallbackAdapter: BrainAdapter = {
+      backend: 'mock',
+      describe: () => ({
+        backend: 'mock',
+        model: null,
+        agent_id: null,
+        prompt_version: 'brain.v1',
+        contract_version: 'contract-v1',
+      }),
+      invoke: async () => {
+        fallbackCalls += 1;
+        throw new BrainError('BRAIN_SEMANTIC_INVALID', '语义错误无详情', {
+          reasonCode: 'missing_source',
+          retryable: true,
+        });
+      },
+      invokeSingleAttempt: async () => {
+        fallbackCalls += 1;
+        throw new BrainError('BRAIN_SEMANTIC_INVALID', '语义错误无详情', {
+          reasonCode: 'missing_source',
+          retryable: true,
+        });
+      },
+    };
+    let fallbackError: V1Error | undefined;
+    try {
+      await runUnderstand({
+        bundle,
+        adapter: fallbackAdapter,
+        runtime: { kind: 'observation', observation: demoRuntimeObservation() as never },
+        options: { now: NOW, maxAttempts: 2 },
+      });
+    } catch (error) {
+      fallbackError = v1ErrorOf(error);
+    }
+    expect(fallbackError?.code).toBe('BLOCKED');
+    expect(fallbackError?.reasonCode).toBe('brain_invalid_after_retries');
+    expect(fallbackError?.details?.last_error_code).toBe('BRAIN_SEMANTIC_INVALID');
+    expect(fallbackError?.details?.validation_errors).toEqual([
+      { path: '$', code: 'BRAIN_SEMANTIC_INVALID', message: '语义错误无详情' },
+    ]);
+    expect(fallbackCalls).toBe(2);
   });
 });

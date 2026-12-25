@@ -34,6 +34,8 @@ export interface BrainAdapter {
   readonly backend: BrainBackend;
   describe(): BrainBackendInfo;
   invoke(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
+  /** 可选：只执行一次调用与校验，不做内部重试；供统一编排层持有总重试预算。 */
+  invokeSingleAttempt?(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
 }
 
 export interface UntrustedMaterial {

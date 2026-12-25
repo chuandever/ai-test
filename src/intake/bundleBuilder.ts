@@ -9,7 +9,7 @@ import { V1Error } from '../contracts/errors.js';
 import { canonicalJson, sha256Hex, shortHash8, validateWithSchema } from '../contracts/loader.js';
 import type { Assumption, InputBundle, Material, TaskSpec } from '../contracts/types.js';
 import { areaForMaterialKind, assignGapIds, dedupeGaps, makeGap } from './gaps.js';
-import { sanitizeLocator, validateCredentialRefs } from './credentials.js';
+import { sanitizeLocator, sanitizeText, unsafeUrlReason, validateCredentialRefs } from './credentials.js';
 import { getDefaultAdapterRegistry } from './registry.js';
 import type {
   AdapterOutcome,
@@ -53,6 +53,58 @@ function asStringArray(value: unknown): string[] {
     return [];
   }
   return value.filter((item): item is string => typeof item === 'string');
+}
+
+function sanitizeGap(gap: GapLike): GapLike {
+  return {
+    ...gap,
+    message: sanitizeText(gap.message),
+    impact: sanitizeText(gap.impact),
+    ...(gap.needed_from !== undefined ? { needed_from: sanitizeText(gap.needed_from) } : {}),
+  };
+}
+
+function sanitizeAssumption(assumption: Assumption): Assumption {
+  return {
+    ...assumption,
+    statement: sanitizeText(assumption.statement),
+    source_refs: assumption.source_refs.map((ref) => sanitizeText(ref)),
+  };
+}
+
+function sanitizeOutcome(outcome: AdapterOutcome): AdapterOutcome {
+  return {
+    ...outcome,
+    ...(outcome.title !== undefined ? { title: sanitizeText(outcome.title) } : {}),
+    extracted: {
+      ...outcome.extracted,
+      ...(outcome.extracted.text !== undefined ? { text: sanitizeText(outcome.extracted.text) } : {}),
+      ...(outcome.extracted.summary !== undefined ? { summary: sanitizeText(outcome.extracted.summary) } : {}),
+    },
+    ...(outcome.content !== undefined ? { content: sanitizeText(outcome.content) } : {}),
+    ...(outcome.notes !== undefined ? { notes: sanitizeText(outcome.notes) } : {}),
+    gaps: outcome.gaps.map(sanitizeGap),
+    ...(outcome.assumptions !== undefined
+      ? { assumptions: outcome.assumptions.map(sanitizeAssumption) }
+      : {}),
+  };
+}
+
+function sanitizeEntryPoint(
+  point: { role?: string; url: string },
+  field: string,
+): { role?: string; url: string } {
+  const url = point.url.trim();
+  const reason = unsafeUrlReason(url, 'http://placeholder.local');
+  if (reason !== undefined) {
+    throw inputInvalid(`入口 URL 不得包含凭据（${reason}）`, field);
+  }
+  return {
+    url: sanitizeText(url),
+    ...(point.role !== undefined && point.role.trim().length > 0
+      ? { role: sanitizeText(point.role.trim()) }
+      : {}),
+  };
 }
 
 function assignMaterialIds(inputs: readonly IntakeMaterialInput[]): IntakeMaterialInput[] {
@@ -161,10 +213,14 @@ function normalizeEnvironments(
     try {
       parsedUrl = new URL(baseUrl);
     } catch {
-      throw inputInvalid(`base_url 不是合法 URL：${baseUrl}`, `${field}.base_url`);
+      throw inputInvalid('base_url 不是合法 URL', `${field}.base_url`);
     }
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw inputInvalid(`base_url 仅支持 http/https：${baseUrl}`, `${field}.base_url`);
+      throw inputInvalid('base_url 仅支持 http/https', `${field}.base_url`);
+    }
+    const baseUrlReason = unsafeUrlReason(baseUrl);
+    if (baseUrlReason !== undefined) {
+      throw inputInvalid(`base_url 不得包含凭据（${baseUrlReason}）`, `${field}.base_url`);
     }
     let id = typeof env.id === 'string' ? env.id.trim() : '';
     if (id.length === 0) {
@@ -288,7 +344,7 @@ function normalizeTask(
   assumptions: Assumption[],
   assumptionIds: { next: () => string },
 ): TaskSpec {
-  const goal = typeof raw?.goal === 'string' ? raw.goal.trim() : '';
+  const goal = typeof raw?.goal === 'string' ? sanitizeText(raw.goal.trim()) : '';
   if (goal.length === 0) {
     rawGaps.push(
       makeGap('input_missing_goal', 'blocking', 'requirement', '缺少测试目标（task.goal）', '无法生成测试计划与验收覆盖', {
@@ -296,9 +352,11 @@ function normalizeTask(
       }),
     );
   }
-  const inScope = asStringArray(raw?.scope?.in_scope).map((item) => item.trim()).filter((item) => item.length > 0);
+  const inScope = asStringArray(raw?.scope?.in_scope)
+    .map((item) => sanitizeText(item.trim()))
+    .filter((item) => item.length > 0);
   const outOfScope = asStringArray(raw?.scope?.out_of_scope)
-    .map((item) => item.trim())
+    .map((item) => sanitizeText(item.trim()))
     .filter((item) => item.length > 0);
   if (inScope.length === 0) {
     rawGaps.push(
@@ -309,9 +367,9 @@ function normalizeTask(
   for (const item of raw?.acceptance_criteria ?? []) {
     if (isRecord(item) && typeof item.id === 'string' && typeof item.text === 'string') {
       criteria.push({
-        id: item.id,
-        text: item.text,
-        ...(typeof item.source_ref === 'string' ? { source_ref: item.source_ref } : {}),
+        id: sanitizeText(item.id),
+        text: sanitizeText(item.text),
+        ...(typeof item.source_ref === 'string' ? { source_ref: sanitizeText(item.source_ref) } : {}),
       });
     }
   }
@@ -441,6 +499,7 @@ function buildMaterial(
     (outcome.content !== undefined ? sha256Hex(outcome.content) : undefined);
   const notes = [input.notes, outcome.notes === input.notes ? undefined : outcome.notes]
     .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => sanitizeText(item))
     .join('；');
   const material: Material = {
     material_id: materialId,
@@ -451,7 +510,9 @@ function buildMaterial(
       locator,
       ...(hash !== undefined ? { sha256: hash } : {}),
     },
-    ...(input.title ?? outcome.title ? { title: input.title ?? outcome.title } : {}),
+    ...(input.title ?? outcome.title
+      ? { title: sanitizeText((input.title ?? outcome.title) as string) }
+      : {}),
     content_ref: contentRef,
     extracted: outcome.extracted,
     trust: input.trust ?? 'untrusted',
@@ -522,7 +583,10 @@ export async function normalizeIntake(
   }
   const bundleId = computeBundleId(request, createdAt);
   const registry = options.adapterRegistry ?? getDefaultAdapterRegistry();
-  const inputs = assignMaterialIds(request.materials ?? []);
+  const inputs = assignMaterialIds(request.materials ?? []).map((material) => ({
+    ...material,
+    source: { ...material.source, locator: sanitizeLocator(material.source.locator) },
+  }));
   const adapterCtx: IntakeAdapterContext = {
     baseDir: options.baseDir,
     now,
@@ -535,12 +599,12 @@ export async function normalizeIntake(
   const rawGaps: GapLike[] = [];
   for (const incomingGap of request.gaps ?? []) {
     if (isPlainObject(incomingGap)) {
-      rawGaps.push(incomingGap);
+      rawGaps.push(sanitizeGap(incomingGap));
     }
   }
   const assumptions: Assumption[] = (request.assumptions ?? [])
     .filter((item): item is Assumption => isPlainObject(item))
-    .map((item) => ({ ...item }));
+    .map((item) => sanitizeAssumption({ ...item }));
   const usedAssumptionIds = new Set(assumptions.map((item) => item.assumption_id).filter((id) => typeof id === 'string'));
   const assumptionIds = createIdSequence('as', usedAssumptionIds);
 
@@ -555,14 +619,11 @@ export async function normalizeIntake(
     };
   });
   const entryPoints: Array<{ role?: string; url: string }> = [];
-  for (const point of request.target?.entry_points ?? []) {
+  (request.target?.entry_points ?? []).forEach((point, index) => {
     if (isPlainObject(point) && typeof point.url === 'string' && point.url.trim().length > 0) {
-      entryPoints.push({
-        url: point.url.trim(),
-        ...(typeof point.role === 'string' && point.role.trim().length > 0 ? { role: point.role.trim() } : {}),
-      });
+      entryPoints.push(sanitizeEntryPoint(point, `target.entry_points[${index}].url`));
     }
-  }
+  });
 
   const materials: Material[] = [];
   const pendingWrites: Array<{ ref: string; content?: string; sourceFile?: string }> = [];
@@ -579,7 +640,7 @@ export async function normalizeIntake(
       if (error instanceof V1Error) {
         throw error;
       }
-      const message = `材料 ${input.material_id ?? input.source.locator} 处理失败：${errorMessage(error)}`;
+      const message = sanitizeText(`材料 ${input.material_id ?? input.source.locator} 处理失败：${errorMessage(error)}`);
       outcome = {
         adapter: resolved.adapter.kind,
         title: input.title,
@@ -591,23 +652,25 @@ export async function normalizeIntake(
         ],
       };
     }
-    rawGaps.push(...outcome.gaps);
-    if (outcome.assumptions !== undefined) {
-      for (const item of outcome.assumptions) {
+    const safeOutcome = sanitizeOutcome(outcome);
+    rawGaps.push(...safeOutcome.gaps);
+    if (safeOutcome.assumptions !== undefined) {
+      for (const item of safeOutcome.assumptions) {
         assumptions.push({ ...item, assumption_id: item.assumption_id || assumptionIds.next() });
       }
     }
-    if (outcome.environment !== undefined) {
-      mergeEnvironment(environments, outcome.environment, rawGaps);
+    if (safeOutcome.environment !== undefined) {
+      mergeEnvironment(environments, safeOutcome.environment, rawGaps);
     }
-    if (outcome.entry_points !== undefined) {
-      for (const point of outcome.entry_points) {
-        if (!entryPoints.some((existing) => existing.url === point.url)) {
-          entryPoints.push(point);
+    if (safeOutcome.entry_points !== undefined) {
+      safeOutcome.entry_points.forEach((point, index) => {
+        const safePoint = sanitizeEntryPoint(point, `materials[${input.material_id ?? '?'}].entry_points[${index}].url`);
+        if (!entryPoints.some((existing) => existing.url === safePoint.url)) {
+          entryPoints.push(safePoint);
         }
-      }
+      });
     }
-    const built = buildMaterial(outcome, input, bundleId, createdAt);
+    const built = buildMaterial(safeOutcome, input, bundleId, createdAt);
     materials.push(built.material);
     pendingWrites.push({
       ref: built.material.content_ref,
@@ -635,7 +698,7 @@ export async function normalizeIntake(
     throw new V1Error('CONFIG_MISSING_INPUT', primary?.message ?? '缺少必需输入', {
       reasonCode,
       hint: '补齐阻塞缺口后重试',
-      details: { gaps: assignGapIds(blockingGaps) },
+      details: { gaps: assignGapIds(blockingGaps.map(sanitizeGap)) },
     });
   }
 
@@ -660,17 +723,17 @@ export async function normalizeIntake(
   const language = task.delivery.language;
   const project: InputBundle['project'] = {
     ...(typeof request.project?.id === 'string' && request.project.id.trim().length > 0
-      ? { id: request.project.id.trim() }
+      ? { id: sanitizeText(request.project.id.trim()) }
       : {}),
     ...(typeof request.project?.name === 'string' && request.project.name.trim().length > 0
-      ? { name: request.project.name.trim() }
+      ? { name: sanitizeText(request.project.name.trim()) }
       : {}),
     ...(typeof request.project?.description === 'string' && request.project.description.trim().length > 0
-      ? { description: request.project.description.trim() }
+      ? { description: sanitizeText(request.project.description.trim()) }
       : {}),
     language,
     ...(typeof request.project?.version_ref === 'string' && request.project.version_ref.trim().length > 0
-      ? { version_ref: request.project.version_ref.trim() }
+      ? { version_ref: sanitizeText(request.project.version_ref.trim()) }
       : {}),
   };
 
@@ -697,8 +760,8 @@ export async function normalizeIntake(
     target.entry_points = [];
   }
 
-  const finalGaps = assignGapIds(dedupeGaps(rawGaps));
-  const finalAssumptions = assumptions;
+  const finalGaps = assignGapIds(dedupeGaps(rawGaps.map(sanitizeGap)));
+  const finalAssumptions = assumptions.map(sanitizeAssumption);
   const bundle: InputBundle = {
     schema: 'aitest/input-bundle@1',
     bundle_id: bundleId,

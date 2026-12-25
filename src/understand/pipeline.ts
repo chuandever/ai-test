@@ -28,6 +28,7 @@ import {
   isRetryableBrainError,
   retryAfterMsOf,
 } from '../brain/retry.js';
+import { sanitizeLocator } from '../intake/credentials.js';
 import type { GapLike } from '../intake/types.js';
 import {
   buildKnowledgeHits,
@@ -130,20 +131,44 @@ interface RetryValidationError {
   message: string;
 }
 
-interface SingleAttemptAdapter {
-  invokeSingleAttempt(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
-}
-
 function invokeSingleAttempt(
   adapter: BrainAdapter,
   request: BrainRequest,
   options?: BrainInvokeOptions,
 ): Promise<BrainResponse> {
-  const candidate = adapter as BrainAdapter & Partial<SingleAttemptAdapter>;
-  if (typeof candidate.invokeSingleAttempt === 'function') {
-    return candidate.invokeSingleAttempt(request, options);
+  if (typeof adapter.invokeSingleAttempt === 'function') {
+    return adapter.invokeSingleAttempt(request, options);
   }
   return adapter.invoke(request, options);
+}
+
+const MATERIAL_SOURCE_REF_PREFIX: Record<Material['kind'], string> = {
+  requirement: 'req',
+  doc: 'doc',
+  ui_design: 'ui',
+  pdf: 'doc',
+  image: 'ui',
+  code_ref: 'code',
+  env_note: 'runtime',
+  legacy_case: 'legacy_case',
+  legacy_defect: 'note',
+  history_note: 'note',
+};
+
+/** 送入 Brain 的材料引用不携带本地绝对/相对路径，改用稳定的短引用。 */
+export function materialSourceRef(material: Material): string {
+  const locator = material.source.locator;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(locator)) {
+    return sanitizeLocator(locator);
+  }
+  if (
+    /^(?:req|requirement|doc|ui|ui_design|code|runtime|legacy_case|legacy_defect|history_note|page|material|api):/.test(
+      locator,
+    )
+  ) {
+    return sanitizeLocator(locator);
+  }
+  return `${MATERIAL_SOURCE_REF_PREFIX[material.kind]}:${material.material_id}`;
 }
 
 function validationErrorsFromError(error: V1Error): RetryValidationError[] {
@@ -228,10 +253,7 @@ function materialToInput(material: Material): MaterialInput {
   return {
     material_id: material.material_id,
     kind: untrustedKindForMaterial(material.kind),
-    source_ref:
-      material.source.locator.indexOf(':') > 0
-        ? material.source.locator
-        : `${material.kind}:${material.source.locator}`,
+    source_ref: materialSourceRef(material),
     content,
   };
 }
