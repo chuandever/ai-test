@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-08-asset-manufacturer-filter-positive",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:12:40.439Z",
-  "finished_at": "2026-12-17T04:12:41.352Z",
+  "started_at": "2026-12-25T08:46:54.569Z",
+  "finished_at": "2026-12-25T08:46:56.343Z",
   "status": "passed",
   "state": {
     "value": "unknown",
@@ -11,22 +11,22 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "256cafcd33ac919e6e3fbc3ca6e48162a79c79674f187f8050bdf8be1a67f0b6"
+    "value": "31b1ef4d28fa1fa5dcd63f4007425fc1b3467e3ede999e939712927c397599a7"
   },
   "summary": {
-    "total": 9,
-    "passed": 9,
+    "total": 15,
+    "passed": 15,
     "failed": 0,
     "blocked": 0,
     "unverified": 0,
@@ -44,13 +44,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:40.439Z",
-      "duration_ms": 532,
+      "started_at": "2026-12-25T08:46:54.569Z",
+      "duration_ms": 533,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:43313/aging"
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,14 +58,14 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:40.971Z",
+      "started_at": "2026-12-25T08:46:55.102Z",
       "duration_ms": 24,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "count",
           "expected": "不少于 1",
-          "actual": "5",
+          "actual": "10",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
@@ -74,22 +74,52 @@
       ],
       "evidence": [],
       "readback": {
-        "count": 5
+        "count": 10
       }
     },
     {
       "index": 3,
+      "id": "baseline-rows",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:55.126Z",
+      "duration_ms": 301,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCaptured",
+          "expected": "记录基线行集合",
+          "actual": "12 行",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 12,
+        "mode": "capture",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
+      }
+    },
+    {
+      "index": 4,
       "id": "asset-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:40.995Z",
-      "duration_ms": 17,
+      "started_at": "2026-12-25T08:46:55.427Z",
+      "duration_ms": 267,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(4)",
       "assertions": [
         {
           "kind": "dataDistinct",
           "expected": "至少 2 个不同值",
-          "actual": "5 个（低压L1 低压区域/低压厂站/1#进线柜 / 低压L10 低压区域/低压厂站/1#进线柜 / 低压L9 低压区域/低压厂站/1#进线柜 / 低压L8 低压区域/低压厂站/1#进线柜 / 低压L2 低压区域/低压厂站/1#进线柜）",
+          "actual": "12 个（低压L1 低压区域/低压厂站/1#进线柜 / 低压L10 低压区域/低压厂站/1#进线柜 / 低压L9 低压区域/低压厂站/1#进线柜 / 低压L8 低压区域/低压厂站/1#进线柜 / 低压L2 低压区域/低压厂站/1#进线柜 / 低压L7 低压区域/低压厂站/1#进线柜 / 低压L6 低压区域/低压厂站/1#进线柜 / 低压L5 低压区域/低压厂站/1#进线柜）",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
         }
@@ -97,31 +127,40 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)",
-        "row_count": 5,
-        "distinct_count": 5,
+        "row_count": 12,
+        "distinct_count": 12,
         "samples": [
           "低压L1 低压区域/低压厂站/1#进线柜",
           "低压L10 低压区域/低压厂站/1#进线柜",
           "低压L9 低压区域/低压厂站/1#进线柜",
           "低压L8 低压区域/低压厂站/1#进线柜",
-          "低压L2 低压区域/低压厂站/1#进线柜"
+          "低压L2 低压区域/低压厂站/1#进线柜",
+          "低压L7 低压区域/低压厂站/1#进线柜",
+          "低压L6 低压区域/低压厂站/1#进线柜",
+          "低压L5 低压区域/低压厂站/1#进线柜"
         ],
-        "data_gate": "not_distinct"
+        "data_gate": "not_distinct",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
       }
     },
     {
-      "index": 4,
+      "index": 5,
       "id": "vendor-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:41.012Z",
-      "duration_ms": 2,
+      "started_at": "2026-12-25T08:46:55.694Z",
+      "duration_ms": 265,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(5)",
       "assertions": [
         {
           "kind": "dataDistinct",
           "expected": "至少 2 个不同值",
-          "actual": "2 个（施耐德 / ABB）",
+          "actual": "3 个（施耐德 / ABB / 西门子）",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
         }
@@ -129,22 +168,29 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
-        "row_count": 5,
-        "distinct_count": 2,
+        "row_count": 12,
+        "distinct_count": 3,
         "samples": [
           "施耐德",
-          "ABB"
+          "ABB",
+          "西门子"
         ],
-        "data_gate": "not_distinct"
+        "data_gate": "not_distinct",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
       }
     },
     {
-      "index": 5,
+      "index": 6,
       "id": "select-asset",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:41.014Z",
-      "duration_ms": 166,
+      "started_at": "2026-12-25T08:46:55.959Z",
+      "duration_ms": 169,
       "target": "select \"低压L1 低压区域/低压厂站/1#进线柜\" #asset-trigger",
       "assertions": [],
       "evidence": [],
@@ -157,12 +203,12 @@
       }
     },
     {
-      "index": 6,
+      "index": 7,
       "id": "asset-chip",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:41.180Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:46:56.128Z",
+      "duration_ms": 3,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -172,7 +218,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 4
+          "elapsed_ms": 3
         }
       ],
       "evidence": [],
@@ -181,11 +227,84 @@
       }
     },
     {
-      "index": 7,
+      "index": 8,
+      "id": "asset-only-rows",
+      "action": "assert_rows_in_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:56.131Z",
+      "duration_ms": 9,
+      "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowsInSet",
+          "expected": "每行取值属于勾选集（低压L1 低压区域/低压厂站/1#进线柜）",
+          "actual": "1 行全部命中",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
+        },
+        {
+          "kind": "rowsInSetCoverage",
+          "expected": "勾选值均出现在结果中（低压L1 低压区域/低压厂站/1#进线柜）",
+          "actual": "1 个勾选值均出现",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)",
+        "row_count": 1,
+        "allowed": [
+          "低压L1 低压区域/低压厂站/1#进线柜"
+        ],
+        "violations": [],
+        "missing_allowed": [],
+        "samples": [
+          "低压L1 低压区域/低压厂站/1#进线柜"
+        ],
+        "require_allowed_observed": true,
+        "pages": 1,
+        "rows_per_page": [
+          1
+        ],
+        "total_observed": 1
+      }
+    },
+    {
+      "index": 9,
+      "id": "asset-only-set",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:56.140Z",
+      "duration_ms": 7,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCaptured",
+          "expected": "记录基线行集合",
+          "actual": "1 行",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 1,
+        "mode": "capture",
+        "pages": 1,
+        "rows_per_page": [
+          1
+        ],
+        "total_observed": 1
+      }
+    },
+    {
+      "index": 10,
       "id": "select-vendor",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:41.184Z",
+      "started_at": "2026-12-25T08:46:56.147Z",
       "duration_ms": 162,
       "target": "select #vendor-trigger",
       "assertions": [],
@@ -197,12 +316,12 @@
       }
     },
     {
-      "index": 8,
+      "index": 11,
       "id": "filter-chips",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:41.346Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:46:56.309Z",
+      "duration_ms": 4,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -212,7 +331,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 2
         }
       ],
       "evidence": [],
@@ -221,18 +340,69 @@
       }
     },
     {
-      "index": 9,
+      "index": 12,
+      "id": "rows-asset",
+      "action": "assert_rows_in_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:56.313Z",
+      "duration_ms": 8,
+      "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowsInSet",
+          "expected": "每行取值属于勾选集（低压L1 低压区域/低压厂站/1#进线柜）",
+          "actual": "1 行全部命中",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
+        },
+        {
+          "kind": "rowsInSetCoverage",
+          "expected": "勾选值均出现在结果中（低压L1 低压区域/低压厂站/1#进线柜）",
+          "actual": "1 个勾选值均出现",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)",
+        "row_count": 1,
+        "allowed": [
+          "低压L1 低压区域/低压厂站/1#进线柜"
+        ],
+        "violations": [],
+        "missing_allowed": [],
+        "samples": [
+          "低压L1 低压区域/低压厂站/1#进线柜"
+        ],
+        "require_allowed_observed": true,
+        "pages": 1,
+        "rows_per_page": [
+          1
+        ],
+        "total_observed": 1
+      }
+    },
+    {
+      "index": 13,
       "id": "rows-vendor",
       "action": "assert_rows_in_set",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:41.349Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:46:56.321Z",
+      "duration_ms": 7,
       "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "rowsInSet",
           "expected": "每行取值属于勾选集（施耐德）",
           "actual": "1 行全部命中",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
+        },
+        {
+          "kind": "rowsInSetCoverage",
+          "expected": "勾选值均出现在结果中（施耐德）",
+          "actual": "1 个勾选值均出现",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
         }
@@ -245,9 +415,74 @@
           "施耐德"
         ],
         "violations": [],
+        "missing_allowed": [],
         "samples": [
           "施耐德"
-        ]
+        ],
+        "require_allowed_observed": true,
+        "pages": 1,
+        "rows_per_page": [
+          1
+        ],
+        "total_observed": 1
+      }
+    },
+    {
+      "index": 14,
+      "id": "rows-subset-asset",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:56.328Z",
+      "duration_ms": 8,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCompare",
+          "expected": "行集合是步骤 asset-only-set 的子集",
+          "actual": "是子集",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 1,
+        "mode": "subset",
+        "pages": 1,
+        "rows_per_page": [
+          1
+        ],
+        "total_observed": 1
+      }
+    },
+    {
+      "index": 15,
+      "id": "rows-subset-full",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:56.336Z",
+      "duration_ms": 7,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCompare",
+          "expected": "行集合与步骤 baseline-rows 不同",
+          "actual": "不一致",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 1,
+        "mode": "different",
+        "pages": 1,
+        "rows_per_page": [
+          1
+        ],
+        "total_observed": 1
       }
     }
   ],
@@ -262,7 +497,7 @@
   "audit_file": "",
   "verification": {
     "mode": "strict",
-    "expected_items_declared": 4,
+    "expected_items_declared": 5,
     "expected_items": [
       {
         "id": "e-asset-distinct",
@@ -275,23 +510,32 @@
           {
             "kind": "dataDistinct",
             "expected": "至少 2 个不同值",
-            "actual": "5 个（低压L1 低压区域/低压厂站/1#进线柜 / 低压L10 低压区域/低压厂站/1#进线柜 / 低压L9 低压区域/低压厂站/1#进线柜 / 低压L8 低压区域/低压厂站/1#进线柜 / 低压L2 低压区域/低压厂站/1#进线柜）",
+            "actual": "12 个（低压L1 低压区域/低压厂站/1#进线柜 / 低压L10 低压区域/低压厂站/1#进线柜 / 低压L9 低压区域/低压厂站/1#进线柜 / 低压L8 低压区域/低压厂站/1#进线柜 / 低压L2 低压区域/低压厂站/1#进线柜 / 低压L7 低压区域/低压厂站/1#进线柜 / 低压L6 低压区域/低压厂站/1#进线柜 / 低压L5 低压区域/低压厂站/1#进线柜）",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
           }
         ],
         "readback": {
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)",
-          "row_count": 5,
-          "distinct_count": 5,
+          "row_count": 12,
+          "distinct_count": 12,
           "samples": [
             "低压L1 低压区域/低压厂站/1#进线柜",
             "低压L10 低压区域/低压厂站/1#进线柜",
             "低压L9 低压区域/低压厂站/1#进线柜",
             "低压L8 低压区域/低压厂站/1#进线柜",
-            "低压L2 低压区域/低压厂站/1#进线柜"
+            "低压L2 低压区域/低压厂站/1#进线柜",
+            "低压L7 低压区域/低压厂站/1#进线柜",
+            "低压L6 低压区域/低压厂站/1#进线柜",
+            "低压L5 低压区域/低压厂站/1#进线柜"
           ],
-          "data_gate": "not_distinct"
+          "data_gate": "not_distinct",
+          "pages": 2,
+          "rows_per_page": [
+            10,
+            2
+          ],
+          "total_observed": 12
         },
         "covered": true
       },
@@ -306,20 +550,27 @@
           {
             "kind": "dataDistinct",
             "expected": "至少 2 个不同值",
-            "actual": "2 个（施耐德 / ABB）",
+            "actual": "3 个（施耐德 / ABB / 西门子）",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
           }
         ],
         "readback": {
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
-          "row_count": 5,
-          "distinct_count": 2,
+          "row_count": 12,
+          "distinct_count": 3,
           "samples": [
             "施耐德",
-            "ABB"
+            "ABB",
+            "西门子"
           ],
-          "data_gate": "not_distinct"
+          "data_gate": "not_distinct",
+          "pages": 2,
+          "rows_per_page": [
+            10,
+            2
+          ],
+          "total_observed": 12
         },
         "covered": true
       },
@@ -339,7 +590,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 4
+            "elapsed_ms": 3
           },
           {
             "kind": "count",
@@ -348,7 +599,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 3
+            "elapsed_ms": 2
           }
         ],
         "readback": {
@@ -357,38 +608,103 @@
         "covered": true
       },
       {
-        "id": "e-rows-vendor",
-        "description": "筛选后每一行的生产厂家都属于勾选集",
+        "id": "e-rows-conjunction",
+        "description": "筛选后每一行同时满足资产名称属于勾选集且生产厂家属于勾选集",
         "criterion": "machine",
         "step_ids": [
+          "rows-asset",
           "rows-vendor"
         ],
         "assertions": [
+          {
+            "kind": "rowsInSet",
+            "expected": "每行取值属于勾选集（低压L1 低压区域/低压厂站/1#进线柜）",
+            "actual": "1 行全部命中",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
+          },
+          {
+            "kind": "rowsInSetCoverage",
+            "expected": "勾选值均出现在结果中（低压L1 低压区域/低压厂站/1#进线柜）",
+            "actual": "1 个勾选值均出现",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)"
+          },
           {
             "kind": "rowsInSet",
             "expected": "每行取值属于勾选集（施耐德）",
             "actual": "1 行全部命中",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
+          },
+          {
+            "kind": "rowsInSetCoverage",
+            "expected": "勾选值均出现在结果中（施耐德）",
+            "actual": "1 个勾选值均出现",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
           }
         ],
         "readback": {
-          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(4)",
           "row_count": 1,
           "allowed": [
-            "施耐德"
+            "低压L1 低压区域/低压厂站/1#进线柜"
           ],
           "violations": [],
+          "missing_allowed": [],
           "samples": [
-            "施耐德"
-          ]
+            "低压L1 低压区域/低压厂站/1#进线柜"
+          ],
+          "require_allowed_observed": true,
+          "pages": 1,
+          "rows_per_page": [
+            1
+          ],
+          "total_observed": 1
+        },
+        "covered": true
+      },
+      {
+        "id": "e-rows-subset",
+        "description": "组合筛选结果属于单条件结果子集，且相对全量发生变化",
+        "criterion": "machine",
+        "step_ids": [
+          "rows-subset-asset",
+          "rows-subset-full"
+        ],
+        "assertions": [
+          {
+            "kind": "rowSetCompare",
+            "expected": "行集合是步骤 asset-only-set 的子集",
+            "actual": "是子集",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row"
+          },
+          {
+            "kind": "rowSetCompare",
+            "expected": "行集合与步骤 baseline-rows 不同",
+            "actual": "不一致",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row"
+          }
+        ],
+        "readback": {
+          "selector": ".ant4-table tbody tr.ant4-table-row",
+          "row_count": 1,
+          "mode": "subset",
+          "pages": 1,
+          "rows_per_page": [
+            1
+          ],
+          "total_observed": 1
         },
         "covered": true
       }
     ],
     "expected_coverage": {
-      "total": 4,
-      "covered": 4,
+      "total": 5,
+      "covered": 5,
       "uncovered": []
     },
     "evidence_gaps": [],

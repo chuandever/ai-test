@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-07-manufacturer-model-filter-positive",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:12:38.306Z",
-  "finished_at": "2026-12-17T04:12:39.220Z",
+  "started_at": "2026-12-25T08:46:48.584Z",
+  "finished_at": "2026-12-25T08:46:50.376Z",
   "status": "passed",
   "state": {
     "value": "unknown",
@@ -11,22 +11,22 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "cc3910c6af46f18b0bc0c7300c32e53e891c4c499279143a2ae0145b5340e3ed"
+    "value": "1de6b9ec22e19e661cd576be927d130e1ac56c65093fb5cb84574f39f1649d07"
   },
   "summary": {
-    "total": 9,
-    "passed": 9,
+    "total": 14,
+    "passed": 14,
     "failed": 0,
     "blocked": 0,
     "unverified": 0,
@@ -44,13 +44,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:38.306Z",
-      "duration_ms": 531,
+      "started_at": "2026-12-25T08:46:48.584Z",
+      "duration_ms": 533,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:43313/aging"
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,38 +58,68 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:38.837Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:46:49.117Z",
+      "duration_ms": 26,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "count",
           "expected": "不少于 1",
-          "actual": "5",
+          "actual": "10",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
-          "elapsed_ms": 23
+          "elapsed_ms": 26
         }
       ],
       "evidence": [],
       "readback": {
-        "count": 5
+        "count": 10
       }
     },
     {
       "index": 3,
+      "id": "baseline-rows",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:49.143Z",
+      "duration_ms": 303,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCaptured",
+          "expected": "记录基线行集合",
+          "actual": "12 行",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 12,
+        "mode": "capture",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
+      }
+    },
+    {
+      "index": 4,
       "id": "vendor-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:38.861Z",
-      "duration_ms": 17,
+      "started_at": "2026-12-25T08:46:49.446Z",
+      "duration_ms": 267,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(5)",
       "assertions": [
         {
           "kind": "dataDistinct",
           "expected": "至少 2 个不同值",
-          "actual": "2 个（施耐德 / ABB）",
+          "actual": "3 个（施耐德 / ABB / 西门子）",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
         }
@@ -97,22 +127,29 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
-        "row_count": 5,
-        "distinct_count": 2,
+        "row_count": 12,
+        "distinct_count": 3,
         "samples": [
           "施耐德",
-          "ABB"
+          "ABB",
+          "西门子"
         ],
-        "data_gate": "not_distinct"
+        "data_gate": "not_distinct",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
       }
     },
     {
-      "index": 4,
+      "index": 5,
       "id": "model-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:38.878Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:46:49.713Z",
+      "duration_ms": 265,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(6)",
       "assertions": [
         {
@@ -126,22 +163,28 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)",
-        "row_count": 5,
+        "row_count": 12,
         "distinct_count": 2,
         "samples": [
           "Compact NSX",
           "iC65"
         ],
-        "data_gate": "not_distinct"
+        "data_gate": "not_distinct",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
       }
     },
     {
-      "index": 5,
+      "index": 6,
       "id": "select-vendor",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:38.881Z",
-      "duration_ms": 167,
+      "started_at": "2026-12-25T08:46:49.978Z",
+      "duration_ms": 169,
       "target": "select #vendor-trigger",
       "assertions": [],
       "evidence": [],
@@ -152,12 +195,12 @@
       }
     },
     {
-      "index": 6,
+      "index": 7,
       "id": "vendor-chip",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:39.048Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:46:50.147Z",
+      "duration_ms": 7,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -167,7 +210,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 6
         }
       ],
       "evidence": [],
@@ -176,12 +219,41 @@
       }
     },
     {
-      "index": 7,
+      "index": 8,
+      "id": "vendor-only-set",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:50.154Z",
+      "duration_ms": 9,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCaptured",
+          "expected": "记录基线行集合",
+          "actual": "6 行",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 6,
+        "mode": "capture",
+        "pages": 1,
+        "rows_per_page": [
+          6
+        ],
+        "total_observed": 6
+      }
+    },
+    {
+      "index": 9,
       "id": "select-model",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:39.051Z",
-      "duration_ms": 163,
+      "started_at": "2026-12-25T08:46:50.163Z",
+      "duration_ms": 164,
       "target": "select #model-trigger",
       "assertions": [],
       "evidence": [],
@@ -192,12 +264,12 @@
       }
     },
     {
-      "index": 8,
+      "index": 10,
       "id": "filter-chips",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:39.214Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:46:50.327Z",
+      "duration_ms": 4,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -216,18 +288,73 @@
       }
     },
     {
-      "index": 9,
+      "index": 11,
+      "id": "rows-vendor",
+      "action": "assert_rows_in_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:50.332Z",
+      "duration_ms": 14,
+      "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowsInSet",
+          "expected": "每行取值属于勾选集（施耐德）",
+          "actual": "5 行全部命中",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
+        },
+        {
+          "kind": "rowsInSetCoverage",
+          "expected": "勾选值均出现在结果中（施耐德）",
+          "actual": "1 个勾选值均出现",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
+        "row_count": 5,
+        "allowed": [
+          "施耐德"
+        ],
+        "violations": [],
+        "missing_allowed": [],
+        "samples": [
+          "施耐德",
+          "施耐德",
+          "施耐德",
+          "施耐德",
+          "施耐德"
+        ],
+        "require_allowed_observed": true,
+        "pages": 1,
+        "rows_per_page": [
+          5
+        ],
+        "total_observed": 5
+      }
+    },
+    {
+      "index": 12,
       "id": "rows-model",
       "action": "assert_rows_in_set",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:39.217Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:46:50.346Z",
+      "duration_ms": 11,
       "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "rowsInSet",
           "expected": "每行取值属于勾选集（Compact NSX）",
           "actual": "5 行全部命中",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)"
+        },
+        {
+          "kind": "rowsInSetCoverage",
+          "expected": "勾选值均出现在结果中（Compact NSX）",
+          "actual": "1 个勾选值均出现",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)"
         }
@@ -240,13 +367,78 @@
           "Compact NSX"
         ],
         "violations": [],
+        "missing_allowed": [],
         "samples": [
           "Compact NSX",
           "Compact NSX",
           "Compact NSX",
           "Compact NSX",
           "Compact NSX"
-        ]
+        ],
+        "require_allowed_observed": true,
+        "pages": 1,
+        "rows_per_page": [
+          5
+        ],
+        "total_observed": 5
+      }
+    },
+    {
+      "index": 13,
+      "id": "rows-subset-vendor",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:50.357Z",
+      "duration_ms": 10,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCompare",
+          "expected": "行集合是步骤 vendor-only-set 的子集",
+          "actual": "是子集",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 5,
+        "mode": "subset",
+        "pages": 1,
+        "rows_per_page": [
+          5
+        ],
+        "total_observed": 5
+      }
+    },
+    {
+      "index": 14,
+      "id": "rows-subset-full",
+      "action": "assert_row_set",
+      "status": "passed",
+      "started_at": "2026-12-25T08:46:50.367Z",
+      "duration_ms": 9,
+      "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
+      "assertions": [
+        {
+          "kind": "rowSetCompare",
+          "expected": "行集合与步骤 baseline-rows 不同",
+          "actual": "不一致",
+          "passed": true,
+          "selector": ".ant4-table tbody tr.ant4-table-row"
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "selector": ".ant4-table tbody tr.ant4-table-row",
+        "row_count": 5,
+        "mode": "different",
+        "pages": 1,
+        "rows_per_page": [
+          5
+        ],
+        "total_observed": 5
       }
     }
   ],
@@ -261,7 +453,7 @@
   "audit_file": "",
   "verification": {
     "mode": "strict",
-    "expected_items_declared": 4,
+    "expected_items_declared": 5,
     "expected_items": [
       {
         "id": "e-vendor-distinct",
@@ -274,20 +466,27 @@
           {
             "kind": "dataDistinct",
             "expected": "至少 2 个不同值",
-            "actual": "2 个（施耐德 / ABB）",
+            "actual": "3 个（施耐德 / ABB / 西门子）",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
           }
         ],
         "readback": {
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
-          "row_count": 5,
-          "distinct_count": 2,
+          "row_count": 12,
+          "distinct_count": 3,
           "samples": [
             "施耐德",
-            "ABB"
+            "ABB",
+            "西门子"
           ],
-          "data_gate": "not_distinct"
+          "data_gate": "not_distinct",
+          "pages": 2,
+          "rows_per_page": [
+            10,
+            2
+          ],
+          "total_observed": 12
         },
         "covered": true
       },
@@ -309,13 +508,19 @@
         ],
         "readback": {
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)",
-          "row_count": 5,
+          "row_count": 12,
           "distinct_count": 2,
           "samples": [
             "Compact NSX",
             "iC65"
           ],
-          "data_gate": "not_distinct"
+          "data_gate": "not_distinct",
+          "pages": 2,
+          "rows_per_page": [
+            10,
+            2
+          ],
+          "total_observed": 12
         },
         "covered": true
       },
@@ -335,7 +540,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 3
+            "elapsed_ms": 6
           },
           {
             "kind": "count",
@@ -353,42 +558,107 @@
         "covered": true
       },
       {
-        "id": "e-rows-model",
-        "description": "筛选后每一行的型号都属于型号勾选集",
+        "id": "e-rows-conjunction",
+        "description": "筛选后每一行同时满足生产厂家属于勾选集且断路器型号属于勾选集",
         "criterion": "machine",
         "step_ids": [
+          "rows-vendor",
           "rows-model"
         ],
         "assertions": [
+          {
+            "kind": "rowsInSet",
+            "expected": "每行取值属于勾选集（施耐德）",
+            "actual": "5 行全部命中",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
+          },
+          {
+            "kind": "rowsInSetCoverage",
+            "expected": "勾选值均出现在结果中（施耐德）",
+            "actual": "1 个勾选值均出现",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)"
+          },
           {
             "kind": "rowsInSet",
             "expected": "每行取值属于勾选集（Compact NSX）",
             "actual": "5 行全部命中",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)"
+          },
+          {
+            "kind": "rowsInSetCoverage",
+            "expected": "勾选值均出现在结果中（Compact NSX）",
+            "actual": "1 个勾选值均出现",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)"
           }
         ],
         "readback": {
-          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(6)",
+          "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(5)",
           "row_count": 5,
           "allowed": [
-            "Compact NSX"
+            "施耐德"
           ],
           "violations": [],
+          "missing_allowed": [],
           "samples": [
-            "Compact NSX",
-            "Compact NSX",
-            "Compact NSX",
-            "Compact NSX",
-            "Compact NSX"
-          ]
+            "施耐德",
+            "施耐德",
+            "施耐德",
+            "施耐德",
+            "施耐德"
+          ],
+          "require_allowed_observed": true,
+          "pages": 1,
+          "rows_per_page": [
+            5
+          ],
+          "total_observed": 5
+        },
+        "covered": true
+      },
+      {
+        "id": "e-rows-subset",
+        "description": "组合筛选结果属于单条件结果子集，且相对全量发生变化",
+        "criterion": "machine",
+        "step_ids": [
+          "rows-subset-vendor",
+          "rows-subset-full"
+        ],
+        "assertions": [
+          {
+            "kind": "rowSetCompare",
+            "expected": "行集合是步骤 vendor-only-set 的子集",
+            "actual": "是子集",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row"
+          },
+          {
+            "kind": "rowSetCompare",
+            "expected": "行集合与步骤 baseline-rows 不同",
+            "actual": "不一致",
+            "passed": true,
+            "selector": ".ant4-table tbody tr.ant4-table-row"
+          }
+        ],
+        "readback": {
+          "selector": ".ant4-table tbody tr.ant4-table-row",
+          "row_count": 5,
+          "mode": "subset",
+          "pages": 1,
+          "rows_per_page": [
+            5
+          ],
+          "total_observed": 5
         },
         "covered": true
       }
     ],
     "expected_coverage": {
-      "total": 4,
-      "covered": 4,
+      "total": 5,
+      "covered": 5,
       "uncovered": []
     },
     "evidence_gaps": [],

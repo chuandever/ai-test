@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-10-filter-reset-reset-blocked",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:12:42.883Z",
-  "finished_at": "2026-12-17T04:12:43.697Z",
+  "started_at": "2026-12-25T08:47:00.907Z",
+  "finished_at": "2026-12-25T08:47:01.727Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,25 +11,25 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "b45b6f36da6b9c8f8e532c6aca910abd22b77d620620f1a8d95d826fb35f32b9"
+    "value": "27ee0666eaabe58775f9101c56feea59ce158f54f3c1ea0d3f03e2993069e9eb"
   },
   "summary": {
     "total": 7,
     "passed": 6,
     "failed": 0,
     "blocked": 1,
-    "unverified": 0,
+    "unverified": 2,
     "blocked_by_category": {
       "tool": 1
     }
@@ -46,13 +46,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:42.883Z",
-      "duration_ms": 527,
+      "started_at": "2026-12-25T08:47:00.907Z",
+      "duration_ms": 531,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:43313/aging"
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -60,14 +60,14 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:43.410Z",
-      "duration_ms": 25,
+      "started_at": "2026-12-25T08:47:01.438Z",
+      "duration_ms": 24,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "count",
           "expected": "不少于 1",
-          "actual": "5",
+          "actual": "10",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
@@ -76,7 +76,7 @@
       ],
       "evidence": [],
       "readback": {
-        "count": 5
+        "count": 10
       }
     },
     {
@@ -84,14 +84,14 @@
       "id": "rows-baseline",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:43.435Z",
-      "duration_ms": 16,
+      "started_at": "2026-12-25T08:47:01.462Z",
+      "duration_ms": 17,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "rowSetCaptured",
           "expected": "记录基线行集合",
-          "actual": "5 行",
+          "actual": "10 行",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row"
         }
@@ -99,7 +99,7 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row",
-        "row_count": 5,
+        "row_count": 10,
         "mode": "capture"
       }
     },
@@ -108,8 +108,8 @@
       "id": "select-vendor",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:43.451Z",
-      "duration_ms": 180,
+      "started_at": "2026-12-25T08:47:01.479Z",
+      "duration_ms": 181,
       "target": "select #vendor-trigger",
       "assertions": [],
       "evidence": [],
@@ -124,8 +124,8 @@
       "id": "chips-before",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:43.631Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:47:01.660Z",
+      "duration_ms": 5,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -135,7 +135,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 4
         }
       ],
       "evidence": [],
@@ -148,14 +148,14 @@
       "id": "rows-filtered",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-17T04:12:43.635Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:47:01.665Z",
+      "duration_ms": 4,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "rowSetCaptured",
           "expected": "记录基线行集合",
-          "actual": "5 行",
+          "actual": "6 行",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row"
         }
@@ -163,7 +163,7 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row",
-        "row_count": 5,
+        "row_count": 6,
         "mode": "capture"
       }
     },
@@ -172,7 +172,7 @@
       "id": "click-reset",
       "action": "click",
       "status": "blocked",
-      "started_at": "2026-12-17T04:12:43.641Z",
+      "started_at": "2026-12-25T08:47:01.673Z",
       "duration_ms": 0,
       "target": "click .poae-table__header-reset",
       "assertions": [],
@@ -180,7 +180,7 @@
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-10-filter-reset-reset-blocked/evidence/failure-click-reset.png",
-          "captured_at": "2026-12-17T04:12:43.641Z"
+          "captured_at": "2026-12-25T08:47:01.673Z"
         }
       ],
       "error": {
@@ -198,13 +198,6 @@
       "category": "tool",
       "reason_code": "write_guard",
       "message": "元素文案属于写操作，已拒绝点击：\"重置\""
-    },
-    {
-      "code": "blocked:tool",
-      "category": "tool",
-      "reason_code": "expected_item_uncovered",
-      "message": "expected_item_uncovered：预期项未被任何通过步骤的断言覆盖：e-reset-chips, e-reset-rows",
-      "hint": "补齐覆盖这些预期项的断言；回显或自动回读不能作为预期证据。"
     }
   ],
   "primary_blocker": {
@@ -214,15 +207,7 @@
     "reason_code": "write_guard",
     "message": "元素文案属于写操作，已拒绝点击：\"重置\""
   },
-  "secondary_blockers": [
-    {
-      "code": "blocked:tool",
-      "category": "tool",
-      "reason_code": "expected_item_uncovered",
-      "message": "expected_item_uncovered：预期项未被任何通过步骤的断言覆盖：e-reset-chips, e-reset-rows",
-      "hint": "补齐覆盖这些预期项的断言；回显或自动回读不能作为预期证据。"
-    }
-  ],
+  "secondary_blockers": [],
   "policy": {
     "session_patterns": [],
     "auth_post_patterns": [],
@@ -249,7 +234,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 3
+            "elapsed_ms": 4
           }
         ],
         "readback": {
@@ -290,7 +275,11 @@
     },
     "evidence_gaps": [],
     "warnings": [],
-    "forced_status": false
+    "forced_status": false,
+    "unverified": [
+      "e-reset-chips",
+      "e-reset-rows"
+    ]
   },
   "failure_policy": "stop"
 }

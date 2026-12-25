@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-08-asset-manufacturer-filter
 title: tc-08 资产名称 + 生产厂家组合筛选
-description: 依据 T-R3-08；资产名称先确认区分力，生产厂家无区分力时以 data_not_distinct 收口。
+description: 资产名称与生产厂家分别确认区分力，依次勾选后核对 chips 回读、逐行同时满足资产∈A 且 厂家∈B，且组合结果属于单条件结果的子集并相对全量发生变化。
 read_only: true
 expected_items:
   - id: e-asset-distinct
@@ -16,10 +16,14 @@ expected_items:
     description: 组合筛选后出现 2 个筛选 chip
     criterion: machine
     step_ids: [asset-chip, filter-chips]
-  - id: e-rows-vendor
-    description: 筛选后每一行的生产厂家都属于勾选集
+  - id: e-rows-conjunction
+    description: 筛选后每一行同时满足资产名称属于勾选集且生产厂家属于勾选集
     criterion: machine
-    step_ids: [rows-vendor]
+    step_ids: [rows-asset, rows-vendor]
+  - id: e-rows-subset
+    description: 组合筛选结果属于单条件结果子集，且相对全量发生变化
+    criterion: machine
+    step_ids: [rows-subset-asset, rows-subset-full]
 steps:
   - id: open-aging
     action: goto
@@ -28,16 +32,32 @@ steps:
     action: expect_count
     selector: .ant4-table tbody tr.ant4-table-row
     min: 1
+  - id: baseline-rows
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: asset-distinct
     action: assert_data_distinct
     selector: .ant4-table tbody tr.ant4-table-row td:nth-child(4)
     min_distinct: 2
     data_gate: not_distinct
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: vendor-distinct
     action: assert_data_distinct
     selector: .ant4-table tbody tr.ant4-table-row td:nth-child(5)
     min_distinct: 2
     data_gate: not_distinct
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: select-asset
     action: select
     selector: '#asset-trigger'
@@ -47,6 +67,25 @@ steps:
     action: expect_count
     selector: .ant4-select-selection-item
     min: 1
+  - id: asset-only-rows
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(4)
+    allowed:
+      - 低压L1 低压区域/低压厂站/1#进线柜
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: asset-only-set
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: select-vendor
     action: select
     selector: '#vendor-trigger'
@@ -57,9 +96,43 @@ steps:
     action: expect_count
     selector: .ant4-select-selection-item
     min: 2
+  - id: rows-asset
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(4)
+    allowed:
+      - 低压L1 低压区域/低压厂站/1#进线柜
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: rows-vendor
     action: assert_rows_in_set
     selector: .ant4-table tbody tr.ant4-table-row
     cell_selector: td:nth-child(5)
     allowed:
       - 施耐德
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: rows-subset-asset
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: asset-only-set
+    mode: subset
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: rows-subset-full
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: baseline-rows
+    mode: different
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text

@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-17-correction-input
 title: tc-17 寿命修正输入框：默认 0、箭头、手动输入、0/100 边界、失焦钳制
-description: 依据 T-R3-17；边界一律用点击后取值不变证明，不用 disabled 样式代替。
+description: 默认 0；上下箭头可增减；清空后逐键键入；0 与 100 两端点击后取值不变，失焦钳制边界值。
 read_only: true
 expected_items:
   - id: e-default-zero
@@ -12,6 +12,10 @@ expected_items:
     description: 0 时点击上箭头数值变为 1
     criterion: machine
     step_ids: [after-up]
+  - id: e-arrow-down
+    description: 1 时点击下箭头数值变为 0
+    criterion: machine
+    step_ids: [after-down]
   - id: e-down-at-zero
     description: 0 时点击下箭头后取值仍为 0
     criterion: machine
@@ -79,6 +83,13 @@ steps:
     action: expect_value
     selector: '#rate'
     equals: '1'
+  - id: click-down-at-one
+    action: click
+    selector: .ant4-input-number-handler-down
+  - id: after-down
+    action: expect_value
+    selector: '#rate'
+    equals: '0'
   - id: clear-input
     action: fill
     selector: '#rate'

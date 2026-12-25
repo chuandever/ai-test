@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-07-manufacturer-model-filter
 title: tc-07 生产厂家 + 断路器型号组合筛选
-description: 依据 T-R3-07；两列分别确认区分力，勾选后逐行核对两列取值。
+description: 两列分别确认区分力，依次勾选厂家与型号；核对 chips 回读、逐行同时满足厂家∈A 且 型号∈B，且组合结果属于单条件结果的子集并相对全量发生变化。
 read_only: true
 expected_items:
   - id: e-vendor-distinct
@@ -16,10 +16,14 @@ expected_items:
     description: 依次勾选后共出现 2 个筛选 chip
     criterion: machine
     step_ids: [vendor-chip, filter-chips]
-  - id: e-rows-model
-    description: 筛选后每一行的型号都属于型号勾选集
+  - id: e-rows-conjunction
+    description: 筛选后每一行同时满足生产厂家属于勾选集且断路器型号属于勾选集
     criterion: machine
-    step_ids: [rows-model]
+    step_ids: [rows-vendor, rows-model]
+  - id: e-rows-subset
+    description: 组合筛选结果属于单条件结果子集，且相对全量发生变化
+    criterion: machine
+    step_ids: [rows-subset-vendor, rows-subset-full]
 steps:
   - id: open-aging
     action: goto
@@ -28,16 +32,32 @@ steps:
     action: expect_count
     selector: .ant4-table tbody tr.ant4-table-row
     min: 1
+  - id: baseline-rows
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: vendor-distinct
     action: assert_data_distinct
     selector: .ant4-table tbody tr.ant4-table-row td:nth-child(5)
     min_distinct: 2
     data_gate: not_distinct
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: model-distinct
     action: assert_data_distinct
     selector: .ant4-table tbody tr.ant4-table-row td:nth-child(6)
     min_distinct: 2
     data_gate: not_distinct
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: select-vendor
     action: select
     selector: '#vendor-trigger'
@@ -48,6 +68,14 @@ steps:
     action: expect_count
     selector: .ant4-select-selection-item
     min: 1
+  - id: vendor-only-set
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: select-model
     action: select
     selector: '#model-trigger'
@@ -58,9 +86,43 @@ steps:
     action: expect_count
     selector: .ant4-select-selection-item
     min: 2
+  - id: rows-vendor
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(5)
+    allowed:
+      - 施耐德
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: rows-model
     action: assert_rows_in_set
     selector: .ant4-table tbody tr.ant4-table-row
     cell_selector: td:nth-child(6)
     allowed:
       - Compact NSX
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: rows-subset-vendor
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: vendor-only-set
+    mode: subset
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: rows-subset-full
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: baseline-rows
+    mode: different
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text

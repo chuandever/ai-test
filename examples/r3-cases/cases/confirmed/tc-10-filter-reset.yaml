@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-10-filter-reset
 title: tc-10 筛选后点击重置清空筛选并恢复全量
-description: 依据 T-R3-10；先建立筛选态并记录基线行集合，重置后 chips 清空且行集合与基线一致。
+description: 先建立筛选态并记录基线行集合，重置后 chips 清空且行集合与基线一致。
 read_only: true
 expected_items:
   - id: e-precondition

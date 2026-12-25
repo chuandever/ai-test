@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-19-health-report-out-of-phase-write",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:12:49.460Z",
-  "finished_at": "2026-12-17T04:12:49.460Z",
+  "started_at": "2026-12-25T08:47:07.731Z",
+  "finished_at": "2026-12-25T08:47:07.732Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "1c73e0968aab96cdf7c8f1be5873ce32e8191a2eca0138c86c030c655024407c"
+    "value": "da5495c60624ce7941c54f89757513c85b65a525e596d8f6eb89facce46a8ea9"
   },
   "summary": {
     "total": 1,
@@ -47,7 +47,7 @@
       "id": "preflight",
       "action": "preflight",
       "status": "blocked",
-      "started_at": "2026-12-17T04:12:49.460Z",
+      "started_at": "2026-12-25T08:47:07.731Z",
       "duration_ms": 0,
       "target": "preflight r3-tc-19-health-report",
       "assertions": [],

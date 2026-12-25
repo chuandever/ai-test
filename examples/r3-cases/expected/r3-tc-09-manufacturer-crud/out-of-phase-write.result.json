@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-09-manufacturer-crud-out-of-phase-write",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:12:42.581Z",
-  "finished_at": "2026-12-17T04:12:42.582Z",
+  "started_at": "2026-12-25T08:47:00.596Z",
+  "finished_at": "2026-12-25T08:47:00.597Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "83c0bc34fe7300762e5fa1b93242c24fef73f20d078c0066b8af116ec1de68d7"
+    "value": "624c2c1a3edf32911c4af5b9d1728986d4b9c95514f772a2f8df3cff78119d6e"
   },
   "summary": {
     "total": 1,
@@ -47,7 +47,7 @@
       "id": "preflight",
       "action": "preflight",
       "status": "blocked",
-      "started_at": "2026-12-17T04:12:42.581Z",
+      "started_at": "2026-12-25T08:47:00.596Z",
       "duration_ms": 0,
       "target": "preflight r3-tc-09-manufacturer-crud",
       "assertions": [],

@@ -1,21 +1,29 @@
 schema: aitest/case@1
 id: r3-tc-06-manufacturer-filter
 title: tc-06 生产厂家下拉多选筛选
-description: 依据 T-R3-06；先确认厂家列有区分力，再勾选并逐行核对取值属于勾选集。
+description: 先确认厂家列有区分力，再分别勾选 1 个及 2 个厂家；核对 chips 回读、逐行厂家取值属于勾选集、勾选值均出现在结果中，且结果相对全量发生变化。
 read_only: true
 expected_items:
   - id: e-vendor-distinct
     description: 生产厂家列至少有两个不同取值，筛选才具区分力
     criterion: machine
     step_ids: [vendor-distinct]
-  - id: e-chip-readback
-    description: 勾选后出现 1 个厂家筛选 chip
+  - id: e-chip-readback-one
+    description: 勾选 1 个厂家后出现 1 个厂家筛选 chip
     criterion: machine
-    step_ids: [vendor-chips]
-  - id: e-rows-vendor
-    description: 筛选后每一行的生产厂家都属于勾选集
+    step_ids: [vendor-chips-one]
+  - id: e-rows-vendor-one
+    description: 勾选 1 个厂家后每行厂家属于勾选集，且结果行集合相对全量发生变化
     criterion: machine
-    step_ids: [rows-vendor]
+    step_ids: [rows-vendor-one, rows-changed-one]
+  - id: e-chip-readback-two
+    description: 再勾选第 2 个厂家后共出现 2 个筛选 chip
+    criterion: machine
+    step_ids: [vendor-chips-two]
+  - id: e-rows-vendor-two
+    description: 勾选 2 个厂家后每行厂家属于勾选集、两个勾选值均出现在结果中，且结果行集合相对全量发生变化
+    criterion: machine
+    step_ids: [rows-vendor-two, rows-changed-two]
 steps:
   - id: open-aging
     action: goto
@@ -24,24 +32,81 @@ steps:
     action: expect_count
     selector: .ant4-table tbody tr.ant4-table-row
     min: 1
+  - id: baseline-rows
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: vendor-distinct
     action: assert_data_distinct
     selector: .ant4-table tbody tr.ant4-table-row td:nth-child(5)
     min_distinct: 2
     data_gate: not_distinct
-  - id: select-vendor
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: select-vendor-one
     action: select
     selector: '#vendor-trigger'
     values:
       - 施耐德
     option_selector: '[role="option"]'
-  - id: vendor-chips
+  - id: vendor-chips-one
     action: expect_count
     selector: .ant4-select-selection-item
     equals: 1
-  - id: rows-vendor
+  - id: rows-vendor-one
     action: assert_rows_in_set
     selector: .ant4-table tbody tr.ant4-table-row
     cell_selector: td:nth-child(5)
     allowed:
       - 施耐德
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: rows-changed-one
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: baseline-rows
+    mode: different
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: select-vendor-two
+    action: select
+    selector: '#vendor-trigger'
+    values:
+      - ABB
+    option_selector: '[role="option"]'
+  - id: vendor-chips-two
+    action: expect_count
+    selector: .ant4-select-selection-item
+    equals: 2
+  - id: rows-vendor-two
+    action: assert_rows_in_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    cell_selector: td:nth-child(5)
+    allowed:
+      - 施耐德
+      - ABB
+    require_allowed_observed: true
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
+  - id: rows-changed-two
+    action: assert_row_set
+    selector: .ant4-table tbody tr.ant4-table-row
+    compare_to: baseline-rows
+    mode: different
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text

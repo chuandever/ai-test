@@ -20,29 +20,160 @@ const caseDir = path.join(root, 'examples', 'r3-cases', 'cases', 'confirmed');
 const outputDir = path.join(root, 'examples', 'r3-cases', 'expected');
 
 const scenarios = [
-  { case: 'tc-01-aging-sort.yaml', name: 'default' },
-  { case: 'tc-03-confidence-sort.yaml', name: 'default' },
-  { case: 'tc-04-confidence-icons.yaml', name: 'all-tiers' },
-  { case: 'tc-04-confidence-icons.yaml', name: 'missing-tier', variant: 'tiers=2' },
-  { case: 'tc-05-aging-vs-asset-model.yaml', name: 'capability-missing' },
-  { case: 'tc-06-manufacturer-filter.yaml', name: 'positive' },
-  { case: 'tc-06-manufacturer-filter.yaml', name: 'single-vendor', variant: 'vendors=single' },
-  { case: 'tc-07-manufacturer-model-filter.yaml', name: 'positive' },
-  { case: 'tc-07-manufacturer-model-filter.yaml', name: 'single-model', variant: 'models=single' },
-  { case: 'tc-08-asset-manufacturer-filter.yaml', name: 'positive' },
-  { case: 'tc-08-asset-manufacturer-filter.yaml', name: 'single-vendor', variant: 'vendors=single' },
-  { case: 'tc-09-manufacturer-crud.yaml', name: 'out-of-phase-write' },
-  { case: 'tc-10-filter-reset.yaml', name: 'reset-blocked' },
-  { case: 'tc-10-filter-reset.yaml', name: 'reset-allowed', allowReset: true },
-  { case: 'tc-11-correction-button.yaml', name: 'default' },
-  { case: 'tc-12-theme-color.yaml', name: 'out-of-phase-write' },
-  { case: 'tc-14-correction-plus10.yaml', name: 'out-of-phase-write' },
-  { case: 'tc-15-correction-minus10.yaml', name: 'out-of-phase-write' },
-  { case: 'tc-16-cancel-correction.yaml', name: 'capability-missing' },
-  { case: 'tc-17-correction-input.yaml', name: 'default', env: { AITEST_USER: 'demo', AITEST_PASS: 'demo123' } },
-  { case: 'tc-18-over-limit.yaml', name: 'out-of-phase-write' },
-  { case: 'tc-19-health-report.yaml', name: 'out-of-phase-write' },
+  { case: 'tc-01-aging-sort.yaml', name: 'default', expect: { status: 'passed' } },
+  { case: 'tc-03-confidence-sort.yaml', name: 'default', expect: { status: 'passed' } },
+  {
+    case: 'tc-03-confidence-sort.yaml',
+    name: 'unknown-zero',
+    variant: 'unknown_label=0',
+    expect: { status: 'passed', unknownCount: 2 },
+  },
+  {
+    case: 'tc-03-confidence-sort.yaml',
+    name: 'unknown-blank',
+    variant: 'unknown_label=',
+    expect: { status: 'passed', unknownCount: 2 },
+  },
+  {
+    case: 'tc-04-confidence-icons.yaml',
+    name: 'all-tiers',
+    expect: { status: 'passed', iconKnownRowsMin: 3, iconUnknownRows: 2 },
+  },
+  {
+    case: 'tc-04-confidence-icons.yaml',
+    name: 'missing-tier',
+    variant: 'tiers=2',
+    expect: { status: 'blocked', reason: 'data_missing_tier', primaryCategory: 'data' },
+  },
+  {
+    case: 'tc-05-aging-vs-asset-model.yaml',
+    name: 'capability-missing',
+    expect: { status: 'blocked', reason: 'capability_missing:cross_source_compare' },
+  },
+  { case: 'tc-06-manufacturer-filter.yaml', name: 'positive', expect: { status: 'passed' } },
+  {
+    case: 'tc-06-manufacturer-filter.yaml',
+    name: 'single-vendor',
+    variant: 'vendors=single',
+    expect: { status: 'blocked', reason: 'data_not_distinct', primaryCategory: 'data' },
+  },
+  {
+    case: 'tc-06-manufacturer-filter.yaml',
+    name: 'multi-select-bug',
+    variant: 'multi_bug=1',
+    expect: { status: 'failed', failedAssertionKind: 'rowsInSetCoverage' },
+  },
+  { case: 'tc-07-manufacturer-model-filter.yaml', name: 'positive', expect: { status: 'passed' } },
+  {
+    case: 'tc-07-manufacturer-model-filter.yaml',
+    name: 'single-model',
+    variant: 'models=single',
+    expect: { status: 'blocked', reason: 'data_not_distinct', primaryCategory: 'data' },
+  },
+  {
+    case: 'tc-07-manufacturer-model-filter.yaml',
+    name: 'model-filter-ignored',
+    variant: 'ignore_model=1',
+    expect: { status: 'failed', failedAssertionKind: 'rowsInSet' },
+  },
+  { case: 'tc-08-asset-manufacturer-filter.yaml', name: 'positive', expect: { status: 'passed' } },
+  {
+    case: 'tc-08-asset-manufacturer-filter.yaml',
+    name: 'single-vendor',
+    variant: 'vendors=single',
+    expect: { status: 'blocked', reason: 'data_not_distinct', primaryCategory: 'data' },
+  },
+  {
+    case: 'tc-08-asset-manufacturer-filter.yaml',
+    name: 'cascade-not-applied',
+    variant: 'cascade_bug=1',
+    expect: { status: 'failed', failedAssertionKind: 'rowsInSet' },
+  },
+  { case: 'tc-09-manufacturer-crud.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
+  { case: 'tc-10-filter-reset.yaml', name: 'reset-blocked', expect: { status: 'blocked' } },
+  { case: 'tc-10-filter-reset.yaml', name: 'reset-allowed', allowReset: true, expect: { status: 'passed' } },
+  { case: 'tc-11-correction-button.yaml', name: 'default', expect: { status: 'passed' } },
+  { case: 'tc-12-theme-color.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
+  { case: 'tc-14-correction-plus10.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
+  { case: 'tc-15-correction-minus10.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
+  { case: 'tc-16-cancel-correction.yaml', name: 'capability-missing', expect: { status: 'blocked', reason: 'capability_missing:temporal_compare' } },
+  { case: 'tc-17-correction-input.yaml', name: 'default', env: { AITEST_USER: 'demo', AITEST_PASS: 'demo123' }, expect: { status: 'passed' } },
+  { case: 'tc-18-over-limit.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
+  { case: 'tc-19-health-report.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
 ];
+
+/** 校验夹具结果语义，避免“判决字段对了但断言实际是空转”的假通过混入。 */
+function validateScenario(result, scenario) {
+  const issues = [];
+  const expect = scenario.expect ?? {};
+  if (expect.status && result.status !== expect.status) {
+    issues.push(`status 应为 ${expect.status}，实际 ${result.status}`);
+  }
+  const reason = result.blockers[0]?.reason_code ?? result.primary_blocker?.reason_code;
+  if (expect.reason && reason !== expect.reason) {
+    issues.push(`reason_code 应为 ${expect.reason}，实际 ${reason ?? '-'}`);
+  }
+  if (expect.primaryCategory) {
+    const primary = result.primary_blocker;
+    if (!primary || primary.category !== expect.primaryCategory) {
+      issues.push(`primary_blocker.category 应为 ${expect.primaryCategory}，实际 ${primary?.category ?? '-'}`);
+    }
+    if (result.summary?.blocked_by_category?.data !== 1) {
+      issues.push(`blocked_by_category.data 应为 1，实际 ${JSON.stringify(result.summary?.blocked_by_category)}`);
+    }
+  }
+  if (expect.unknownCount !== undefined) {
+    for (const id of ['s1-asc', 's2-desc', 's3-asc']) {
+      const step = result.steps.find((item) => item.id === id);
+      const unknowns = step?.readback?.unknowns;
+      if (!unknowns || unknowns.count !== expect.unknownCount) {
+        issues.push(`${id} 未知档条数应为 ${expect.unknownCount}，实际 ${unknowns?.count ?? '-'}`);
+      }
+      if (!step?.readback?.aria_sort) {
+        issues.push(`${id} 未记录 aria_sort`);
+      }
+      if (!step?.readback?.url_sort_params?.sortField) {
+        issues.push(`${id} 未记录 URL 排序参数`);
+      }
+    }
+  }
+  if (scenario.case.startsWith('tc-01')) {
+    const step = result.steps.find((item) => item.id === 's1-default');
+    if (!step?.readback?.aria_sort || !step?.readback?.url_sort_params?.sortField) {
+      issues.push('tc-01 S1 未记录排序证据（aria-sort / URL 排序参数）');
+    }
+  }
+  if (expect.iconKnownRowsMin !== undefined || expect.iconUnknownRows !== undefined) {
+    const step = result.steps.find((item) => item.id === 'icon-segments');
+    const readback = step?.readback;
+    if (!readback) {
+      issues.push('icon-segments 步骤缺少 readback');
+    } else {
+      if ((readback.known_rows ?? 0) < (expect.iconKnownRowsMin ?? 0)) {
+        issues.push(`icon-segments 已知档行数应 ≥ ${expect.iconKnownRowsMin}，实际 ${readback.known_rows}`);
+      }
+      if (expect.iconUnknownRows !== undefined && (readback.unknown_rows?.length ?? 0) !== expect.iconUnknownRows) {
+        issues.push(`icon-segments 未知档行数应为 ${expect.iconUnknownRows}，实际 ${readback.unknown_rows?.length ?? 0}`);
+      }
+      if ((readback.missing_tiers ?? []).length > 0) {
+        issues.push(`icon-segments 缺少档位：${readback.missing_tiers.join('/')}`);
+      }
+      const emptyLabels = (readback.rows ?? []).filter((row) => !row.label).length;
+      if (emptyLabels > 0) {
+        issues.push(`icon-segments 仍有 ${emptyLabels} 行档位文案为空`);
+      }
+    }
+  }
+  if (expect.failedAssertionKind) {
+    const failed = result.steps
+      .flatMap((step) => step.assertions ?? [])
+      .filter((assertion) => !assertion.passed);
+    if (!failed.some((assertion) => assertion.kind === expect.failedAssertionKind)) {
+      issues.push(`未找到失败的断言 ${expect.failedAssertionKind}（实际：${failed.map((a) => a.kind).join(', ') || '无'}）`);
+    }
+  }
+  return issues;
+}
 
 function patchPolicy(projectDir, allowReset) {
   if (!allowReset) {
@@ -110,6 +241,10 @@ async function runOne(stub, baseUrl, scenario) {
     console.log(
       `${definition.id.padEnd(32)} ${scenario.name.padEnd(20)} ${result.status.padEnd(8)} ${reason} (${summary.passed}/${summary.total})`,
     );
+    const issues = validateScenario(result, scenario);
+    if (issues.length > 0) {
+      throw new Error(`${definition.id}/${scenario.name} 语义校验失败：${issues.join('；')}`);
+    }
     return { id: definition.id, name: scenario.name, status: result.status, reason };
   } finally {
     await session.close();

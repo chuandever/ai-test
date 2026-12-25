@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-17T04:12:49.539Z",
-  "base_url": "http://127.0.0.1:43313",
+  "generated_at": "2026-12-25T08:47:07.815Z",
+  "base_url": "http://127.0.0.1:42083",
   "runs": [
     {
       "id": "r3-tc-01-aging-sort",
@@ -11,6 +11,18 @@
     {
       "id": "r3-tc-03-confidence-sort",
       "name": "default",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-03-confidence-sort",
+      "name": "unknown-zero",
+      "status": "passed",
+      "reason": "-"
+    },
+    {
+      "id": "r3-tc-03-confidence-sort",
+      "name": "unknown-blank",
       "status": "passed",
       "reason": "-"
     },
@@ -45,6 +57,12 @@
       "reason": "data_not_distinct"
     },
     {
+      "id": "r3-tc-06-manufacturer-filter",
+      "name": "multi-select-bug",
+      "status": "failed",
+      "reason": "-"
+    },
+    {
       "id": "r3-tc-07-manufacturer-model-filter",
       "name": "positive",
       "status": "passed",
@@ -57,6 +75,12 @@
       "reason": "data_not_distinct"
     },
     {
+      "id": "r3-tc-07-manufacturer-model-filter",
+      "name": "model-filter-ignored",
+      "status": "failed",
+      "reason": "-"
+    },
+    {
       "id": "r3-tc-08-asset-manufacturer-filter",
       "name": "positive",
       "status": "passed",
@@ -67,6 +91,12 @@
       "name": "single-vendor",
       "status": "blocked",
       "reason": "data_not_distinct"
+    },
+    {
+      "id": "r3-tc-08-asset-manufacturer-filter",
+      "name": "cascade-not-applied",
+      "status": "failed",
+      "reason": "-"
     },
     {
       "id": "r3-tc-09-manufacturer-crud",

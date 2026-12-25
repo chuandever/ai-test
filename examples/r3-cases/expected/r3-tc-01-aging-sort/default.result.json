@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-01-aging-sort-default",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:10:50.613Z",
-  "finished_at": "2026-12-17T04:10:52.127Z",
+  "started_at": "2026-12-25T08:46:21.807Z",
+  "finished_at": "2026-12-25T08:46:23.332Z",
   "status": "passed",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "9da979d469393686ab48de59023cea0a121ee0242605218dab45b4d7a0ad8eb6"
+    "value": "fa446578336251333f1674432ab63e20da73dcd8b8e1d6d5c957d1d92d4e2c9d"
   },
   "summary": {
     "total": 7,
@@ -36,7 +36,10 @@
     "id": "r3-tc-01-aging-sort",
     "title": "tc-01 老化列表默认按设备老化率降序、点击升序、再点降序",
     "file": "cases/confirmed/tc-01-aging-sort.yaml",
-    "read_only": true
+    "read_only": true,
+    "requires": [
+      "cell_series_read"
+    ]
   },
   "steps": [
     {
@@ -44,13 +47,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:50.615Z",
-      "duration_ms": 548,
+      "started_at": "2026-12-25T08:46:21.811Z",
+      "duration_ms": 553,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:43313/aging"
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,14 +61,14 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:51.164Z",
+      "started_at": "2026-12-25T08:46:22.364Z",
       "duration_ms": 31,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "count",
           "expected": "不少于 1",
-          "actual": "5",
+          "actual": "10",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
@@ -74,7 +77,7 @@
       ],
       "evidence": [],
       "readback": {
-        "count": 5
+        "count": 10
       }
     },
     {
@@ -82,8 +85,8 @@
       "id": "s1-default",
       "action": "assert_series_order",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:51.195Z",
-      "duration_ms": 301,
+      "started_at": "2026-12-25T08:46:22.395Z",
+      "duration_ms": 306,
       "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(3)",
       "assertions": [
         {
@@ -92,6 +95,13 @@
           "actual": "10 个已知值按 non-increasing 排列；空值 2 个，未知档 0 个",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(3)"
+        },
+        {
+          "kind": "seriesAriaSort",
+          "expected": "aria-sort=descending",
+          "actual": "aria-sort=descending",
+          "passed": true,
+          "selector": ".ant4-table thead th:nth-child(3)"
         }
       ],
       "evidence": [],
@@ -133,43 +143,43 @@
           },
           {
             "index": 6,
-            "page": 2,
+            "page": 1,
             "raw": "0.10",
             "value": 0.1
           },
           {
             "index": 7,
-            "page": 2,
+            "page": 1,
             "raw": "0.07",
             "value": 0.07
           },
           {
             "index": 8,
-            "page": 2,
+            "page": 1,
             "raw": "0.05",
             "value": 0.05
           },
           {
             "index": 9,
-            "page": 2,
+            "page": 1,
             "raw": "0.01",
             "value": 0.01
           },
           {
             "index": 10,
-            "page": 2,
+            "page": 1,
             "raw": "0.00",
             "value": 0
           },
           {
             "index": 11,
-            "page": 3,
+            "page": 2,
             "raw": "-",
             "kind": "null"
           },
           {
             "index": 12,
-            "page": 3,
+            "page": 2,
             "raw": "-",
             "kind": "null"
           }
@@ -187,14 +197,22 @@
           "count": 0,
           "positions": []
         },
-        "pages": 3,
+        "pages": 2,
         "rows_per_page": [
-          5,
-          5,
+          10,
           2
         ],
-        "page_size": 5,
-        "total_observed": 12
+        "page_size": 10,
+        "total_observed": 12,
+        "pagination_stop_reason": "done",
+        "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
+        "aria_sort": "descending",
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+        "url_sort_params": {
+          "sortField": "aging",
+          "ascByAging": "false"
+        },
+        "sort_evidence_present": true
       }
     },
     {
@@ -202,13 +220,13 @@
       "id": "click-aging-header",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:51.496Z",
-      "duration_ms": 23,
+      "started_at": "2026-12-25T08:46:22.701Z",
+      "duration_ms": 29,
       "target": "click .ant4-table thead th:nth-child(3)",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:43313/aging"
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=true"
       }
     },
     {
@@ -216,8 +234,8 @@
       "id": "s2-asc",
       "action": "assert_series_order",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:51.519Z",
-      "duration_ms": 291,
+      "started_at": "2026-12-25T08:46:22.730Z",
+      "duration_ms": 286,
       "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(3)",
       "assertions": [
         {
@@ -226,6 +244,13 @@
           "actual": "10 个已知值按 non-decreasing 排列；空值 2 个，未知档 0 个",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(3)"
+        },
+        {
+          "kind": "seriesAriaSort",
+          "expected": "aria-sort=ascending",
+          "actual": "aria-sort=ascending",
+          "passed": true,
+          "selector": ".ant4-table thead th:nth-child(3)"
         }
       ],
       "evidence": [],
@@ -267,43 +292,43 @@
           },
           {
             "index": 6,
-            "page": 2,
+            "page": 1,
             "raw": "0.13",
             "value": 0.13
           },
           {
             "index": 7,
-            "page": 2,
+            "page": 1,
             "raw": "0.15",
             "value": 0.15
           },
           {
             "index": 8,
-            "page": 2,
+            "page": 1,
             "raw": "0.20",
             "value": 0.2
           },
           {
             "index": 9,
-            "page": 2,
+            "page": 1,
             "raw": "0.25",
             "value": 0.25
           },
           {
             "index": 10,
-            "page": 2,
+            "page": 1,
             "raw": "0.28",
             "value": 0.28
           },
           {
             "index": 11,
-            "page": 3,
+            "page": 2,
             "raw": "-",
             "kind": "null"
           },
           {
             "index": 12,
-            "page": 3,
+            "page": 2,
             "raw": "-",
             "kind": "null"
           }
@@ -321,14 +346,22 @@
           "count": 0,
           "positions": []
         },
-        "pages": 3,
+        "pages": 2,
         "rows_per_page": [
-          5,
-          5,
+          10,
           2
         ],
-        "page_size": 5,
-        "total_observed": 12
+        "page_size": 10,
+        "total_observed": 12,
+        "pagination_stop_reason": "done",
+        "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
+        "aria_sort": "ascending",
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=true",
+        "url_sort_params": {
+          "sortField": "aging",
+          "ascByAging": "true"
+        },
+        "sort_evidence_present": true
       }
     },
     {
@@ -336,13 +369,13 @@
       "id": "click-aging-header-again",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:51.810Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:46:23.016Z",
+      "duration_ms": 30,
       "target": "click .ant4-table thead th:nth-child(3)",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:43313/aging"
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -350,8 +383,8 @@
       "id": "s3-desc",
       "action": "assert_series_order",
       "status": "passed",
-      "started_at": "2026-12-17T04:10:51.834Z",
-      "duration_ms": 292,
+      "started_at": "2026-12-25T08:46:23.046Z",
+      "duration_ms": 285,
       "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(3)",
       "assertions": [
         {
@@ -360,6 +393,13 @@
           "actual": "10 个已知值按 non-increasing 排列；空值 2 个，未知档 0 个",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(3)"
+        },
+        {
+          "kind": "seriesAriaSort",
+          "expected": "aria-sort=descending",
+          "actual": "aria-sort=descending",
+          "passed": true,
+          "selector": ".ant4-table thead th:nth-child(3)"
         }
       ],
       "evidence": [],
@@ -401,43 +441,43 @@
           },
           {
             "index": 6,
-            "page": 2,
+            "page": 1,
             "raw": "0.10",
             "value": 0.1
           },
           {
             "index": 7,
-            "page": 2,
+            "page": 1,
             "raw": "0.07",
             "value": 0.07
           },
           {
             "index": 8,
-            "page": 2,
+            "page": 1,
             "raw": "0.05",
             "value": 0.05
           },
           {
             "index": 9,
-            "page": 2,
+            "page": 1,
             "raw": "0.01",
             "value": 0.01
           },
           {
             "index": 10,
-            "page": 2,
+            "page": 1,
             "raw": "0.00",
             "value": 0
           },
           {
             "index": 11,
-            "page": 3,
+            "page": 2,
             "raw": "-",
             "kind": "null"
           },
           {
             "index": 12,
-            "page": 3,
+            "page": 2,
             "raw": "-",
             "kind": "null"
           }
@@ -455,14 +495,22 @@
           "count": 0,
           "positions": []
         },
-        "pages": 3,
+        "pages": 2,
         "rows_per_page": [
-          5,
-          5,
+          10,
           2
         ],
-        "page_size": 5,
-        "total_observed": 12
+        "page_size": 10,
+        "total_observed": 12,
+        "pagination_stop_reason": "done",
+        "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
+        "aria_sort": "descending",
+        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+        "url_sort_params": {
+          "sortField": "aging",
+          "ascByAging": "false"
+        },
+        "sort_evidence_present": true
       }
     }
   ],
@@ -481,7 +529,7 @@
     "expected_items": [
       {
         "id": "e-s1-default-desc",
-        "description": "S1 首载态设备老化率列非递增，空值集中在序列末尾",
+        "description": "S1 首载态设备老化率列非递增，空值集中在序列末尾，且已采集排序参数或 aria-sort",
         "criterion": "machine",
         "step_ids": [
           "s1-default"
@@ -493,6 +541,13 @@
             "actual": "10 个已知值按 non-increasing 排列；空值 2 个，未知档 0 个",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(3)"
+          },
+          {
+            "kind": "seriesAriaSort",
+            "expected": "aria-sort=descending",
+            "actual": "aria-sort=descending",
+            "passed": true,
+            "selector": ".ant4-table thead th:nth-child(3)"
           }
         ],
         "readback": {
@@ -533,43 +588,43 @@
             },
             {
               "index": 6,
-              "page": 2,
+              "page": 1,
               "raw": "0.10",
               "value": 0.1
             },
             {
               "index": 7,
-              "page": 2,
+              "page": 1,
               "raw": "0.07",
               "value": 0.07
             },
             {
               "index": 8,
-              "page": 2,
+              "page": 1,
               "raw": "0.05",
               "value": 0.05
             },
             {
               "index": 9,
-              "page": 2,
+              "page": 1,
               "raw": "0.01",
               "value": 0.01
             },
             {
               "index": 10,
-              "page": 2,
+              "page": 1,
               "raw": "0.00",
               "value": 0
             },
             {
               "index": 11,
-              "page": 3,
+              "page": 2,
               "raw": "-",
               "kind": "null"
             },
             {
               "index": 12,
-              "page": 3,
+              "page": 2,
               "raw": "-",
               "kind": "null"
             }
@@ -587,14 +642,22 @@
             "count": 0,
             "positions": []
           },
-          "pages": 3,
+          "pages": 2,
           "rows_per_page": [
-            5,
-            5,
+            10,
             2
           ],
-          "page_size": 5,
-          "total_observed": 12
+          "page_size": 10,
+          "total_observed": 12,
+          "pagination_stop_reason": "done",
+          "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
+          "aria_sort": "descending",
+          "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+          "url_sort_params": {
+            "sortField": "aging",
+            "ascByAging": "false"
+          },
+          "sort_evidence_present": true
         },
         "covered": true
       },
@@ -612,6 +675,13 @@
             "actual": "10 个已知值按 non-decreasing 排列；空值 2 个，未知档 0 个",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(3)"
+          },
+          {
+            "kind": "seriesAriaSort",
+            "expected": "aria-sort=ascending",
+            "actual": "aria-sort=ascending",
+            "passed": true,
+            "selector": ".ant4-table thead th:nth-child(3)"
           }
         ],
         "readback": {
@@ -652,43 +722,43 @@
             },
             {
               "index": 6,
-              "page": 2,
+              "page": 1,
               "raw": "0.13",
               "value": 0.13
             },
             {
               "index": 7,
-              "page": 2,
+              "page": 1,
               "raw": "0.15",
               "value": 0.15
             },
             {
               "index": 8,
-              "page": 2,
+              "page": 1,
               "raw": "0.20",
               "value": 0.2
             },
             {
               "index": 9,
-              "page": 2,
+              "page": 1,
               "raw": "0.25",
               "value": 0.25
             },
             {
               "index": 10,
-              "page": 2,
+              "page": 1,
               "raw": "0.28",
               "value": 0.28
             },
             {
               "index": 11,
-              "page": 3,
+              "page": 2,
               "raw": "-",
               "kind": "null"
             },
             {
               "index": 12,
-              "page": 3,
+              "page": 2,
               "raw": "-",
               "kind": "null"
             }
@@ -706,14 +776,22 @@
             "count": 0,
             "positions": []
           },
-          "pages": 3,
+          "pages": 2,
           "rows_per_page": [
-            5,
-            5,
+            10,
             2
           ],
-          "page_size": 5,
-          "total_observed": 12
+          "page_size": 10,
+          "total_observed": 12,
+          "pagination_stop_reason": "done",
+          "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
+          "aria_sort": "ascending",
+          "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=true",
+          "url_sort_params": {
+            "sortField": "aging",
+            "ascByAging": "true"
+          },
+          "sort_evidence_present": true
         },
         "covered": true
       },
@@ -731,6 +809,13 @@
             "actual": "10 个已知值按 non-increasing 排列；空值 2 个，未知档 0 个",
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row td:nth-child(3)"
+          },
+          {
+            "kind": "seriesAriaSort",
+            "expected": "aria-sort=descending",
+            "actual": "aria-sort=descending",
+            "passed": true,
+            "selector": ".ant4-table thead th:nth-child(3)"
           }
         ],
         "readback": {
@@ -771,43 +856,43 @@
             },
             {
               "index": 6,
-              "page": 2,
+              "page": 1,
               "raw": "0.10",
               "value": 0.1
             },
             {
               "index": 7,
-              "page": 2,
+              "page": 1,
               "raw": "0.07",
               "value": 0.07
             },
             {
               "index": 8,
-              "page": 2,
+              "page": 1,
               "raw": "0.05",
               "value": 0.05
             },
             {
               "index": 9,
-              "page": 2,
+              "page": 1,
               "raw": "0.01",
               "value": 0.01
             },
             {
               "index": 10,
-              "page": 2,
+              "page": 1,
               "raw": "0.00",
               "value": 0
             },
             {
               "index": 11,
-              "page": 3,
+              "page": 2,
               "raw": "-",
               "kind": "null"
             },
             {
               "index": 12,
-              "page": 3,
+              "page": 2,
               "raw": "-",
               "kind": "null"
             }
@@ -825,14 +910,22 @@
             "count": 0,
             "positions": []
           },
-          "pages": 3,
+          "pages": 2,
           "rows_per_page": [
-            5,
-            5,
+            10,
             2
           ],
-          "page_size": 5,
-          "total_observed": 12
+          "page_size": 10,
+          "total_observed": 12,
+          "pagination_stop_reason": "done",
+          "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
+          "aria_sort": "descending",
+          "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+          "url_sort_params": {
+            "sortField": "aging",
+            "ascByAging": "false"
+          },
+          "sort_evidence_present": true
         },
         "covered": true
       }

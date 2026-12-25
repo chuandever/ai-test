@@ -1,11 +1,13 @@
 schema: aitest/case@1
 id: r3-tc-01-aging-sort
 title: tc-01 老化列表默认按设备老化率降序、点击升序、再点降序
-description: 依据 T-R3-01 / T-R3-v3；按 S1/S2/S3 三态读取整列序列，空值默认排末尾，跨页读取全部数据行。
+description: 按首载降序、第 1 次点击升序、第 2 次点击降序三态读取整列序列；空值默认排末尾，跨页读取全部数据行，并核对排序参数或 aria-sort 证据。
 read_only: true
+requires:
+  - cell_series_read
 expected_items:
   - id: e-s1-default-desc
-    description: S1 首载态设备老化率列非递增，空值集中在序列末尾
+    description: S1 首载态设备老化率列非递增，空值集中在序列末尾，且已采集排序参数或 aria-sort
     criterion: machine
     step_ids: [s1-default]
   - id: e-s2-click-asc
@@ -30,8 +32,12 @@ steps:
     order: non-increasing
     nulls: last
     unknown: exclude
-    page_size: 5
+    aria_sort_selector: .ant4-table thead th:nth-child(3)
+    aria_sort: descending
+    require_sort_evidence: true
+    page_size: 10
     next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
     total_selector: .ant4-pagination-total-text
   - id: click-aging-header
     action: click
@@ -42,8 +48,12 @@ steps:
     order: non-decreasing
     nulls: last
     unknown: exclude
-    page_size: 5
+    aria_sort_selector: .ant4-table thead th:nth-child(3)
+    aria_sort: ascending
+    require_sort_evidence: true
+    page_size: 10
     next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
     total_selector: .ant4-pagination-total-text
     compare_to: s1-default
     compare: reordered
@@ -56,8 +66,12 @@ steps:
     order: non-increasing
     nulls: last
     unknown: exclude
-    page_size: 5
+    aria_sort_selector: .ant4-table thead th:nth-child(3)
+    aria_sort: descending
+    require_sort_evidence: true
+    page_size: 10
     next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
     total_selector: .ant4-pagination-total-text
     compare_to: s1-default
     compare: same_multiset

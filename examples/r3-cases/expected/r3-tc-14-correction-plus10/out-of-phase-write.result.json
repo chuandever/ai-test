@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-14-correction-plus10-out-of-phase-write",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-17T04:12:47.058Z",
-  "finished_at": "2026-12-17T04:12:47.058Z",
+  "started_at": "2026-12-25T08:47:05.182Z",
+  "finished_at": "2026-12-25T08:47:05.182Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:43313"
+    "base_url": "http://127.0.0.1:42083"
   },
   "version": {
-    "tool": "0.5.3",
+    "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:43313"
+    "environment": "http://127.0.0.1:42083"
   },
-  "tool_version": "0.5.3",
+  "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "6ecf1bc1010bd201a3cb2b01fe282f24b72e7f698e184b4c48efff71a4017de8"
+    "value": "59abbcb4b13f95b4c01f8ea511d913758a136a828971ed01fc2c655a9d4f3efe"
   },
   "summary": {
     "total": 1,
@@ -47,7 +47,7 @@
       "id": "preflight",
       "action": "preflight",
       "status": "blocked",
-      "started_at": "2026-12-17T04:12:47.058Z",
+      "started_at": "2026-12-25T08:47:05.182Z",
       "duration_ms": 0,
       "target": "preflight r3-tc-14-correction-plus10",
       "assertions": [],

@@ -24,8 +24,8 @@
   .dropdown.open { display: block; }
   .dropdown [role=option] { padding: 4px 10px; cursor: pointer; }
   .dropdown [role=option].selected { background: #e6f4ff; }
-  .ant4-pagination-next { display: inline-block; padding: 2px 8px; border: 1px solid #ddd; cursor: pointer; }
-  .ant4-pagination-next.ant4-pagination-disabled { opacity: .4; cursor: default; }
+  .ant4-pagination-next, .ant4-pagination-prev { display: inline-block; padding: 2px 8px; border: 1px solid #ddd; cursor: pointer; }
+  .ant4-pagination-next.ant4-pagination-disabled, .ant4-pagination-prev.ant4-pagination-disabled { opacity: .4; cursor: default; }
 </style>
 </head>
 <body>
@@ -61,6 +61,7 @@
 </table>
 <div>
   <span class="ant4-pagination-total-text"></span>
+  <span class="ant4-pagination-prev">上一页</span>
   <span class="ant4-pagination-next">下一页</span>
 </div>
 
@@ -88,21 +89,25 @@
   const vendorsSingle = params.get('vendors') === 'single';
   const modelsSingle = params.get('models') === 'single';
   const tiersLimited = params.get('tiers') === '2';
-  const pageSize = Number(params.get('page_size') || 5);
+  const multiBug = params.get('multi_bug') === '1';
+  const ignoreModel = params.get('ignore_model') === '1';
+  const cascadeBug = params.get('cascade_bug') === '1';
+  const unknownLabel = params.has('unknown_label') ? params.get('unknown_label') : null;
+  const pageSize = Number(params.get('page_size') || 10);
 
   const seed = [
     ['0.28', '低压L1 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
     ['0.13', '低压L2 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
     ['0.01', '低压L3 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 2],
     ['0.00', '低压L4 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 2],
-    ['0.05', '低压L5 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 1],
-    ['0.07', '低压L6 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 1],
+    ['0.05', '低压L5 低压区域/低压厂站/1#进线柜', '施耐德', 'iC65', 1],
+    ['0.07', '低压L6 低压区域/低压厂站/1#进线柜', 'ABB', 'Compact NSX', 1],
     ['0.10', '低压L7 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
     ['0.15', '低压L8 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 2],
     ['0.20', '低压L9 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 1],
     ['0.25', '低压L10 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 3],
-    ['-', '低压L11 低压区域/低压厂站/1#进线柜', '施耐德', 'Compact NSX', 0],
-    ['-', '低压L12 低压区域/低压厂站/1#进线柜', 'ABB', 'iC65', 0],
+    ['-', '低压L11 低压区域/低压厂站/1#进线柜', '西门子', 'iC65', 0],
+    ['-', '低压L12 低压区域/低压厂站/1#进线柜', '西门子', 'Compact NSX', 0],
   ];
 
   let rows = seed.map((item, index) => ({
@@ -119,11 +124,13 @@
   let page = 1;
   const selected = new Set();
   const filters = { vendor: new Set(), model: new Set(), asset: new Set() };
+  const chipsState = { vendor: new Set(), model: new Set(), asset: new Set() };
   const tierLabel = { 3: '高', 2: '中', 1: '低', 0: '未标注' };
 
   const tbody = document.querySelector('tbody');
   const chips = document.getElementById('chips');
   const next = document.querySelector('.ant4-pagination-next');
+  const prev = document.querySelector('.ant4-pagination-prev');
   const total = document.querySelector('.ant4-pagination-total-text');
   const correction = document.querySelector('.aging-analyse__correction');
 
@@ -181,14 +188,30 @@
         '<td>' + row.model + '</td>' +
         '<td><span class="conf-icon">' +
         [0, 1, 2].map((index) => '<span class="seg' + (index < Math.min(row.level, 3) ? ' on' : '') + '"></span>').join('') +
-        '</span><span class="conf-label">' + (tierLabel[row.level] || '未标注') + '</span></td>' +
+        '</span><span class="conf-label">' + (row.level === 0 && unknownLabel !== null ? unknownLabel : (tierLabel[row.level] || '未标注')) + '</span></td>' +
         '<td>-</td>';
       tbody.appendChild(tr);
     }
     total.textContent = '共 ' + list.length + ' 条';
     next.classList.toggle('ant4-pagination-disabled', page >= pages);
     next.setAttribute('aria-disabled', page >= pages ? 'true' : 'false');
-    chips.innerHTML = [...filters.vendor, ...filters.model, ...filters.asset]
+    prev.classList.toggle('ant4-pagination-disabled', page <= 1);
+    prev.setAttribute('aria-disabled', page <= 1 ? 'true' : 'false');
+    const headers = document.querySelectorAll('.ant4-table thead th');
+    headers[2].setAttribute('aria-sort', agingDir ? (agingDir === 'desc' ? 'descending' : 'ascending') : 'none');
+    headers[6].setAttribute('aria-sort', confDir ? (confDir === 'asc' ? 'ascending' : 'descending') : 'none');
+    const sortUrl = new URL(location.href);
+    if (agingDir) {
+      sortUrl.searchParams.set('sortField', 'aging');
+      sortUrl.searchParams.set('ascByAging', agingDir === 'asc' ? 'true' : 'false');
+      sortUrl.searchParams.delete('ascByConfidence');
+    } else if (confDir) {
+      sortUrl.searchParams.set('sortField', 'confidence');
+      sortUrl.searchParams.set('ascByConfidence', confDir === 'asc' ? 'true' : 'false');
+      sortUrl.searchParams.delete('ascByAging');
+    }
+    history.replaceState(null, '', sortUrl.toString());
+    chips.innerHTML = [...chipsState.vendor, ...chipsState.model, ...chipsState.asset]
       .map((value) => '<span class="ant4-select-selection-item">' + value + '</span>')
       .join('');
     correction.disabled = selected.size === 0;
@@ -232,8 +255,15 @@
       const option = event.target.closest('[role=option]');
       if (!option) return;
       const value = option.dataset.value;
-      if (filters[trigger].has(value)) filters[trigger].delete(value); else filters[trigger].add(value);
+      if (chipsState[trigger].has(value)) chipsState[trigger].delete(value); else chipsState[trigger].add(value);
       option.classList.toggle('selected');
+      let applied = true;
+      if (trigger === 'vendor' && multiBug && filters.vendor.size >= 1 && !filters.vendor.has(value)) applied = false;
+      if (trigger === 'model' && ignoreModel) applied = false;
+      if (trigger === 'asset' && cascadeBug) applied = false;
+      if (applied) {
+        if (filters[trigger].has(value)) filters[trigger].delete(value); else filters[trigger].add(value);
+      }
       page = 1;
       render();
     });
@@ -243,6 +273,9 @@
     filters.vendor.clear();
     filters.model.clear();
     filters.asset.clear();
+    chipsState.vendor.clear();
+    chipsState.model.clear();
+    chipsState.asset.clear();
     selected.clear();
     for (const option of document.querySelectorAll('[role=option]')) option.classList.remove('selected');
     page = 1;
@@ -252,6 +285,11 @@
   next.addEventListener('click', () => {
     if (next.classList.contains('ant4-pagination-disabled')) return;
     page += 1;
+    render();
+  });
+  prev.addEventListener('click', () => {
+    if (prev.classList.contains('ant4-pagination-disabled')) return;
+    page -= 1;
     render();
   });
 

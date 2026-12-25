@@ -1,11 +1,14 @@
 schema: aitest/case@1
 id: r3-tc-04-confidence-icons
 title: tc-04 置信度图标：高 3 格、中 2 格、低 1 格，未知档单列
-description: 依据 T-R3-04；档位不足由数据门禁产出 data_missing_tier，图标格数逐行读取。
+description: 跨页读取置信度档位列与逐行图标格数；三档各至少 1 行，格数与档位严格对应，未知档单列不判，档位不足由数据门禁产出 data_missing_tier。
 read_only: true
+requires:
+  - cell_series_read
+  - icon_segment_read
 expected_items:
   - id: e-tiers-present
-    description: 置信度列同时存在高、中、低三个档位
+    description: 置信度列各行合计同时存在高、中、低三个档位，各至少 1 行
     criterion: machine
     step_ids: [three-tiers-present]
   - id: e-icon-segments
@@ -29,13 +32,22 @@ steps:
       - 高
       - 中
       - 低
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: icon-segments
     action: assert_row_pattern
     row_selector: .ant4-table tbody tr.ant4-table-row
     cell_selector: .conf-icon .seg.on
-    label_selector: .ant4-table tbody tr.ant4-table-row td:nth-child(7) .conf-label
+    label_selector: td:nth-child(7) .conf-label
     expected_tiers:
       高: 3
       中: 2
       低: 1
+    require_all_tiers: true
     unknown: exclude
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
