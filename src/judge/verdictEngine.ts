@@ -104,7 +104,11 @@ function blockedReasonFor(run: RunResult, blockers: readonly Blocker[]): Verdict
 function unverifiedReasonFor(
   expectedItems: readonly EvaluatedExpectedItem[],
   gatePassed: boolean,
+  requirementWithoutExpectations = false,
 ): VerdictReasonCode {
+  if (requirementWithoutExpectations) {
+    return 'expected_item_uncovered';
+  }
   const machineUnverified = expectedItems.filter(
     (item) => item.criterion === 'machine' && item.status === 'unverified',
   );
@@ -123,7 +127,7 @@ function unverifiedReasonFor(
   return 'evidence_insufficient';
 }
 
-function buildWarnings(input: JudgeInput, run: RunResult, status: Verdict['status'], gatePassed: boolean, gateCompleteness: number, required: number, present: number): string[] {
+function buildWarnings(input: JudgeInput, run: RunResult, status: Verdict['status'], gatePassed: boolean, gateCompleteness: number, required: number, present: number, requirementWithoutExpectations: boolean): string[] {
   const warnings = new Set<string>(input.warnings ?? []);
   if (status !== 'pass' && run.status !== 'passed') {
     warnings.add(`RunResult.status=${run.status}，不得判定为 pass`);
@@ -132,6 +136,9 @@ function buildWarnings(input: JudgeInput, run: RunResult, status: Verdict['statu
     warnings.add(
       `证据门禁未通过：required=${required}，present=${present}，completeness=${gateCompleteness}；不得判定为 pass`,
     );
+  }
+  if (requirementWithoutExpectations) {
+    warnings.add('需求驱动用例未声明 expected_items；不得判定为 pass');
   }
   return [...warnings];
 }
@@ -167,6 +174,11 @@ export function judgeCase(input: JudgeInput): Verdict {
       : []),
   ];
 
+  const caseRequirementIds = input.caseDefinition.requirement_ids ?? [];
+  const requirementIds =
+    caseRequirementIds.length > 0 ? caseRequirementIds : run.case?.requirement_ids ?? [];
+  const requirementWithoutExpectations =
+    requirementIds.length > 0 && expectedItems.length === 0;
   const failedItems = expectedItems.filter((item) => item.status === 'failed');
   const anyFailedAssertion =
     expectedItems.some((item) => item.assertions.some((assertion) => !assertion.passed)) ||
@@ -194,13 +206,22 @@ export function judgeCase(input: JudgeInput): Verdict {
     const allManualVerified = expectedItems
       .filter((item) => item.criterion === 'manual')
       .every((item) => item.status === 'verified');
-    const passReady = run.status === 'passed' && gate.passed && allMachineVerified && allManualVerified;
+    const passReady =
+      run.status === 'passed' &&
+      gate.passed &&
+      allMachineVerified &&
+      allManualVerified &&
+      !requirementWithoutExpectations;
     if (passReady) {
       status = 'pass';
       reasonCode = 'all_expected_items_verified';
     } else {
       status = 'unverified';
-      reasonCode = unverifiedReasonFor(expectedItems, gate.passed);
+      reasonCode = unverifiedReasonFor(
+        expectedItems,
+        gate.passed,
+        requirementWithoutExpectations,
+      );
     }
   }
 
@@ -216,6 +237,7 @@ export function judgeCase(input: JudgeInput): Verdict {
     gate.completeness,
     gate.required,
     gate.present,
+    requirementWithoutExpectations,
   );
 
   const verdict: Verdict = {

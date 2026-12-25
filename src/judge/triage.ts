@@ -1,4 +1,5 @@
-import { buildBrainRequest } from '../brain/contextBuilder.js';
+import { buildBrainRequest, prepareUntrustedMaterials } from '../brain/contextBuilder.js';
+import type { MaterialInput, MaterialLimits } from '../brain/contextBuilder.js';
 import { errorMessage } from '../core/errors.js';
 import { ATTRIBUTION_CATEGORIES, PROMPT_VERSION } from '../contracts/constants.js';
 import type {
@@ -45,6 +46,8 @@ export interface TriageOptions {
   systemModelRefs?: string[];
   historyLessons?: string[];
   evidenceRefs?: string[];
+  untrustedMaterials?: MaterialInput[];
+  materialLimits?: Partial<MaterialLimits>;
   language?: string;
   now?: Date;
   seed?: string;
@@ -217,9 +220,14 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
   }
   const evidenceRefs = collectEvidenceRefs(options);
   const context = buildTriageContext(options, evidenceRefs);
+  const preparedMaterials = prepareUntrustedMaterials(
+    options.untrustedMaterials ?? [],
+    options.materialLimits ?? {},
+  );
   const request = buildBrainRequest({
     task: 'triage',
     context,
+    untrusted_materials: preparedMaterials.materials,
     output: TRIAGE_OUTPUT_SPEC,
     prompt_version: options.promptVersion ?? PROMPT_VERSION,
     language: options.language ?? 'zh-CN',
@@ -312,6 +320,8 @@ export interface JudgeWithTriageInput extends JudgeInput {
   systemModelRefs?: string[];
   historyLessons?: string[];
   evidenceRefs?: string[];
+  untrustedMaterials?: MaterialInput[];
+  materialLimits?: Partial<MaterialLimits>;
   language?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -331,6 +341,10 @@ export async function judgeCaseWithTriage(
   const verdict = judgeCase(input);
   const caseSummary: TriageCaseSummary = {
     id: input.caseDefinition.id,
+    ...(input.caseDefinition.title ? { title: input.caseDefinition.title } : {}),
+    ...(input.caseDefinition.test_point_ids
+      ? { test_point_ids: input.caseDefinition.test_point_ids }
+      : {}),
     ...(input.caseDefinition.expected_items
       ? {
           expected_items: input.caseDefinition.expected_items.map((item) => ({
@@ -351,6 +365,8 @@ export async function judgeCaseWithTriage(
     systemModelRefs: input.systemModelRefs,
     historyLessons: input.historyLessons,
     evidenceRefs: input.evidenceRefs,
+    untrustedMaterials: input.untrustedMaterials,
+    materialLimits: input.materialLimits,
     language: input.language,
     timeoutMs: input.timeoutMs,
     signal: input.signal,

@@ -34,6 +34,7 @@ import {
 import { missingCaseCapabilities } from './capabilityOutlet.js';
 import { CleanupLedger, type CleanupLedgerSnapshot } from './cleanupLedger.js';
 import {
+  createRetryingCaseDriver,
   normalizeRetryPolicy,
   runWithRetries,
   shouldRetryCase,
@@ -109,17 +110,21 @@ export interface TaskExecutorOptions {
   cases: TaskCaseInput[];
   driver?: CaseDriver;
   createDriver?: (context: DriverFactoryContext) => CaseDriver | Promise<CaseDriver>;
+  /** 写用例的执行资源；其 driver 由调用方持有并负责释放；未提供时写用例按当前模式收口。 */
   writePlanFor?: (definition: TaskCaseDefinition, caseIndex: number) => WritePlanExecution | undefined;
   mode?: TaskExecutionMode;
   budget?: TaskBudget;
   retry?: Partial<RetryPolicy>;
   taskDir?: string;
   acquireWriteLock?: boolean;
+  /** 传给 runCase 的严格门禁；默认开启，显式传 false 才放宽为迁移模式。 */
   strictRun?: boolean;
   continueOnFailure?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: () => Date;
   ledgerFile?: string;
+  /** 释放由 createDriver 创建的只读驱动；未提供时尝试调用驱动的 close/dispose。 */
+  disposeDriver?: (driver: CaseDriver, context: DriverFactoryContext) => void | Promise<void>;
   onCaseExecuted?: (record: ExecutedCaseRecord) => void | Promise<void>;
 }
 
@@ -419,6 +424,29 @@ function makeRunId(now: Date, taskId: string, caseId: string, index: number): st
   return `${timestampId('case', now)}-${shortHash8(`${taskId}:${caseId}:${index}`)}`;
 }
 
+async function disposeOwnedDriver(
+  driver: CaseDriver,
+  context: DriverFactoryContext,
+  hook: TaskExecutorOptions['disposeDriver'],
+): Promise<void> {
+  try {
+    if (hook) {
+      await hook(driver, context);
+      return;
+    }
+    const candidate = driver as CaseDriver & { close?: () => unknown; dispose?: () => unknown };
+    if (typeof candidate.close === 'function') {
+      await candidate.close();
+      return;
+    }
+    if (typeof candidate.dispose === 'function') {
+      await candidate.dispose();
+    }
+  } catch {
+    // 驱动释放失败不应覆盖已完成的用例结果；资源由调用方兜底回收。
+  }
+}
+
 /**
  * 任务级执行编排：按用例路由到只读包装或写计划执行，统一做预算、重试、能力对账、
  * 清理账本与运行产物落盘。判定不在本层发生，执行结果交给判定引擎独立计算。
@@ -596,12 +624,12 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
         }
       } else {
         route = 'readonly';
-        const resolveDriver = async (): Promise<CaseDriver> => {
+        const resolveDriver = async (): Promise<{ driver: CaseDriver; owned: boolean }> => {
           if (options.createDriver) {
-            return options.createDriver(context);
+            return { driver: await options.createDriver(context), owned: true };
           }
           if (options.driver) {
-            return options.driver;
+            return { driver: options.driver, owned: false };
           }
           throw new AitestError('BLOCKED', '未提供只读执行驱动', {
             details: { category: 'environment', reason_code: 'browser_unavailable' },
@@ -609,18 +637,28 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
         };
         const outcome = await runWithRetries(
           async () => {
-            const driver = await resolveDriver();
-            return runCase({
-              project: options.project,
-              definition: item.definition as unknown as CaseDefinition,
-              caseFile: item.caseFile,
-              driver,
-              runId,
-              startedAt: nowIso(now()),
-              strict: options.strictRun === true,
-              continueOnFailure: options.continueOnFailure === true,
-              env: options.env,
-            });
+            const resolved = await resolveDriver();
+            try {
+              const driver =
+                retryPolicy.step_retries > 0
+                  ? createRetryingCaseDriver(resolved.driver, retryPolicy.step_retries)
+                  : resolved.driver;
+              return await runCase({
+                project: options.project,
+                definition: item.definition as unknown as CaseDefinition,
+                caseFile: item.caseFile,
+                driver,
+                runId,
+                startedAt: nowIso(now()),
+                strict: options.strictRun !== false,
+                continueOnFailure: options.continueOnFailure === true,
+                env: options.env,
+              });
+            } finally {
+              if (resolved.owned) {
+                await disposeOwnedDriver(resolved.driver, context, options.disposeDriver);
+              }
+            }
           },
           {
             retries: retryPolicy.case_retries,

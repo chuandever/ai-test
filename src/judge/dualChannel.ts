@@ -27,6 +27,13 @@ export function detectDualChannelConflicts(
   if (primary.status === 'unknown' || secondary.status === 'unknown') {
     return [];
   }
+  if (
+    primary.expected_item_id &&
+    secondary.expected_item_id &&
+    primary.expected_item_id !== secondary.expected_item_id
+  ) {
+    return [];
+  }
   if (primary.status === secondary.status) {
     return [];
   }

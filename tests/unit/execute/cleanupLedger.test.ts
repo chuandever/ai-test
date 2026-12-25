@@ -470,9 +470,144 @@ describe('汇入写计划运行结果', () => {
     expect(
       empty.recordRunResult(
         'tc-empty',
-        writeRun(writeInfo({ actions: [], cleanup: { ok: true, attempted: 0, records: [], residue: [] } })),
+        writeRun(
+          writeInfo({
+            writes: 0,
+            actions: [],
+            cleanup: { ok: true, attempted: 0, records: [], residue: [] },
+          }),
+        ),
       ),
     ).toEqual([]);
+  });
+
+  it('一笔清理失败不把同次运行中无需清理的不可逆动作误标为残留', () => {
+    const ledger = new CleanupLedger({ now: FIXED_NOW });
+    const entries = ledger.recordRunResult(
+      'tc-mixed',
+      writeRun(
+        writeInfo({
+          writes: 2,
+          actions: [
+            action({ step_id: 's1', operation: 'data.seed', readback: { passed: true, values: { handle: 'h1' } } }),
+            action({
+              step_id: 's2',
+              operation: 'data.delete',
+              destructive: true,
+              readback: { passed: true, values: {} },
+            }),
+          ],
+          cleanup: {
+            ok: false,
+            attempted: 1,
+            records: [cleanupRecord({ handle: 'h1', ok: false, message: 'DELETE 500', status: 500 })],
+            residue: [cleanupRecord({ handle: 'h1', ok: false, message: 'DELETE 500', residue: 'h1: 残留', status: 500 })],
+          },
+        }),
+      ),
+    );
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ operation: 'data.seed', residue: true, status: 'residue' });
+    expect(entries[1]).toMatchObject({
+      operation: 'data.delete',
+      residue: false,
+      status: 'applied',
+      cleanup: { attempted: false, ok: true, message: '不可逆操作无需清理' },
+    });
+    expect(ledger.residue()).toHaveLength(1);
+    expect(ledger.residue()[0]?.operation).toBe('data.seed');
+    expect(ledger.snapshot().totals.residue).toBe(1);
+  });
+
+  it('写动作未记入 actions 时按清理记录与 write.writes 对账补账', () => {
+    const cleaned = new CleanupLedger({ now: FIXED_NOW });
+    const cleanedEntries = cleaned.recordRunResult(
+      'tc-two-phase',
+      writeRun(
+        writeInfo({
+          writes: 1,
+          actions: [],
+          cleanup: {
+            ok: true,
+            attempted: 1,
+            records: [cleanupRecord({ handle: 'h1', ok: true })],
+            residue: [],
+          },
+        }),
+      ),
+    );
+    expect(cleanedEntries).toHaveLength(1);
+    expect(cleanedEntries[0]).toMatchObject({
+      case_id: 'tc-two-phase',
+      operation: 'items.create',
+      status: 'cleaned',
+      residue: false,
+      readback: { passed: false, message: '写动作未记录回读' },
+      cleanup: { attempted: true, ok: true, kind: 'cleanup' },
+    });
+    expect(cleaned.snapshot().totals).toMatchObject({ writes: 1, cleaned: 1, residue: 0 });
+
+    const failedCleanup = new CleanupLedger({ now: FIXED_NOW });
+    const failedEntries = failedCleanup.recordRunResult(
+      'tc-two-phase-fail',
+      writeRun(
+        writeInfo({
+          writes: 1,
+          actions: [],
+          cleanup: {
+            ok: false,
+            attempted: 1,
+            records: [cleanupRecord({ handle: 'h1', ok: false, message: 'DELETE 500', status: 500 })],
+            residue: [cleanupRecord({ handle: 'h1', ok: false, message: 'DELETE 500', residue: 'h1: 残留', status: 500 })],
+          },
+        }),
+      ),
+    );
+    expect(failedEntries).toHaveLength(1);
+    expect(failedEntries[0]).toMatchObject({
+      status: 'residue',
+      residue: true,
+      residue_reason: 'DELETE 500',
+    });
+
+    const unattributed = new CleanupLedger({ now: FIXED_NOW });
+    const unattributedEntries = unattributed.recordRunResult(
+      'tc-unattributed',
+      writeRun(
+        writeInfo({
+          writes: 2,
+          actions: [],
+          cleanup: { ok: true, attempted: 0, records: [], residue: [] },
+        }),
+      ),
+    );
+    expect(unattributedEntries).toHaveLength(2);
+    expect(unattributedEntries[0]).toMatchObject({
+      operation: 'write.unattributed',
+      status: 'applied',
+      residue: false,
+      cleanup: { attempted: false, ok: true, message: '随运行清理完成' },
+    });
+    expect(unattributed.snapshot().totals).toMatchObject({ writes: 2, applied: 2 });
+
+    const unattributedResidue = new CleanupLedger({ now: FIXED_NOW });
+    const residueEntries = unattributedResidue.recordRunResult(
+      'tc-unattributed-residue',
+      writeRun(
+        writeInfo({
+          writes: 1,
+          actions: [],
+          cleanup: { ok: false, attempted: 0, records: [], residue: [] },
+        }),
+      ),
+    );
+    expect(residueEntries[0]).toMatchObject({
+      operation: 'write.unattributed',
+      status: 'residue',
+      residue: true,
+      residue_reason: '写动作未单独记录清理结果',
+      cleanup: { attempted: false, ok: false, message: '清理未完成' },
+    });
   });
 
   it('无句柄动作按全局清理结果判定残留', () => {

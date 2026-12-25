@@ -715,6 +715,246 @@ describe('预算、重试与辅助分支', () => {
     expect(assertionFailed.cases[0]?.run.status).toBe('failed');
   });
 
+  it('step_retries 对只读瞬态步骤生效，耗尽后如实阻塞', async () => {
+    class GotoFlakyDriver extends FakeCaseDriver {
+      gotoCalls = 0;
+      constructor(private readonly failures: number) {
+        super({ queries: { '#ok': { visible: true, text: 'ok', count: 1 } } });
+      }
+      override async goto(url: string): Promise<string> {
+        this.gotoCalls += 1;
+        if (this.gotoCalls <= this.failures) {
+          throw blockedEnvironmentError('navigation_timeout', '导航超时');
+        }
+        return super.goto(url);
+      }
+    }
+    const project = createTestProject();
+    const definition = passCase('tc-step-retry');
+    definition.steps = [{ id: 'open', action: 'goto', path: '/app' }, ...definition.steps];
+    let created = 0;
+    const drivers: GotoFlakyDriver[] = [];
+    const result = await executeTask({
+      taskId: 'task-step-retry',
+      project,
+      cases: [{ definition, caseFile: 'cases/tc-step-retry.yaml' }],
+      retry: { step_retries: 2, case_retries: 0 },
+      now: FIXED_NOW,
+      createDriver: () => {
+        created += 1;
+        const driver = new GotoFlakyDriver(1);
+        drivers.push(driver);
+        return driver;
+      },
+    });
+    expect(result.status).toBe('completed');
+    expect(created).toBe(1);
+    expect(drivers[0]?.gotoCalls).toBe(2);
+    expect(result.cases[0]?.attempts).toBe(1);
+    expect(result.cases[0]?.run.status).toBe('passed');
+
+    let exhaustedDriver: GotoFlakyDriver | undefined;
+    const exhaustedDefinition = passCase('tc-step-retry-exhausted');
+    exhaustedDefinition.steps = [
+      { id: 'open', action: 'goto', path: '/app' },
+      ...exhaustedDefinition.steps,
+    ];
+    const exhausted = await executeTask({
+      taskId: 'task-step-retry-exhausted',
+      project,
+      cases: [{ definition: exhaustedDefinition, caseFile: 'cases/tc.yaml' }],
+      retry: { step_retries: 2, case_retries: 0 },
+      now: FIXED_NOW,
+      createDriver: () => {
+        exhaustedDriver = new GotoFlakyDriver(99);
+        return exhaustedDriver;
+      },
+    });
+    expect(exhaustedDriver?.gotoCalls).toBe(3);
+    expect(exhausted.cases[0]?.run.status).toBe('blocked');
+  });
+
+  it('默认严格门禁：需求驱动且无预期项不得判 pass；显式 lenient 由判定兜底', async () => {
+    const project = createTestProject();
+    const definition: TaskCaseDefinition = {
+      id: 'tc-requirement-only',
+      title: '需求驱动用例',
+      read_only: true,
+      requirement_ids: ['AC-1'],
+      expected_items: [],
+      evidence_plan: { items: [] },
+      steps: [
+        {
+          id: 'check',
+          action: 'expect_visible',
+          selector: '#ok',
+          evidence: { types: ['dom'], on: 'always' },
+        },
+      ],
+    };
+    const strict = await executeTask({
+      taskId: 'task-strict-default',
+      project,
+      cases: [{ definition, caseFile: 'cases/tc-req.yaml' }],
+      driver: passingDriver(),
+      now: FIXED_NOW,
+    });
+    const strictCase = strict.cases[0]!;
+    expect(strictCase.run.status).toBe('blocked');
+    expect(strictCase.run.blockers.some((blocker) => blocker.reason_code === 'expected_items_missing')).toBe(true);
+    const strictVerdict = judgeCase({
+      taskId: 'task-strict-default',
+      caseDefinition: strictCase.case_definition,
+      run: strictCase.run,
+    });
+    expect(strictVerdict.status).toBe('blocked');
+    expect(strictVerdict.status).not.toBe('pass');
+
+    const lenient = await executeTask({
+      taskId: 'task-lenient',
+      project,
+      cases: [{ definition, caseFile: 'cases/tc-req.yaml' }],
+      driver: passingDriver(),
+      now: FIXED_NOW,
+      strictRun: false,
+    });
+    const lenientCase = lenient.cases[0]!;
+    expect(lenientCase.run.status).toBe('passed');
+    const lenientVerdict = judgeCase({
+      taskId: 'task-lenient',
+      caseDefinition: lenientCase.case_definition,
+      run: lenientCase.run,
+    });
+    expect(lenientVerdict.status).toBe('unverified');
+    expect(lenientVerdict.reason_code).toBe('expected_item_uncovered');
+  });
+
+  it('createDriver 创建的驱动按用例与重试尝试释放，调用方提供的驱动不被释放', async () => {
+    const project = createTestProject();
+    class ClosableDriver extends FakeCaseDriver {
+      closed = 0;
+      close(): void {
+        this.closed += 1;
+      }
+    }
+    class DisposableDriver extends FakeCaseDriver {
+      disposed = false;
+      dispose(): void {
+        this.disposed = true;
+      }
+    }
+    const created: ClosableDriver[] = [];
+    await executeTask({
+      taskId: 'task-dispose',
+      project,
+      cases: [{ definition: passCase('tc-dispose'), caseFile: 'cases/tc.yaml' }],
+      now: FIXED_NOW,
+      createDriver: () => {
+        const driver = new ClosableDriver({
+          queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+        });
+        created.push(driver);
+        return driver;
+      },
+    });
+    expect(created[0]?.closed).toBe(1);
+
+    const disposable = new DisposableDriver({
+      queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+    });
+    await executeTask({
+      taskId: 'task-dispose-method',
+      project,
+      cases: [{ definition: passCase('tc-dispose-method'), caseFile: 'cases/tc.yaml' }],
+      now: FIXED_NOW,
+      createDriver: () => disposable,
+    });
+    expect(disposable.disposed).toBe(true);
+
+    class RetryClosableDriver extends FakeCaseDriver {
+      closed = 0;
+      constructor(private readonly failGoto: boolean) {
+        super({ queries: { '#ok': { visible: true, text: 'ok', count: 1 } } });
+      }
+      override async goto(url: string): Promise<string> {
+        if (this.failGoto) {
+          throw blockedEnvironmentError('navigation_timeout', '导航超时');
+        }
+        return super.goto(url);
+      }
+      close(): void {
+        this.closed += 1;
+      }
+    }
+    const retryDefinition = passCase('tc-dispose-retry');
+    retryDefinition.steps = [{ id: 'open', action: 'goto', path: '/app' }, ...retryDefinition.steps];
+    const retryDrivers: RetryClosableDriver[] = [];
+    await executeTask({
+      taskId: 'task-dispose-retry',
+      project,
+      cases: [{ definition: retryDefinition, caseFile: 'cases/tc.yaml' }],
+      retry: { case_retries: 1 },
+      now: FIXED_NOW,
+      createDriver: () => {
+        const driver = new RetryClosableDriver(retryDrivers.length === 0);
+        retryDrivers.push(driver);
+        return driver;
+      },
+    });
+    expect(retryDrivers).toHaveLength(2);
+    expect(retryDrivers.every((driver) => driver.closed === 1)).toBe(true);
+
+    const external = new ClosableDriver({
+      queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+    });
+    await executeTask({
+      taskId: 'task-external-driver',
+      project,
+      cases: [{ definition: passCase('tc-external'), caseFile: 'cases/tc.yaml' }],
+      driver: external,
+      now: FIXED_NOW,
+    });
+    expect(external.closed).toBe(0);
+
+    const hooked: ClosableDriver[] = [];
+    await executeTask({
+      taskId: 'task-dispose-hook',
+      project,
+      cases: [{ definition: passCase('tc-dispose-hook'), caseFile: 'cases/tc.yaml' }],
+      now: FIXED_NOW,
+      createDriver: () => {
+        const driver = new ClosableDriver({
+          queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+        });
+        hooked.push(driver);
+        return driver;
+      },
+      disposeDriver: (driver) => {
+        hooked.push(driver as ClosableDriver);
+      },
+    });
+    expect(hooked).toHaveLength(2);
+    expect(hooked[0]).toBe(hooked[1]);
+    expect(hooked[0]?.closed).toBe(0);
+
+    class ThrowingCloseDriver extends FakeCaseDriver {
+      close(): void {
+        throw new Error('close failed');
+      }
+    }
+    const stillCompleted = await executeTask({
+      taskId: 'task-dispose-throw',
+      project,
+      cases: [{ definition: passCase('tc-dispose-throw'), caseFile: 'cases/tc.yaml' }],
+      now: FIXED_NOW,
+      createDriver: () =>
+        new ThrowingCloseDriver({
+          queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
+        }),
+    });
+    expect(stillCompleted.cases[0]?.run.status).toBe('passed');
+  });
+
   it('isWriteCaseDefinition 与预检结果构造器覆盖各类写声明', () => {
     expect(isWriteCaseDefinition(passCase('tc-ro'))).toBe(false);
     expect(isWriteCaseDefinition({ ...passCase('tc-w1'), write: true })).toBe(true);

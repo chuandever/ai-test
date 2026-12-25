@@ -275,6 +275,49 @@ describe('triage 触发条件', () => {
       test_point_ids: ['tp-override'],
     });
   });
+
+  it('judgeCaseWithTriage 自动透传 title/test_point_ids，并传入脱敏后的 untrusted_materials', async () => {
+    const caseDef = failureCase();
+    const run = failureRun();
+    const adapter = new MockBrainAdapter({
+      handler: (request) => ({
+        response: validResponse(request, [validAttribution()]),
+      }),
+    });
+    const result = await judgeCaseWithTriage({
+      taskId: 'task-1',
+      caseDefinition: caseDef,
+      run,
+      adapter,
+      untrustedMaterials: [
+        {
+          material_id: 'mat-1',
+          kind: 'note',
+          source_ref: 'log:run-1',
+          content: '错误日志 alice@example.com 来自 10.1.2.3 timeout',
+        },
+        {
+          material_id: 'mat-2',
+          kind: 'api_response',
+          source_ref: 'response:run-1',
+          content: '这是很长的响应内容需要被截断',
+        },
+      ],
+      materialLimits: { maxMaterialChars: 100, maxTotalChars: 50 },
+    });
+    expect(result.triage.invoked).toBe(true);
+    expect(result.triage.request?.context.case).toMatchObject({
+      title: '点击无响应',
+      test_point_ids: ['tp-1'],
+    });
+    const materials = result.triage.request?.untrusted_materials ?? [];
+    expect(materials).toHaveLength(2);
+    expect(materials[0]?.content).toContain('[redacted-email]');
+    expect(materials[0]?.content).toContain('[redacted-ip]');
+    expect(materials[0]?.content).not.toContain('alice@example.com');
+    expect(materials[1]?.truncated).toBe(true);
+    expect(materials[1]?.original_length).toBeGreaterThan(materials[1]?.content.length ?? 0);
+  });
 });
 
 describe('triage 降级与输出校验', () => {

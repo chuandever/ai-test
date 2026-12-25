@@ -30,6 +30,17 @@ const API_STEP_ACTIONS = new Set([
   'wait_for_response',
 ]);
 
+const DATA_STEP_ACTIONS = new Set([
+  'assert_data_distinct',
+  'assert_series_order',
+  'assert_row_pattern',
+  'assert_rows_in_set',
+  'assert_row_set',
+  'assert_data',
+  'seed_data',
+  'cleanup_data',
+]);
+
 const PLACEHOLDER_PATTERNS = [
   /^\*+$/,
   /^\[?redacted\]?$/i,
@@ -63,6 +74,9 @@ export interface JudgeStep {
 
 export interface JudgeCase {
   id?: string;
+  title?: string;
+  test_point_ids?: string[];
+  requirement_ids?: string[];
   expected_items?: JudgeExpectedItem[];
   evidence_plan?: { items: EvidencePlanItem[]; min_completeness?: number };
   steps: JudgeStep[];
@@ -293,18 +307,19 @@ function isEvidenceItemPresent(item: EvidencePlanItem, context: GateContext): bo
   }
   switch (item.type) {
     case 'dom':
-    case 'data':
       return hasMeaningfulObservation(step);
+    case 'data':
+      return DATA_STEP_ACTIONS.has(step.action) && hasMeaningfulObservation(step);
     case 'api': {
-      if (hasMeaningfulObservation(step)) {
-        return true;
-      }
       const httpRefs = (step.evidence ?? []).filter((ref) => ref.kind === 'http');
       if (httpRefs.some((ref) => evidenceRefPresent(ref, context.resolver))) {
         return true;
       }
       if (!API_STEP_ACTIONS.has(step.action)) {
         return false;
+      }
+      if (hasMeaningfulObservation(step)) {
+        return true;
       }
       if (!context.run.network_file) {
         return false;

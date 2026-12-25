@@ -46,6 +46,21 @@ describe('双路判定冲突', () => {
     ).toHaveLength(1);
   });
 
+  it('两路指向不同预期项时不视为冲突；一侧未标 scope 时仍按结论比较', () => {
+    expect(
+      detectDualChannelConflicts(
+        { channel: 'deterministic', status: 'pass', expected_item_id: 'ei-1' },
+        { channel: 'visual', status: 'fail', expected_item_id: 'ei-2' },
+      ),
+    ).toEqual([]);
+    expect(
+      detectDualChannelConflicts(
+        { channel: 'deterministic', status: 'pass', expected_item_id: 'ei-1' },
+        { channel: 'visual', status: 'fail' },
+      ),
+    ).toHaveLength(1);
+  });
+
   it('一致、任一路未知或同为非通过结论时不冲突', () => {
     const cases: Array<[Parameters<typeof detectDualChannelConflicts>[0], Parameters<typeof detectDualChannelConflicts>[1]]> = [
       [{ channel: 'a', status: 'pass' }, { channel: 'b', status: 'pass' }],

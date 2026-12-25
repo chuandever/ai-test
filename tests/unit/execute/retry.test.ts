@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
+import { AitestError, blockedEnvironmentError } from '../../../src/core/errors.js';
 import {
   DEFAULT_RETRY_POLICY,
+  createRetryingCaseDriver,
   isReadonlyCase,
+  isTransientStepError,
   isTransientStepFailure,
   normalizeRetryPolicy,
   runCleanupWithRetries,
   runWithRetries,
   shouldRetryCase,
 } from '../../../src/execute/retry.js';
+import { FakeCaseDriver } from '../../helpers.js';
 import { makeRunResult, makeStepResult } from '../../helpers-v1.js';
 
 describe('重试策略归一', () => {
@@ -210,6 +214,68 @@ describe('只读判定与瞬态分类', () => {
         makeStepResult({ id: 's1', action: 'goto', status: 'failed' }),
       ),
     ).toBe(false);
+  });
+
+  it('isTransientStepError 识别驱动瞬态错误且排除不可逆与非瞬态错误', () => {
+    expect(isTransientStepError(blockedEnvironmentError('navigation_timeout', '导航超时'))).toBe(true);
+    expect(
+      isTransientStepError(
+        new AitestError('BLOCKED', 'timeout', { details: { category: 'irreversible', reason_code: 'timeout' } }),
+      ),
+    ).toBe(false);
+    expect(isTransientStepError(new Error('request timeout while navigating'))).toBe(true);
+    expect(isTransientStepError(new Error('net::ERR_TIMED_OUT'))).toBe(true);
+    expect(isTransientStepError(new Error('boom'))).toBe(false);
+    expect(isTransientStepError('timeout')).toBe(false);
+  });
+
+  it('createRetryingCaseDriver 对只读瞬态调用重试至上限，非瞬态不重试，retries=0 原样返回', async () => {
+    class FlakyDriver extends FakeCaseDriver {
+      gotoCalls = 0;
+      constructor(private readonly failures: number) {
+        super({ queries: { '#ok': { visible: true, text: 'ok', count: 1 } } });
+      }
+      override async goto(url: string): Promise<string> {
+        this.gotoCalls += 1;
+        if (this.gotoCalls <= this.failures) {
+          throw blockedEnvironmentError('navigation_timeout', '导航超时');
+        }
+        return super.goto(url);
+      }
+    }
+    const retries: Array<{ method: string; attempt: number }> = [];
+    const flaky = new FlakyDriver(1);
+    const wrapped = createRetryingCaseDriver(flaky, 2, {
+      onRetry: (method, attempt) => retries.push({ method, attempt }),
+    });
+    const url = await wrapped.goto('http://demo.test/app');
+    expect(url).toBe('http://demo.test/app');
+    expect(flaky.gotoCalls).toBe(2);
+    expect(retries).toEqual([{ method: 'goto', attempt: 1 }]);
+    expect(wrapped.currentUrl()).toBe('http://demo.test/app');
+
+    const alwaysFails = new FlakyDriver(99);
+    const wrappedFail = createRetryingCaseDriver(alwaysFails, 2);
+    await expect(wrappedFail.goto('http://demo.test/app')).rejects.toThrow('导航超时');
+    expect(alwaysFails.gotoCalls).toBe(3);
+
+    const plain = new FlakyDriver(0);
+    const same = createRetryingCaseDriver(plain, 0);
+    expect(same).toBe(plain);
+
+    let syncCalls = 0;
+    const syncDriver = Object.assign(new FakeCaseDriver(), {
+      fill: () => {
+        syncCalls += 1;
+        if (syncCalls === 1) {
+          throw blockedEnvironmentError('navigation_timeout', '同步瞬态');
+        }
+        return undefined;
+      },
+    });
+    const wrappedSync = createRetryingCaseDriver(syncDriver, 1);
+    expect(wrappedSync.fill('#name', 'v')).toBeUndefined();
+    expect(syncCalls).toBe(2);
   });
 
   it('shouldRetryCase 只对只读且全为瞬态失败的用例重试', () => {

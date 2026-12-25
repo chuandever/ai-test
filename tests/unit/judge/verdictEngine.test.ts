@@ -454,6 +454,43 @@ describe('输入校验与附加选项', () => {
     expectSchemaValid(verdict);
   });
 
+  it('需求驱动用例无预期项时不得判 pass', () => {
+    const definition = makeCase({
+      id: 'tc-req-empty',
+      requirement_ids: ['AC-1'],
+      expected_items: [],
+      evidence_plan: { items: [] },
+      steps: [{ id: 'check', action: 'expect_visible' }],
+    });
+    const verdict = judgeCase({
+      taskId: 'task-1',
+      caseDefinition: definition,
+      run: passingRun(),
+    });
+    expect(verdict.status).toBe('unverified');
+    expect(verdict.reason_code).toBe('expected_item_uncovered');
+    expect(verdict.warnings?.some((item) => item.includes('未声明 expected_items'))).toBe(true);
+    expectSchemaValid(verdict);
+
+    const fromRunCase = judgeCase({
+      taskId: 'task-1',
+      caseDefinition: makeCase({
+        id: 'tc-req-empty-2',
+        requirement_ids: [],
+        expected_items: [],
+        evidence_plan: { items: [] },
+        steps: [],
+      }),
+      run: makeRunResult({
+        status: 'passed',
+        steps: [],
+        case: { id: 'tc-req-empty-2', title: '需求驱动', file: 'cases/x.yaml', read_only: true, requirement_ids: ['AC-2'] },
+      }),
+    });
+    expect(fromRunCase.status).toBe('unverified');
+    expect(fromRunCase.reason_code).toBe('expected_item_uncovered');
+  });
+
   it('缺少用例 ID 或未知判定主体时拒绝判定', () => {
     expect(() =>
       judgeCase({

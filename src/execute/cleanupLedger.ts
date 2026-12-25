@@ -277,10 +277,18 @@ export class CleanupLedger {
   /** 把写计划执行结果（含写动作、回读与清理记录）汇入任务级账本。 */
   recordRunResult(caseId: string, run: RunResult): CleanupLedgerEntry[] {
     const write = run.write;
-    if (!write || (write.actions.length === 0 && write.cleanup.residue.length === 0)) {
+    if (!write) {
       return [];
     }
     if (this.ingestedRuns.has(run.run_id)) {
+      return [];
+    }
+    const hasWriteData =
+      write.actions.length > 0 ||
+      write.cleanup.records.length > 0 ||
+      write.cleanup.residue.length > 0 ||
+      write.writes > 0;
+    if (!hasWriteData) {
       return [];
     }
     this.ingestedRuns.add(run.run_id);
@@ -330,17 +338,25 @@ export class CleanupLedger {
           ...(cleanupForHandle.status !== undefined ? { status: cleanupForHandle.status } : {}),
           ...(cleanupForHandle.message ? { message: cleanupForHandle.message } : {}),
         };
-      } else if (residueForHandle || !write.cleanup.ok) {
+      } else if (residueForHandle) {
         residue = true;
         cleanup = {
-          attempted: Boolean(residueForHandle),
+          attempted: true,
           ok: false,
           kind: cleanupKind,
-          ...(residueForHandle?.message ? { message: residueForHandle.message } : {}),
+          ...(residueForHandle.message ? { message: residueForHandle.message } : {}),
         };
       } else if (action.destructive) {
         residue = false;
         cleanup = { attempted: false, ok: true, kind: cleanupKind, message: '不可逆操作无需清理' };
+      } else if (!write.cleanup.ok) {
+        residue = true;
+        cleanup = {
+          attempted: false,
+          ok: false,
+          kind: cleanupKind,
+          message: '清理未完成',
+        };
       } else {
         residue = false;
         cleanup = { attempted: false, ok: true, kind: cleanupKind, message: '无需清理/恢复' };
@@ -373,10 +389,56 @@ export class CleanupLedger {
       this.records.push(entry);
     }
 
-    for (const residueRecord of residueRecords) {
-      if (residueRecord.handle && matchedHandles.has(residueRecord.handle)) {
+    const cleanupKey = (record: { handle?: string; at: string }): string =>
+      record.handle && record.handle.length > 0 ? record.handle : `__cleanup_${record.at}`;
+    const unmatchedCleanupKeys = new Set<string>();
+    for (const record of cleanupRecords) {
+      const key = cleanupKey(record);
+      if (!matchedHandles.has(key)) {
+        unmatchedCleanupKeys.add(key);
+      }
+    }
+    for (const key of unmatchedCleanupKeys) {
+      const record = [...cleanupRecords]
+        .reverse()
+        .find((candidate) => cleanupKey(candidate) === key);
+      if (!record) {
         continue;
       }
+      matchedHandles.add(key);
+      const cleanupKind: 'cleanup' | 'restore' = record.kind === 'restore' ? 'restore' : 'cleanup';
+      const residue = !record.ok;
+      const entry: CleanupLedgerEntry = {
+        ledger_id: this.nextId(caseId, record.capability || 'cleanup'),
+        case_id: caseId,
+        operation: record.capability || record.handle || 'cleanup',
+        before: null,
+        readback: { passed: false, message: '写动作未记录回读' },
+        cleanup: {
+          attempted: true,
+          ok: record.ok,
+          kind: cleanupKind,
+          ...(record.method ? { method: record.method } : {}),
+          ...(record.url ? { url: record.url } : {}),
+          ...(record.status !== undefined ? { status: record.status } : {}),
+          ...(record.message ? { message: record.message } : {}),
+        },
+        status: residue ? 'residue' : cleanupKind === 'restore' ? 'restored' : 'cleaned',
+        residue,
+        ...(residue ? { residue_reason: record.message ?? record.residue ?? '清理未完成' } : {}),
+        at: record.at,
+      };
+      entries.push(entry);
+      this.records.push(entry);
+    }
+
+    const addedResidueKeys = new Set<string>();
+    for (const residueRecord of residueRecords) {
+      const key = cleanupKey(residueRecord);
+      if (matchedHandles.has(key) || addedResidueKeys.has(key)) {
+        continue;
+      }
+      addedResidueKeys.add(key);
       const entry: CleanupLedgerEntry = {
         ledger_id: this.nextId(caseId, 'cleanup'),
         case_id: caseId,
@@ -396,6 +458,34 @@ export class CleanupLedger {
         residue: true,
         residue_reason: residueRecord.message ?? residueRecord.residue ?? '清理残留',
         at: residueRecord.at,
+      };
+      entries.push(entry);
+      this.records.push(entry);
+    }
+
+    const missingWrites = Math.max(0, write.writes - entries.length);
+    for (let index = 0; index < missingWrites; index += 1) {
+      const cleanupOk = write.cleanup.ok;
+      const entry: CleanupLedgerEntry = {
+        ledger_id: this.nextId(caseId, 'write.unattributed'),
+        case_id: caseId,
+        operation: 'write.unattributed',
+        before: null,
+        readback: { passed: false, message: '写动作未单独记录回读' },
+        cleanup: {
+          attempted: write.cleanup.attempted > 0,
+          ok: cleanupOk,
+          kind: 'cleanup',
+          message: cleanupOk ? '随运行清理完成' : '清理未完成',
+        },
+        status: cleanupOk
+          ? write.cleanup.attempted > 0
+            ? 'cleaned'
+            : 'applied'
+          : 'residue',
+        residue: !cleanupOk,
+        ...(!cleanupOk ? { residue_reason: '写动作未单独记录清理结果' } : {}),
+        at: run.finished_at,
       };
       entries.push(entry);
       this.records.push(entry);

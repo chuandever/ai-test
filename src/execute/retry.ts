@@ -1,3 +1,5 @@
+import { AitestError } from '../core/errors.js';
+import type { CaseDriver } from '../core/caseRunner.js';
 import type { RunResult, StepResult } from '../types.js';
 
 export interface RetryPolicy {
@@ -151,6 +153,94 @@ export function isTransientStepFailure(
   }
   const haystack = `${error.reason_code ?? ''} ${error.code ?? ''}`.toLowerCase();
   return TRANSIENT_STEP_REASONS.some((reason) => haystack.includes(reason));
+}
+
+const TRANSIENT_ERROR_MESSAGE_PATTERN =
+  /(timeout|timed out|navigation failed|navigation timeout|net::err_|page unavailable)/i;
+
+/** 驱动方法抛出的瞬态错误：按原因码与错误消息识别，供步骤级重试使用。 */
+export function isTransientStepError(error: unknown): boolean {
+  if (error instanceof AitestError) {
+    if (error.details?.category === 'irreversible') {
+      return false;
+    }
+    const reason = typeof error.details?.reason_code === 'string' ? error.details.reason_code : '';
+    const haystack = `${reason} ${error.code} ${error.message}`.toLowerCase();
+    return (
+      TRANSIENT_STEP_REASONS.some((candidate) => haystack.includes(candidate)) ||
+      TRANSIENT_ERROR_MESSAGE_PATTERN.test(error.message)
+    );
+  }
+  if (error instanceof Error) {
+    return TRANSIENT_ERROR_MESSAGE_PATTERN.test(error.message);
+  }
+  return false;
+}
+
+const SKIP_STEP_RETRY_METHODS = new Set([
+  'currentUrl',
+  'responseMark',
+  'requestCount',
+  'lastResponse',
+  'consoleErrors',
+]);
+
+export interface StepRetryHooks {
+  onRetry?: (method: string, attempt: number, error: unknown) => void;
+}
+
+/**
+ * 为只读用例的驱动调用增加步骤级重试：仅对瞬态错误重试至多 retries 次，
+ * 断言失败由用例执行器判定，不在此路径重试；写用例不经过此包装。
+ */
+export function createRetryingCaseDriver(
+  driver: CaseDriver,
+  retries: number,
+  hooks: StepRetryHooks = {},
+): CaseDriver {
+  const maxRetries = Math.max(0, Math.floor(retries));
+  if (maxRetries === 0) {
+    return driver;
+  }
+  return new Proxy(driver, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if (typeof value !== 'function' || typeof property !== 'string') {
+        return value;
+      }
+      if (SKIP_STEP_RETRY_METHODS.has(property)) {
+        return value.bind(target);
+      }
+      const method = property;
+      const source = value as (...args: unknown[]) => unknown;
+      return (...args: unknown[]) => {
+        let attempt = 0;
+        const invoke = (): unknown => {
+          attempt += 1;
+          try {
+            const result = source.apply(target, args);
+            if (result && typeof (result as Promise<unknown>).then === 'function') {
+              return (result as Promise<unknown>).catch((error: unknown) => {
+                if (attempt <= maxRetries && isTransientStepError(error)) {
+                  hooks.onRetry?.(method, attempt, error);
+                  return invoke();
+                }
+                throw error;
+              });
+            }
+            return result;
+          } catch (error) {
+            if (attempt <= maxRetries && isTransientStepError(error)) {
+              hooks.onRetry?.(method, attempt, error);
+              return invoke();
+            }
+            throw error;
+          }
+        };
+        return invoke();
+      };
+    },
+  });
 }
 
 export function shouldRetryCase(

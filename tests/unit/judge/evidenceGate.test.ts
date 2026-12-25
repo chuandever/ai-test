@@ -246,7 +246,7 @@ describe('evidence_gate@1 公式与示例', () => {
         evidence_plan: {
           items: [
             evidenceItem({ evidence_id: 'ev-1', type: 'dom', step_id: 'check', expected_item_ids: ['ei-1'] }),
-            evidenceItem({ evidence_id: 'ev-2', type: 'data', step_id: 'check', expected_item_ids: ['ei-1'] }),
+            evidenceItem({ evidence_id: 'ev-2', type: 'dom', step_id: 'check', expected_item_ids: ['ei-1'] }),
             evidenceItem({ evidence_id: 'ev-3', type: 'dom', step_id: 'missing-step', expected_item_ids: ['ei-1'] }),
           ],
         },
@@ -263,7 +263,7 @@ describe('evidence_gate@1 公式与示例', () => {
         evidence_plan: {
           items: [
             evidenceItem({ evidence_id: 'ev-1', type: 'dom', step_id: 'check', expected_item_ids: ['ei-1'] }),
-            evidenceItem({ evidence_id: 'ev-2', type: 'data', step_id: 'check', expected_item_ids: ['ei-1'] }),
+            evidenceItem({ evidence_id: 'ev-2', type: 'dom', step_id: 'check', expected_item_ids: ['ei-1'] }),
             evidenceItem({ evidence_id: 'ev-3', type: 'dom', step_id: 'missing-step', expected_item_ids: ['ei-1'] }),
           ],
         },
@@ -751,6 +751,86 @@ describe('存在判定与类型', () => {
     } finally {
       cleanup(root);
     }
+  });
+
+  it('api 与 data 证据按步骤来源类型收敛，非对应动作的观测不得顶包', () => {
+    const apiCase = makeCase({
+      id: 'tc-api-scope',
+      expected_items: [machineItem({ id: 'ei-1' })],
+      evidence_plan: {
+        items: [
+          evidenceItem({ evidence_id: 'ev-api', type: 'api', step_id: 'click', expected_item_ids: ['ei-1'] }),
+        ],
+      },
+      steps: [{ id: 'click', action: 'click', covers: ['ei-1'] }],
+    });
+    const domClickGate = evaluateEvidenceGate({
+      caseDefinition: apiCase,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 'click',
+            action: 'click',
+            assertions: [makeAssertion({ kind: 'visible', actual: 'done' })],
+            readback: { text: 'done' },
+          }),
+        ],
+      }),
+    });
+    expect(domClickGate.result.present).toBe(0);
+    expect(domClickGate.result.passed).toBe(false);
+    expect(domClickGate.result.gaps).toEqual(['missing:ev-api:api']);
+
+    const dataCase = makeCase({
+      id: 'tc-data-scope',
+      expected_items: [machineItem({ id: 'ei-1' })],
+      evidence_plan: {
+        items: [
+          evidenceItem({ evidence_id: 'ev-data', type: 'data', step_id: 'check', expected_item_ids: ['ei-1'] }),
+        ],
+      },
+      steps: [{ id: 'check', action: 'expect_visible', covers: ['ei-1'] }],
+    });
+    const domObservationGate = evaluateEvidenceGate({
+      caseDefinition: dataCase,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 'check',
+            action: 'expect_visible',
+            assertions: [makeAssertion({ kind: 'visible', actual: 'true' })],
+            readback: { visible: true },
+          }),
+        ],
+      }),
+    });
+    expect(domObservationGate.result.present).toBe(0);
+
+    const dataActionGate = evaluateEvidenceGate({
+      caseDefinition: {
+        ...dataCase,
+        evidence_plan: {
+          items: [
+            evidenceItem({ evidence_id: 'ev-data', type: 'data', step_id: 'rows', expected_item_ids: ['ei-1'] }),
+          ],
+        },
+        steps: [{ id: 'rows', action: 'assert_data_distinct', covers: ['ei-1'] }],
+      },
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 'rows',
+            action: 'assert_data_distinct',
+            assertions: [makeAssertion({ kind: 'dataDistinct', actual: '3 个' })],
+            readback: { distinct_count: 3 },
+          }),
+        ],
+      }),
+    });
+    expect(dataActionGate.result.present).toBe(1);
   });
 
   it('manual：有效人工确认计 present；缺失时记 missing 且预期项 unverified；覆盖步骤失败判 failed', () => {
