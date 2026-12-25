@@ -151,7 +151,7 @@ describe('normalizeIntake 主链路', () => {
             material_id: 'mat-case',
             kind: 'legacy_case',
             source: { kind: 'text', locator: 'old.yaml' },
-            content: 'schema: aitest/case@1\nid: tc-1\ntitle: 旧用例\nsteps:\n  - id: s1\n    action: goto\n',
+            content: 'schema: aitest/case@1\nid: tc-1\ntitle: 旧用例\nsteps:\n  - id: s1\n    action: goto\n    path: /login\n',
           },
           {
             material_id: 'mat-env',
@@ -548,5 +548,114 @@ describe('normalizeIntake 材料处理与落盘', () => {
     expect(new Set(first.bundle.assumptions.map((item) => item.assumption_id)).size).toBe(
       first.bundle.assumptions.length,
     );
+  });
+});
+
+describe('normalizeIntake 安全与降级产物', () => {
+  it('拒绝非法 material_id 并阻止路径穿越写出项目目录', async () => {
+    const dir = workDir();
+    const projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    for (const bad of ['../escaped', '../../../../../../escaped', 'a/b', '.hidden', 'a'.repeat(129)]) {
+      await expectV1(
+        baseRequest({
+          materials: [
+            {
+              material_id: bad,
+              kind: 'requirement',
+              source: { kind: 'text', locator: 'req.md' },
+              content: '# hi\nbody',
+            },
+          ],
+        }),
+        'INPUT_INVALID',
+        'validation_failed',
+      );
+    }
+    expect(fs.existsSync(path.join(dir, 'escaped.md'))).toBe(false);
+    expect(fs.existsSync(path.join(projectDir, 'escaped.md'))).toBe(false);
+    const ok = await normalizeIntake(
+      baseRequest({
+        materials: [
+          {
+            material_id: 'mat_ok.1-A',
+            kind: 'requirement',
+            source: { kind: 'text', locator: 'req.md' },
+            content: '# hi\nbody',
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, projectDir },
+    );
+    expect(ok.bundle.materials[0]?.content_ref).toMatch(/\/mat_ok\.1-A\.md$/);
+    expect(fs.existsSync(path.join(projectDir, ok.bundle.materials[0]?.content_ref ?? ''))).toBe(true);
+  });
+
+  it('降级材料也落盘可解析的占位元数据文件并规范扩展名', async () => {
+    const dir = workDir();
+    const projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    const result = await normalizeIntake(
+      baseRequest({
+        materials: [
+          {
+            material_id: 'mat-missing',
+            kind: 'requirement',
+            source: { kind: 'file', locator: 'missing.md' },
+          },
+          {
+            material_id: 'mat-url',
+            kind: 'doc',
+            source: { kind: 'url', locator: 'https://example.test/doc?token=secret' },
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, projectDir },
+    );
+    for (const material of result.bundle.materials) {
+      expect(material.content_ref.endsWith('.json')).toBe(true);
+      const file = path.join(projectDir, material.content_ref);
+      expect(fs.existsSync(file)).toBe(true);
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      expect(parsed).toMatchObject({
+        material_id: material.material_id,
+        status: 'degraded',
+        source: { kind: material.source.kind },
+      });
+      expect(String((parsed.source as Record<string, unknown>).locator)).not.toContain('secret');
+    }
+    expect(validateWithSchema('input-bundle', result.bundle).valid).toBe(true);
+  });
+
+  it('适配器返回异常扩展名时回退安全扩展名', async () => {
+    const dir = workDir();
+    const projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    const registry = {
+      resolve: () => ({
+        adapter: {
+          kind: 'custom',
+          accepts: () => true,
+          normalize: () => ({
+            adapter: 'custom',
+            title: '自定义',
+            extracted: { status: 'ok' as const, text: 'content', summary: '摘要' },
+            content: 'content',
+            contentExtension: '../../evil',
+            gaps: [],
+          }),
+        },
+      }),
+    };
+    const result = await normalizeIntake(
+      baseRequest({
+        materials: [{ material_id: 'mat-custom', kind: 'doc', source: { kind: 'text', locator: 'custom' } }],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, projectDir, adapterRegistry: registry },
+    );
+    expect(result.bundle.materials[0]?.content_ref).toBe(
+      `inputs/${result.bundle.bundle_id}/materials/mat-custom.md`,
+    );
+    expect(fs.existsSync(path.join(projectDir, result.bundle.materials[0]?.content_ref ?? ''))).toBe(true);
   });
 });

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -204,7 +207,7 @@ describe('contracts loader', () => {
     expect(validateWithSchema('cli-response', { schema: 'aitest/cli-response@1', status: 'ok', command: 'x', data: {} }).valid).toBe(true);
     expect(() => assertValidWithSchema('cli-response', { status: 'ok' })).toThrow(V1Error);
     expect(assertValidWithSchema('cli-response', { schema: 'aitest/cli-response@1', status: 'ok', command: 'x', data: {} }).valid).toBe(true);
-    expect(repoRootPath()).toContain('ai-test');
+    expect(fs.existsSync(path.join(repoRootPath(), 'package.json'))).toBe(true);
   });
 
   it('canonicalJson 与哈希函数对键序稳定', () => {
@@ -250,5 +253,55 @@ describe('v1 错误模型', () => {
     expect(toV1Error(aitest).reasonCode).toBe('gate_failed');
     expect(toV1Error(new Error('boom'))).toMatchObject({ code: 'FAILED', reasonCode: 'internal_error' });
     expect(toV1Error('text').message).toBe('text');
+  });
+});
+
+describe('schemaValidator 引用循环与深度保护', () => {
+  it('检测同一路径上的 $ref 自循环', () => {
+    const schema = {
+      $defs: { node: { $ref: '#/$defs/node' } },
+      $ref: '#/$defs/node',
+    };
+    const result = validateJsonSchema(schema, {});
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((error) => error.code === 'ref_cycle')).toBe(true);
+  });
+
+  it('递归 $ref 按数据路径展开，超深嵌套触发深度上限', () => {
+    const schema = {
+      $defs: {
+        node: {
+          type: 'object',
+          properties: {
+            value: { type: 'string' },
+            next: { $ref: '#/$defs/node' },
+          },
+        },
+      },
+      $ref: '#/$defs/node',
+    };
+    const shallow = { value: 'a', next: { value: 'b' } };
+    expect(validateJsonSchema(schema, shallow).valid).toBe(true);
+    let deep: Record<string, unknown> = { value: 'leaf' };
+    for (let index = 0; index < 80; index += 1) {
+      deep = { next: deep };
+    }
+    const result = validateJsonSchema(schema, deep);
+    expect(result.valid).toBe(false);
+    expect(result.errors.some((error) => error.code === 'schema_depth_exceeded')).toBe(true);
+  });
+
+  it('组合器中的 $ref 循环同样受保护', () => {
+    const schema = {
+      $defs: {
+        loop: { anyOf: [{ $ref: '#/$defs/loop' }, { type: 'string' }] },
+      },
+      $ref: '#/$defs/loop',
+    };
+    const result = validateJsonSchema(schema, 123);
+    expect(result.valid).toBe(false);
+    expect(
+      result.errors.some((error) => error.code === 'ref_cycle' || error.code === 'any_of_mismatch'),
+    ).toBe(true);
   });
 });

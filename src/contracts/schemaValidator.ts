@@ -141,7 +141,11 @@ function isValidFormat(format: string, value: string): boolean {
 interface ValidateContext {
   root: unknown;
   errors: SchemaValidationError[];
+  depth: number;
+  refStack: string[];
 }
+
+const MAX_VALIDATION_DEPTH = 64;
 
 function addError(
   context: ValidateContext,
@@ -167,7 +171,12 @@ function validateCombinators(
     let matched = false;
     for (const sub of schema.anyOf) {
       const trial: SchemaValidationError[] = [];
-      validateNode(sub, value, path, { root: context.root, errors: trial });
+      validateNode(sub, value, path, {
+        root: context.root,
+        errors: trial,
+        depth: context.depth,
+        refStack: context.refStack.slice(),
+      });
       if (trial.length === 0) {
         matched = true;
         break;
@@ -181,7 +190,12 @@ function validateCombinators(
     let matched = 0;
     for (const sub of schema.oneOf) {
       const trial: SchemaValidationError[] = [];
-      validateNode(sub, value, path, { root: context.root, errors: trial });
+      validateNode(sub, value, path, {
+        root: context.root,
+        errors: trial,
+        depth: context.depth,
+        refStack: context.refStack.slice(),
+      });
       if (trial.length === 0) {
         matched += 1;
       }
@@ -192,14 +206,24 @@ function validateCombinators(
   }
   if (schema.not !== undefined) {
     const trial: SchemaValidationError[] = [];
-    validateNode(schema.not, value, path, { root: context.root, errors: trial });
+    validateNode(schema.not, value, path, {
+      root: context.root,
+      errors: trial,
+      depth: context.depth,
+      refStack: context.refStack.slice(),
+    });
     if (trial.length === 0) {
       addError(context, path, 'not_mismatch', '值命中了禁止的 schema');
     }
   }
   if (schema.if !== undefined) {
     const trial: SchemaValidationError[] = [];
-    validateNode(schema.if, value, path, { root: context.root, errors: trial });
+    validateNode(schema.if, value, path, {
+      root: context.root,
+      errors: trial,
+      depth: context.depth,
+      refStack: context.refStack.slice(),
+    });
     if (trial.length === 0) {
       if (schema.then !== undefined) {
         validateNode(schema.then, value, path, context);
@@ -354,15 +378,42 @@ function validateNode(
   if (!isSchemaObject(rawSchema)) {
     return;
   }
-  const schema = rawSchema;
+  if (context.depth >= MAX_VALIDATION_DEPTH) {
+    addError(context, path, 'schema_depth_exceeded', `Schema 校验嵌套超过上限 ${MAX_VALIDATION_DEPTH}`);
+    return;
+  }
+  context.depth += 1;
+  try {
+    validateSchemaNode(rawSchema, value, path, context);
+  } finally {
+    context.depth -= 1;
+  }
+}
+
+function validateSchemaNode(
+  schema: JsonRecord,
+  value: unknown,
+  path: string,
+  context: ValidateContext,
+): void {
   if (typeof schema.$ref === 'string') {
-    const target = resolveRef(schema.$ref, context.root);
-    if (target === undefined) {
-      addError(context, path, 'ref_unresolved', `无法解析引用 ${schema.$ref}`);
-      return;
-    }
-    if (target !== schema) {
-      validateNode(target, value, path, context);
+    const refKey = `${schema.$ref}\u0000${path}`;
+    if (context.refStack.includes(refKey)) {
+      addError(context, path, 'ref_cycle', `检测到 Schema 引用循环 ${schema.$ref}`);
+    } else {
+      const target = resolveRef(schema.$ref, context.root);
+      if (target === undefined) {
+        addError(context, path, 'ref_unresolved', `无法解析引用 ${schema.$ref}`);
+        return;
+      }
+      if (target !== schema) {
+        context.refStack.push(refKey);
+        try {
+          validateNode(target, value, path, context);
+        } finally {
+          context.refStack.pop();
+        }
+      }
     }
     // draft 2020-12: $ref 同级关键字仍生效。
   }
@@ -418,7 +469,7 @@ function dedupeErrors(errors: readonly SchemaValidationError[]): SchemaValidatio
 
 export function validateJsonSchema(schema: unknown, data: unknown): SchemaValidationResult {
   const errors: SchemaValidationError[] = [];
-  validateNode(schema, data, '$', { root: schema, errors });
+  validateNode(schema, data, '$', { root: schema, errors, depth: 0, refStack: [] });
   const deduped = dedupeErrors(errors);
   return { valid: deduped.length === 0, errors: deduped };
 }

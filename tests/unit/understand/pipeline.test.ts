@@ -355,10 +355,95 @@ describe('runUnderstand 重试、阻塞与异常', () => {
       return;
     }
     expect(caught.code).toBe('BLOCKED');
-    expect(caught.reasonCode).toBe('model_invalid');
+    expect(caught.reasonCode).toBe('brain_invalid_after_retries');
     expect(caught.details?.attempts).toBe(2);
     expect((caught.details?.validation_errors as unknown[]).length).toBeGreaterThan(0);
     expect(requests).toHaveLength(2);
+  });
+
+  it('默认总尝试次数为 3，合并期与原始校验失败共用同一预算且不叠加', async () => {
+    const bundle = loadExampleBundle();
+    const mergeInvalidCalls: BrainRequest[] = [];
+    const template = loadDemoResponse();
+    const mergeInvalid = new MockBrainAdapter({
+      handler: (request) => {
+        mergeInvalidCalls.push(request);
+        const response = rebaseResponse(template, request);
+        const output = response.output as Record<string, unknown>;
+        const model = output.system_model as Record<string, unknown>;
+        const pages = model.pages as Array<Record<string, unknown>>;
+        pages[0] = { ...pages[0], field_ids: [] };
+        return { response };
+      },
+    });
+    let mergeError: V1Error | undefined;
+    try {
+      await runUnderstand({
+        bundle,
+        adapter: mergeInvalid,
+        runtime: { kind: 'observation', observation: demoRuntimeObservation() as never },
+        options: { now: NOW },
+      });
+    } catch (error) {
+      mergeError = v1ErrorOf(error);
+    }
+    expect(mergeError?.code).toBe('BLOCKED');
+    expect(mergeError?.reasonCode).toBe('brain_invalid_after_retries');
+    expect(mergeError?.details?.attempts).toBe(3);
+    expect(mergeInvalidCalls).toHaveLength(3);
+    expect(mergeInvalidCalls[1]?.metadata.retry_of).toBe(mergeInvalidCalls[0]?.request_id);
+    expect(mergeInvalidCalls[2]?.metadata.retry_of).toBe(mergeInvalidCalls[1]?.request_id);
+    expect(new Set(mergeInvalidCalls.map((item) => item.request_id)).size).toBe(3);
+
+    const rawInvalidCalls: BrainRequest[] = [];
+    const rawInvalid = new MockBrainAdapter({
+      handler: (request) => {
+        rawInvalidCalls.push(request);
+        const response = rebaseResponse(template, request);
+        const output = response.output as Record<string, unknown>;
+        const model = output.system_model as Record<string, unknown>;
+        const pages = model.pages as Array<Record<string, unknown>>;
+        pages[0] = { ...pages[0], field_ids: ['fld-ghost'] };
+        return { response };
+      },
+    });
+    let rawError: V1Error | undefined;
+    try {
+      await runUnderstand({
+        bundle,
+        adapter: rawInvalid,
+        runtime: { kind: 'observation', observation: demoRuntimeObservation() as never },
+        options: { now: NOW },
+      });
+    } catch (error) {
+      rawError = v1ErrorOf(error);
+    }
+    expect(rawError?.code).toBe('BLOCKED');
+    expect(rawError?.reasonCode).toBe('brain_invalid_after_retries');
+    expect(rawError?.details?.attempts).toBe(3);
+    expect(rawError?.details?.last_error_code).toBe('BRAIN_SEMANTIC_INVALID');
+    expect(rawInvalidCalls).toHaveLength(3);
+    expect(rawInvalidCalls[1]?.metadata.validation_errors?.length).toBeGreaterThan(0);
+    expect(rawInvalidCalls[2]?.metadata.retry_of).toBe(rawInvalidCalls[1]?.request_id);
+
+    let transportCalls = 0;
+    const flaky = new MockBrainAdapter({
+      handler: (request) => {
+        transportCalls += 1;
+        if (transportCalls === 1) {
+          return { error: { code: 'BRAIN_TIMEOUT', reason_code: 'request_timeout', message: '超时', retryable: true } };
+        }
+        return { response: rebaseResponse(template, request) };
+      },
+    });
+    const recovered = await runUnderstand({
+      bundle,
+      adapter: flaky,
+      runtime: { kind: 'observation', observation: demoRuntimeObservation() as never },
+      options: { now: NOW, maxAttempts: 2, sleep: async () => undefined, retryBaseDelayMs: 0 },
+    });
+    expect(transportCalls).toBe(2);
+    expect(recovered.attempts).toBe(2);
   });
 
   it('Brain 配方缺 recipe_id 时自动补齐并参与校验', async () => {
@@ -425,7 +510,7 @@ describe('runUnderstand 重试、阻塞与异常', () => {
       nullError = v1ErrorOf(error);
     }
     expect(nullError?.code).toBe('BLOCKED');
-    expect(nullError?.reasonCode).toBe('model_invalid');
+    expect(nullError?.reasonCode).toBe('brain_invalid_after_retries');
     expect(nullError?.details?.attempts).toBe(2);
     expect((nullError?.details?.warnings as Array<{ code: string }>)[0]?.code).toBe('empty');
 

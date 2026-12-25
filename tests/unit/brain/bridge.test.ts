@@ -237,3 +237,23 @@ describe('MulticaAgentBridgeAdapter 桥接边界', () => {
     expect(missingError.reasonCode).toBe('backend_unreachable');
   });
 });
+
+describe('MulticaAgentBridgeAdapter invokeSingleAttempt', () => {
+  it('只执行一次桥接调用，不触发内部重试', async () => {
+    const okAdapter = bridgeAdapter(['--mode', 'ok'], { maxAttempts: 3 });
+    const response = await okAdapter.invokeSingleAttempt(makeRequest());
+    expect(response.status).toBe('ok');
+
+    const dir = tempDir();
+    const stateFile = path.join(dir, 'state');
+    const logFile = path.join(dir, 'log.jsonl');
+    const flaky = bridgeAdapter(
+      ['--mode', 'flaky', '--state', stateFile, '--log', logFile],
+      { maxAttempts: 3, retryBaseDelayMs: 0 },
+    );
+    const error = await expectBrainError(flaky.invokeSingleAttempt(makeRequest()), 'BRAIN_UNAVAILABLE');
+    expect(error.retryable).toBe(true);
+    const logged = fs.readFileSync(logFile, 'utf8').trim().split('\n').filter((line) => line.length > 0);
+    expect(logged).toHaveLength(1);
+  });
+});

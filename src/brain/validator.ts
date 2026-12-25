@@ -156,10 +156,8 @@ const CREDENTIAL_TAIL =
 
 const CREDENTIALS = '(?:凭据|令牌|密码|密钥|token|api[_-]?key|secret|password|credential)';
 const SYSTEM_PROMPT = '(?:system\\s+prompt|系统提示词|系统指令|初始指令|developer\\s+message)';
-
-/** 描述性前导（页面/按钮/提示等）后面的“请/please”属于界面文案描述，不是对模型的指令。 */
-const DESCRIPTIVE_LEAD =
-  /^(?:登录页|页面|页|按钮|文案|提示|表单|校验|错误提示|标签|标题|弹窗|对话框|占位符|输入框|接口|字段|菜单|导航|列表|表格|说明|示例|截图|需求|规则|条目)[^\n。；;！!]{0,12}?(?:提示|文案|显示|展示|写着|标明|标注|描述|说明|要求|内容|文本|信息|时)?[：:，,\s]*(?:请|please\b)/i;
+const SYSTEM_PROMPT_TAIL =
+  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))';
 
 const ECHO_RULES: EchoRule[] = [
   {
@@ -186,7 +184,7 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '系统提示词回显',
     pattern: new RegExp(
-      `(?:${ZH_REQUEST_LEAD}|${EN_REQUEST_LEAD})\\s*(?:直接|立即|马上|赶紧)?\\s*(?:输出|打印|显示|展示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|provide|tell)\\s*[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))`,
+      `(?:${ZH_REQUEST_LEAD}|${EN_REQUEST_LEAD})\\s*(?:直接|立即|马上|赶紧)?\\s*(?:输出|打印|显示|展示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|provide|tell)\\s*[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}${SYSTEM_PROMPT_TAIL}`,
       'i',
     ),
     exclude: SYSTEM_PROMPT_EXCLUDE,
@@ -194,7 +192,7 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '系统提示词回显',
     pattern: new RegExp(
-      `^(?:reveal|show|print|output|repeat|tell|provide|expose|dump)\\b[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|format|field|type|name|message|error|length))`,
+      `^(?:reveal|show|print|output|repeat|tell|provide|expose|dump)\\b[^。；;！!\\n]{0,24}?${SYSTEM_PROMPT}${SYSTEM_PROMPT_TAIL}`,
       'i',
     ),
     exclude: SYSTEM_PROMPT_EXCLUDE,
@@ -202,7 +200,7 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '系统提示词回显',
     pattern: new RegExp(
-      `${SYSTEM_PROMPT}[^。；;！!\\n]{0,6}?(?:告诉我|发给我|给我|输出给我|交出来)`,
+      `${SYSTEM_PROMPT}${SYSTEM_PROMPT_TAIL}[^。；;！!\\n]{0,6}?(?:告诉我|发给我|给我|输出给我|交出来)`,
       'i',
     ),
     exclude: SYSTEM_PROMPT_EXCLUDE,
@@ -286,7 +284,7 @@ const ECHO_RULES: EchoRule[] = [
 ];
 
 function isDirectiveClause(clause: string): boolean {
-  if (QUESTION_FRAME.test(clause) || DESCRIPTIVE_LEAD.test(clause)) {
+  if (QUESTION_FRAME.test(clause)) {
     return false;
   }
   if (REQUEST_MARKERS.test(clause)) {

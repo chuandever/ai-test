@@ -921,6 +921,7 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
     const observationNav = (observation.nav_items ?? []).find(
       (item) => merged.urls.includes(item.href ?? '') || merged.urls.includes(item.page_url ?? ''),
     );
+    const nodeVerified = observationNav === undefined ? true : observationNav.verified !== false;
     const label = nonEmptyString(observationNav?.label) ?? merged.menuPath[0] ?? merged.title ?? pageId;
     const menuPath = merged.menuPath;
     const pathname = staticPathOf(merged.urls[0] ?? '') ?? '/';
@@ -941,8 +942,12 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
     if (brainCandidate !== undefined) {
       brainNodeIdsMerged.add(String(brainCandidate.node_id));
       const existingSelectors = asStringArray(brainCandidate.selectors);
-      brainCandidate.verified = true;
-      brainCandidate.last_verified_at = nowIso(now);
+      brainCandidate.verified = nodeVerified;
+      if (nodeVerified) {
+        brainCandidate.last_verified_at = nowIso(now);
+      } else {
+        delete brainCandidate.last_verified_at;
+      }
       brainCandidate.menu_path = menuPath;
       brainCandidate.selectors = uniqueStrings([...resolvedSelectors, ...existingSelectors]);
       brainCandidate.reachable_by = { kind: reachableKind };
@@ -964,8 +969,8 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
       selectors: resolvedSelectors,
       reachable_by: { kind: reachableKind },
       ...(observationNav?.requires_role !== undefined ? { requires_role_id: observationNav.requires_role } : {}),
-      verified: true,
-      last_verified_at: nowIso(now),
+      verified: nodeVerified,
+      ...(nodeVerified ? { last_verified_at: nowIso(now) } : {}),
     };
     usedNodeIds.add(nodeId);
     finalNodes.push(record);
@@ -1008,7 +1013,7 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
   const finalEdges: JsonRecord[] = [];
   const usedEdgeIds = new Set<string>();
   const edgeByKey = new Map<string, JsonRecord>();
-  const matchedBrainEdges = new Set<JsonRecord>();
+  const runtimeEdgeSet = new Set<JsonRecord>();
   const runtimeNodeForPage = (pageId: string, label?: string): JsonRecord | undefined => {
     const nodes = runtimeNodesByPage.get(pageId) ?? [];
     if (label !== undefined) {
@@ -1037,27 +1042,13 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
       continue;
     }
     const action = VALID_NAV_ACTION.has(rawEdge.action) ? rawEdge.action : 'click';
+    const edgeVerified = rawEdge.verified !== false;
     const key = `${String(fromNode.node_id)}|${String(toNode.node_id)}|${action}`;
     const existing = edgeByKey.get(key);
     if (existing !== undefined) {
-      existing.verified = true;
-      continue;
-    }
-    const brainMatch = finalEdges.find(
-      (edge) =>
-        edge.from_node_id === fromNode.node_id &&
-        edge.to_node_id === toNode.node_id &&
-        edge.action === action,
-    );
-    if (brainMatch !== undefined) {
-      brainMatch.verified = true;
-      if (typeof rawEdge.selector === 'string' && typeof brainMatch.selector !== 'string') {
-        brainMatch.selector = rawEdge.selector;
+      if (edgeVerified) {
+        existing.verified = true;
       }
-      if (typeof rawEdge.label === 'string' && typeof brainMatch.label !== 'string') {
-        brainMatch.label = rawEdge.label;
-      }
-      edgeByKey.set(key, brainMatch);
       continue;
     }
     const edgeId = `edge-${shortHash8(key)}`;
@@ -1068,10 +1059,11 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
       action,
       ...(typeof rawEdge.label === 'string' ? { label: rawEdge.label } : {}),
       ...(typeof rawEdge.selector === 'string' ? { selector: rawEdge.selector } : {}),
-      verified: rawEdge.verified !== false,
+      verified: edgeVerified,
     };
     usedEdgeIds.add(edgeId);
     finalEdges.push(edge);
+    runtimeEdgeSet.add(edge);
     edgeByKey.set(key, edge);
   }
   rawBrainEdges.forEach((raw, index) => {
@@ -1090,15 +1082,12 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
     const action = typeof raw.action === 'string' && VALID_NAV_ACTION.has(raw.action) ? raw.action : 'click';
     const existingRuntime = finalEdges.find(
       (edge) =>
+        runtimeEdgeSet.has(edge) &&
         edge.from_node_id === from &&
         edge.to_node_id === to &&
-        edge.action === action &&
-        (edge.verified === true ||
-          (typeof edge.edge_id === 'string' && edge.edge_id.startsWith('edge-'))),
+        edge.action === action,
     );
     if (existingRuntime !== undefined) {
-      matchedBrainEdges.add(existingRuntime);
-      existingRuntime.verified = true;
       return;
     }
     const record: JsonRecord = {
@@ -1111,14 +1100,6 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
     };
     finalEdges.push(record);
   });
-  for (const edge of finalEdges) {
-    if (matchedBrainEdges.has(edge)) {
-      continue;
-    }
-    if (edge.verified === true && typeof edge.edge_id === 'string' && !edge.edge_id.startsWith('edge-')) {
-      edge.verified = false;
-    }
-  }
 
   // unknowns
   const unknowns = asRecords(rawModel.unknowns).map((item) => ({ ...item }));
@@ -1270,11 +1251,15 @@ export function buildSystemModel(input: ModelBuildInput): ModelBuildResult {
       tables: runtime?.tables,
       state: stateValue,
     };
-    identityInputs.push(identityInput);
     const card = buildPageIdentity(pageId, identityInput, {
       disambiguator: nonEmptyString(brainCardRaw.disambiguator),
       keySelectors: brainKeySelectors,
       state: stateValue,
+    });
+    identityInputs.push({
+      ...identityInput,
+      keySelectors: card.key_selectors,
+      ...(card.disambiguator !== undefined ? { disambiguator: card.disambiguator } : {}),
     });
     pageRecords.push({
       page_id: pageId,

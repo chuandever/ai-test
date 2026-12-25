@@ -25,6 +25,8 @@ import type {
 } from './types.js';
 
 const BUNDLE_ID_PATTERN = /^bundle-[0-9a-f]{8}$/;
+const MATERIAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const CONTENT_EXTENSION_PATTERN = /^\.[A-Za-z0-9_-]{1,16}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const AUTONOMY_LEVELS = new Set(['L1', 'L2', 'L3']);
 const EXECUTION_MODES = new Set(['readonly', 'readonly_then_write', 'full']);
@@ -59,6 +61,9 @@ function assignMaterialIds(inputs: readonly IntakeMaterialInput[]): IntakeMateri
     const explicit = typeof input.material_id === 'string' ? input.material_id.trim() : '';
     let id = explicit;
     if (id.length > 0) {
+      if (!MATERIAL_ID_PATTERN.test(id)) {
+        throw inputInvalid(`材料 ID 不合法：${id}`, `materials[${index}].material_id`);
+      }
       if (used.has(id)) {
         throw inputInvalid(`材料 ID 重复：${id}`, `materials[${index}].material_id`);
       }
@@ -388,6 +393,38 @@ function normalizeExecution(
   };
 }
 
+function normalizeContentExtension(outcome: AdapterOutcome): string {
+  const raw = outcome.contentExtension;
+  if (raw !== undefined && CONTENT_EXTENSION_PATTERN.test(raw)) {
+    return raw;
+  }
+  if (outcome.sourceFile !== undefined) {
+    return '.bin';
+  }
+  return outcome.content !== undefined ? '.md' : '.json';
+}
+
+function placeholderContent(
+  materialId: string,
+  outcome: AdapterOutcome,
+  input: IntakeMaterialInput,
+  locator: string,
+): string {
+  return JSON.stringify(
+    {
+      material_id: materialId,
+      status: outcome.extracted.status,
+      summary: outcome.extracted.summary ?? null,
+      ...(outcome.extracted.structured_ref !== undefined
+        ? { structured_ref: outcome.extracted.structured_ref }
+        : {}),
+      source: { kind: input.source.kind, locator },
+    },
+    null,
+    2,
+  );
+}
+
 function buildMaterial(
   outcome: AdapterOutcome,
   input: IntakeMaterialInput,
@@ -395,7 +432,7 @@ function buildMaterial(
   capturedAt: string,
 ): { material: Material; content?: string; sourceFile?: string } {
   const materialId = input.material_id ?? 'mat-001';
-  const contentExtension = outcome.contentExtension ?? '';
+  const contentExtension = normalizeContentExtension(outcome);
   const contentRef = `inputs/${bundleId}/materials/${materialId}${contentExtension}`;
   const locator = sanitizeLocator(input.source.locator);
   const hash =
@@ -421,9 +458,14 @@ function buildMaterial(
     captured_at: input.captured_at ?? capturedAt,
     ...(notes.length > 0 ? { notes } : {}),
   };
+  const content =
+    outcome.content ??
+    (outcome.sourceFile === undefined
+      ? placeholderContent(materialId, outcome, input, locator)
+      : undefined);
   return {
     material,
-    ...(outcome.content !== undefined ? { content: outcome.content } : {}),
+    ...(content !== undefined ? { content } : {}),
     ...(outcome.sourceFile !== undefined ? { sourceFile: outcome.sourceFile } : {}),
   };
 }
@@ -567,13 +609,11 @@ export async function normalizeIntake(
     }
     const built = buildMaterial(outcome, input, bundleId, createdAt);
     materials.push(built.material);
-    if (built.content !== undefined || built.sourceFile !== undefined) {
-      pendingWrites.push({
-        ref: built.material.content_ref,
-        ...(built.content !== undefined ? { content: built.content } : {}),
-        ...(built.sourceFile !== undefined ? { sourceFile: built.sourceFile } : {}),
-      });
-    }
+    pendingWrites.push({
+      ref: built.material.content_ref,
+      ...(built.content !== undefined ? { content: built.content } : {}),
+      ...(built.sourceFile !== undefined ? { sourceFile: built.sourceFile } : {}),
+    });
   }
 
   const task = normalizeTask(
@@ -683,11 +723,15 @@ export async function normalizeIntake(
 
   const artifacts: string[] = [];
   if (options.projectDir !== undefined) {
-    const bundleDir = path.join(options.projectDir, 'inputs', bundleId);
+    const bundleDir = path.resolve(options.projectDir, 'inputs', bundleId);
+    const materialsDir = path.resolve(bundleDir, 'materials');
     const bundleFile = path.join(bundleDir, 'bundle.yaml');
-    ensureDir(path.join(bundleDir, 'materials'));
+    ensureDir(materialsDir);
     for (const write of pendingWrites) {
-      const targetFile = path.join(options.projectDir, write.ref);
+      const targetFile = path.resolve(options.projectDir, write.ref);
+      if (!targetFile.startsWith(materialsDir + path.sep)) {
+        throw inputInvalid(`材料落盘路径越界：${write.ref}`, 'materials.content_ref');
+      }
       ensureDir(path.dirname(targetFile));
       if (write.sourceFile !== undefined) {
         copyFileEnsured(write.sourceFile, targetFile);

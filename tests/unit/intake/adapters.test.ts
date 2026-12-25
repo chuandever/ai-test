@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 
+import YAML from 'yaml';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { V1Error } from '../../../src/contracts/errors.js';
@@ -615,22 +617,44 @@ describe('EnvNoteAdapter', () => {
 });
 
 describe('LegacyCaseAdapter', () => {
-  it('转换旧用例摘要并处理不支持的 schema 与损坏输入', () => {
+  it('输出可解析的 case@1 YAML 并带 source.kind=legacy_import，拒绝非法结构与不支持的 schema', () => {
     const dir = workDir();
     const adapter = new LegacyCaseAdapter();
     const ok = adapter.normalize(
       input({
         kind: 'legacy_case',
         source: { kind: 'text', locator: 'old.yaml' },
-        content: 'schema: aitest/case@1\nid: tc-old\ntitle: 旧用例\nsteps:\n  - id: s1\n    action: goto\nexpected_items:\n  - id: e1\n',
+        content: [
+          'schema: aitest/case@1',
+          'id: tc-old',
+          'title: 旧用例',
+          'read_only: true',
+          'steps:',
+          '  - id: s1',
+          '    action: goto',
+          '    path: /login',
+          'expected_items:',
+          '  - id: e1',
+          '    description: 登录页可见',
+          '    criterion: machine',
+        ].join('\n'),
       }),
       ctxFor(dir),
     );
     expect(ok.extracted.status).toBe('ok');
     expect(ok.extracted.structured_ref).toBe('legacy_case:tc-old');
     expect(ok.extracted.summary).toContain('步骤 1');
-    expect(ok.extracted.text).toContain('legacy_import');
-    expect(ok.contentExtension).toBe('.json');
+    expect(ok.contentExtension).toBe('.yaml');
+    const parsed = YAML.parse(ok.extracted.text ?? '') as Record<string, unknown>;
+    expect(parsed.schema).toBe('aitest/case@1');
+    expect(parsed.id).toBe('tc-old');
+    expect(parsed.source).toMatchObject({
+      kind: 'legacy_import',
+      source_file: 'old.yaml',
+    });
+    expect(String((parsed.source as Record<string, unknown>).source_sha256)).toMatch(/^[0-9a-f]{64}$/);
+    expect(YAML.parse(ok.content ?? '')).toEqual(parsed);
+    expect(ok.notes).toContain('旧用例仅作参考');
 
     const unsupported = adapter.normalize(
       input({ kind: 'legacy_case', source: { kind: 'text', locator: 'old.yaml' }, content: 'schema: aitest/case@2\nid: tc2\nsteps: []' }),
@@ -649,6 +673,17 @@ describe('LegacyCaseAdapter', () => {
       ctxFor(dir),
     );
     expect(missingFields.gaps[0]?.code).toBe('legacy_case_invalid');
+
+    const invalidExpected = adapter.normalize(
+      input({
+        kind: 'legacy_case',
+        source: { kind: 'text', locator: 'old.yaml' },
+        content: 'schema: aitest/case@1\nid: tc-bad\ntitle: 非法预期项\nsteps:\n  - id: s1\n    action: goto\n    path: /login\nexpected_items:\n  - id: e1\n',
+      }),
+      ctxFor(dir),
+    );
+    expect(invalidExpected.gaps[0]?.code).toBe('legacy_case_invalid');
+    expect(invalidExpected.gaps[0]?.message).toContain('description');
 
     const missing = adapter.normalize(
       input({ kind: 'legacy_case', source: { kind: 'file', locator: 'none.yaml' } }),

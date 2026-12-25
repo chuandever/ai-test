@@ -458,15 +458,23 @@ export function validateModelGate(
     if (!isRecord(item) || item.blocking !== true) {
       continue;
     }
-    const topic = typeof item.topic === 'string' ? item.topic : '';
-    const question = typeof item.question === 'string' ? item.question : '';
-    const covered = questions.some(
-      (candidate) =>
-        candidate.blocking === true &&
-        ((typeof candidate.topic === 'string' && candidate.topic === topic) ||
-          (typeof candidate.question === 'string' &&
-            (candidate.question.includes(topic) || candidate.question === question))),
-    );
+    const topic = typeof item.topic === 'string' ? item.topic.trim() : '';
+    const question = typeof item.question === 'string' ? item.question.trim() : '';
+    const covered =
+      topic.length > 0 &&
+      question.length > 0 &&
+      questions.some((candidate) => {
+        if (candidate.blocking !== true) {
+          return false;
+        }
+        const candidateTopic = typeof candidate.topic === 'string' ? candidate.topic.trim() : '';
+        const candidateQuestion = typeof candidate.question === 'string' ? candidate.question.trim() : '';
+        return (
+          (candidateTopic.length > 0 && candidateTopic === topic) ||
+          (candidateQuestion.length > 0 &&
+            (candidateQuestion.includes(topic) || candidateQuestion === question))
+        );
+      });
     if (!covered) {
       pushError(
         errors,

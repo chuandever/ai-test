@@ -3,8 +3,10 @@ import { loadSchema, validateWithSchema } from '../contracts/loader.js';
 import { SCHEMA_IDS } from '../contracts/constants.js';
 import type {
   BrainAdapter,
+  BrainInvokeOptions,
   BrainRequest,
   BrainResponse,
+  BrainWarning,
   Gap,
   InputBundle,
   Material,
@@ -12,6 +14,7 @@ import type {
   SystemModel,
   UntrustedMaterial,
 } from '../contracts/types.js';
+import { DEFAULT_MAX_ATTEMPTS } from '../brain/adapter.js';
 import {
   buildBrainRequest,
   DEFAULT_MATERIAL_LIMITS,
@@ -20,6 +23,11 @@ import {
   type MaterialInput,
   type MaterialLimits,
 } from '../brain/contextBuilder.js';
+import {
+  computeRetryDelayMs,
+  isRetryableBrainError,
+  retryAfterMsOf,
+} from '../brain/retry.js';
 import type { GapLike } from '../intake/types.js';
 import {
   buildKnowledgeHits,
@@ -32,7 +40,6 @@ import {
   validateModelGate,
   validateSystemModel,
   type ModelGateResult,
-  type ModelValidationError,
 } from './modelValidator.js';
 import {
   buildRuntimeContext,
@@ -54,7 +61,12 @@ export interface UnderstandOutputSpec {
 
 export interface UnderstandOptions {
   now?: Date;
+  /** 总尝试次数（含首次）；缺省取契约 brain.max_attempts 默认值 3。 */
+  maxAttempts?: number;
+  /** 兼容旧参数名；与 maxAttempts 同时存在时以 maxAttempts 为准。 */
   maxModelAttempts?: number;
+  sleep?: (ms: number) => Promise<void>;
+  retryBaseDelayMs?: number;
   maxPages?: number;
   maxFieldsPerPage?: number;
   maxRequestsPerPage?: number;
@@ -110,6 +122,53 @@ export function untrustedKindForMaterial(kind: Material['kind']): UntrustedMater
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+interface RetryValidationError {
+  path: string;
+  code: string;
+  message: string;
+}
+
+interface SingleAttemptAdapter {
+  invokeSingleAttempt(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse>;
+}
+
+function invokeSingleAttempt(
+  adapter: BrainAdapter,
+  request: BrainRequest,
+  options?: BrainInvokeOptions,
+): Promise<BrainResponse> {
+  const candidate = adapter as BrainAdapter & Partial<SingleAttemptAdapter>;
+  if (typeof candidate.invokeSingleAttempt === 'function') {
+    return candidate.invokeSingleAttempt(request, options);
+  }
+  return adapter.invoke(request, options);
+}
+
+function validationErrorsFromError(error: V1Error): RetryValidationError[] {
+  const raw = error.details?.validation_errors;
+  const errors: RetryValidationError[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (
+        isRecord(item) &&
+        typeof item.path === 'string' &&
+        typeof item.code === 'string' &&
+        typeof item.message === 'string'
+      ) {
+        errors.push({ path: item.path, code: item.code, message: item.message });
+      }
+    }
+  }
+  if (errors.length === 0) {
+    errors.push({ path: '$', code: error.code, message: error.message });
+  }
+  return errors;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** 构造 understand 任务要求的 Brain 输出 Schema：顶层组合系统模型与缺口/问题/配方。 */
@@ -266,28 +325,82 @@ export async function runUnderstand(input: UnderstandInput): Promise<UnderstandR
     seed: `${bundle.bundle_id}:understand`,
   });
 
-  const maxAttempts = Math.max(1, options.maxModelAttempts ?? 2);
+  const maxAttempts = Math.max(
+    1,
+    options.maxAttempts ?? options.maxModelAttempts ?? DEFAULT_MAX_ATTEMPTS,
+  );
+  const sleep = options.sleep ?? defaultSleep;
+  const baseDelayMs = options.retryBaseDelayMs ?? 500;
   const knownMaterialIds = new Set(bundle.materials.map((material) => material.material_id));
   const knowledgeRecipeSet = new Set(knowledgeRecipeIds);
   let response: BrainResponse | null = null;
   let buildResult: ModelBuildResult | null = null;
-  let lastErrors: ModelValidationError[] = [];
+  let lastErrors: RetryValidationError[] = [];
+  let lastWarnings: BrainWarning[] = [];
   let attempts = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     attempts = attempt;
     buildResult = null;
-    response = await input.adapter.invoke(request);
-    if (!isRecord(response.output)) {
+    try {
+      response = await invokeSingleAttempt(input.adapter, request);
+    } catch (error) {
+      if (!(error instanceof V1Error) || !isRetryableBrainError(error)) {
+        throw error;
+      }
+      const isValidationError =
+        error.code === 'BRAIN_SCHEMA_INVALID' || error.code === 'BRAIN_SEMANTIC_INVALID';
+      if (!isValidationError) {
+        lastErrors = [{ path: '$', code: error.code, message: error.message }];
+        if (attempt < maxAttempts) {
+          const delay = computeRetryDelayMs(attempt, retryAfterMsOf(error), baseDelayMs);
+          if (delay > 0) {
+            await sleep(delay);
+          }
+          request = nextAttemptRequest(request, {
+            attempt: attempt + 1,
+            now,
+          });
+          continue;
+        }
+        throw error;
+      }
+      lastErrors = validationErrorsFromError(error);
+      if (attempt < maxAttempts) {
+        request = nextAttemptRequest(request, {
+          attempt: attempt + 1,
+          now,
+          validation_errors: lastErrors,
+        });
+        continue;
+      }
+      throw new V1Error(
+        'BLOCKED',
+        `Brain 输出在 ${attempts} 次尝试后仍未通过校验：${lastErrors[0]?.message ?? error.message}`,
+        {
+          reasonCode: 'brain_invalid_after_retries',
+          hint: '检查 Brain 输出或补充输入证据后重试',
+          details: {
+            validation_errors: lastErrors,
+            attempts,
+            warnings: lastWarnings,
+            last_error_code: error.code,
+          },
+        },
+      );
+    }
+    const currentResponse = response;
+    lastWarnings = currentResponse.warnings ?? [];
+    if (!isRecord(currentResponse.output)) {
       lastErrors = [
         {
           path: '$.output',
           code: 'model_invalid',
-          message: `Brain 未返回可用的系统模型（status=${response.status}）`,
+          message: `Brain 未返回可用的系统模型（status=${currentResponse.status}）`,
         },
       ];
     } else {
-      const brainOutput = response.output;
+      const brainOutput = currentResponse.output;
       const recipes = normalizeRecipes(brainOutput.navigation_recipes);
       const candidateRecipeIds = new Set<string>([
         ...knowledgeRecipeSet,
@@ -323,25 +436,25 @@ export async function runUnderstand(input: UnderstandInput): Promise<UnderstandR
       request = nextAttemptRequest(request, {
         attempt: attempt + 1,
         now,
-        validation_errors: lastErrors.map((error) => ({
-          path: error.path,
-          code: error.code,
-          message: error.message,
-        })),
+        validation_errors: lastErrors,
       });
     }
   }
 
   if (buildResult === null || response === null) {
-    throw new V1Error('BLOCKED', `系统模型不变量校验失败（重试后）：${lastErrors[0]?.message ?? '未知错误'}`, {
-      reasonCode: 'model_invalid',
-      hint: '检查 Brain 输出或补充输入证据后重试',
-      details: {
-        validation_errors: lastErrors,
-        attempts,
-        warnings: response?.warnings ?? [],
+    throw new V1Error(
+      'BLOCKED',
+      `系统模型在 ${attempts} 次尝试后仍未通过校验：${lastErrors[0]?.message ?? '未知错误'}`,
+      {
+        reasonCode: 'brain_invalid_after_retries',
+        hint: '检查 Brain 输出或补充输入证据后重试',
+        details: {
+          validation_errors: lastErrors,
+          attempts,
+          warnings: lastWarnings,
+        },
       },
-    });
+    );
   }
 
   const model = buildResult.model;

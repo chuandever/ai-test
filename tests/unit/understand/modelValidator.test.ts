@@ -443,3 +443,34 @@ describe('validateModelGate', () => {
     expect(nonBlockingQuestion.passed).toBe(false);
   });
 });
+
+describe('validateModelGate 空主题未知项', () => {
+  it('阻塞未知项 topic 或 question 为空时不能被任意 blocking 问题覆盖', () => {
+    const base = validModel();
+    const unknown = {
+      unknown_id: 'unk-empty',
+      topic: '  ',
+      question: '',
+      blocking: true,
+      impact: '影响',
+      suggested_action: '补充',
+    };
+    const model = validModel({ unknowns: [unknown] });
+    const result = validateModelGate(model, {
+      questions: [{ topic: '其它', question: '任意 blocking 问题', blocking: true }],
+      knownMaterialIds: new Set(['mat-001']),
+      recipeIds: new Set(['rcp-1']),
+    });
+    expect(result.passed).toBe(false);
+    expect(result.errors.some((error) => error.message.includes('阻塞未知项'))).toBe(true);
+    expect(base).toBeTruthy();
+    const noQuestion = validateModelGate(validModel({ unknowns: [{ ...unknown, topic: '主题' }] }), {
+      questions: [{ topic: '主题', question: '', blocking: true }],
+    });
+    expect(noQuestion.passed).toBe(false);
+    const byQuestion = validateModelGate(validModel({ unknowns: [{ ...unknown, topic: '', question: '具体问题？' }] }), {
+      questions: [{ topic: '无关', question: '具体问题？', blocking: true }],
+    });
+    expect(byQuestion.passed).toBe(false);
+  });
+});

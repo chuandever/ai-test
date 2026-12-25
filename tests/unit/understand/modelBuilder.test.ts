@@ -933,3 +933,192 @@ describe('buildSystemModel 运行时多页合并与导航补充', () => {
     expect(result.errors.some((error) => error.code === 'model_unknown_ref')).toBe(false);
   });
 });
+
+describe('buildSystemModel 导航验证语义与页面身份证保留', () => {
+  it('运行时显式 verified=false 不会被 Brain 提议洗白为已验', () => {
+    const bundle = makeBundle();
+    const sourceEvidence = collectSourceEvidence(undefined, { now: NOW });
+    const unverifiedNode = makeRuntime({
+      nav_items: [
+        {
+          label: '登录',
+          href: LOGIN_URL,
+          page_url: LOGIN_URL,
+          menu_path: [],
+          selectors: ['#submit'],
+          reachable_by: 'url',
+          verified: false,
+        },
+      ],
+    });
+    const matched = buildSystemModel({
+      bundle,
+      brainOutput: makeBrainOutput(),
+      runtime: unverifiedNode,
+      sourceEvidence,
+      now: NOW,
+      recipeIds: new Set(['rcp-known']),
+    });
+    const brainMatchedNode = matched.model.nav_graph.nodes.find((node) => node.node_id === 'nav-login-brain');
+    expect(brainMatchedNode?.verified).toBe(false);
+    expect(brainMatchedNode?.last_verified_at).toBeUndefined();
+
+    const noBrainNodes = makeBrainOutput();
+    (noBrainNodes.system_model as Record<string, unknown>).nav_graph = {
+      nodes: [],
+      edges: [],
+      recipe_ids: [],
+    };
+    const created = buildSystemModel({
+      bundle,
+      brainOutput: noBrainNodes,
+      runtime: unverifiedNode,
+      sourceEvidence,
+      now: NOW,
+    });
+    const runtimeNode = created.model.nav_graph.nodes.find((node) => node.page_id.startsWith('pg-login-'));
+    expect(runtimeNode?.verified).toBe(false);
+    expect(runtimeNode?.last_verified_at).toBeUndefined();
+
+    const brainEdgeOutput = makeBrainOutput();
+    const runtimeUnverifiedEdge = makeRuntime({
+      nav_edges: [
+        {
+          from_url: LOGIN_URL,
+          to_url: LOGIN_URL,
+          action: 'click',
+          label: '登录',
+          selector: '#submit',
+          verified: false,
+        },
+      ],
+    });
+    const edgeResult = buildSystemModel({
+      bundle,
+      brainOutput: brainEdgeOutput,
+      runtime: runtimeUnverifiedEdge,
+      sourceEvidence,
+      now: NOW,
+      recipeIds: new Set(['rcp-known']),
+    });
+    const clickEdges = edgeResult.model.nav_graph.edges.filter((edge) => edge.action === 'click');
+    expect(clickEdges).toHaveLength(1);
+    expect(clickEdges[0]?.verified).toBe(false);
+    expect(edgeResult.model.nav_graph.edges.some((edge) => edge.verified === false)).toBe(true);
+  });
+
+  it('运行时 verified=true 的边保持已验证，重复未验证边不提升', () => {
+    const bundle = makeBundle();
+    const sourceEvidence = collectSourceEvidence(undefined, { now: NOW });
+    const verifiedEdge = makeRuntime({
+      nav_edges: [
+        {
+          from_url: LOGIN_URL,
+          to_url: LOGIN_URL,
+          action: 'click',
+          label: '登录',
+          selector: '#submit',
+          verified: true,
+        },
+        {
+          from_url: LOGIN_URL,
+          to_url: LOGIN_URL,
+          action: 'click',
+          label: '登录',
+          selector: '#submit',
+          verified: false,
+        },
+      ],
+    });
+    const result = buildSystemModel({
+      bundle,
+      brainOutput: makeBrainOutput(),
+      runtime: verifiedEdge,
+      sourceEvidence,
+      now: NOW,
+      recipeIds: new Set(['rcp-known']),
+    });
+    const clickEdges = result.model.nav_graph.edges.filter((edge) => edge.action === 'click');
+    expect(clickEdges).toHaveLength(1);
+    expect(clickEdges[0]?.verified).toBe(true);
+
+    const duplicateUnverified = makeRuntime({
+      nav_edges: [
+        { from_url: LOGIN_URL, to_url: LOGIN_URL, action: 'click', verified: false },
+        { from_url: LOGIN_URL, to_url: LOGIN_URL, action: 'click', verified: false },
+      ],
+    });
+    const unverified = buildSystemModel({
+      bundle,
+      brainOutput: makeBrainOutput(),
+      runtime: duplicateUnverified,
+      sourceEvidence,
+      now: NOW,
+      recipeIds: new Set(['rcp-known']),
+    });
+    expect(unverified.model.nav_graph.edges.find((edge) => edge.action === 'click')?.verified).toBe(false);
+  });
+
+  it('保留 Brain 的关键选择器与显式消歧说明', () => {
+    const bundle = makeBundle();
+    const runtime = makeRuntime();
+    const output = makeBrainOutput();
+    const model = output.system_model as Record<string, unknown>;
+    const pages = model.pages as Array<Record<string, unknown>>;
+    pages.push(
+      brainPage({
+        page_id: 'pg-same-a',
+        title: '同名页',
+        url_pattern: '/same-a',
+        url_examples: [`${BASE}/same-a`],
+        headings: ['同名页'],
+        identity_card: {
+          page_id: 'pg-same-a',
+          url_pattern: '/same-a',
+          title: '同名页',
+          breadcrumb_signature: '',
+          menu_path_signature: '',
+          key_selectors: [{ selector: '.hero-a', role: 'container', note: '主视觉 A' }],
+          field_signature_hash: 'e3b0c44298fc',
+          disambiguator: '显式说明 A',
+          state: 'view',
+        },
+      }),
+      brainPage({
+        page_id: 'pg-same-b',
+        title: '同名页',
+        url_pattern: '/same-b',
+        url_examples: [`${BASE}/same-b`],
+        headings: ['同名页'],
+        identity_card: {
+          page_id: 'pg-same-b',
+          url_pattern: '/same-b',
+          title: '同名页',
+          breadcrumb_signature: '',
+          menu_path_signature: '',
+          key_selectors: [{ selector: '.row-b', role: 'row' }],
+          field_signature_hash: 'e3b0c44298fc',
+          state: 'view',
+        },
+      }),
+    );
+    const result = buildSystemModel({
+      bundle,
+      brainOutput: output,
+      runtime,
+      sourceEvidence: collectSourceEvidence(undefined, { now: NOW }),
+      now: NOW,
+      recipeIds: new Set(['rcp-known']),
+    });
+    expect(result.errors).toEqual([]);
+    const first = result.model.pages.find((page) => page.url_pattern === '/same-a');
+    const second = result.model.pages.find((page) => page.url_pattern === '/same-b');
+    expect(first?.identity_card.key_selectors).toEqual([
+      { selector: '.hero-a', role: 'container', note: '主视觉 A' },
+    ]);
+    expect(first?.identity_card.disambiguator).toBe('显式说明 A');
+    expect(first?.identity_card.state).toBe('view');
+    expect(second?.identity_card.key_selectors).toEqual([{ selector: '.row-b', role: 'row' }]);
+    expect(second?.identity_card.disambiguator).toContain('标题「同名页」');
+  });
+});

@@ -323,6 +323,10 @@ export class HttpBrainAdapter implements BrainAdapter {
   invoke(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse> {
     return this.engine.invoke(request, options);
   }
+
+  invokeSingleAttempt(request: BrainRequest, options?: BrainInvokeOptions): Promise<BrainResponse> {
+    return this.engine.invokeOnce(request, options);
+  }
 }
 
 export { postJson };
