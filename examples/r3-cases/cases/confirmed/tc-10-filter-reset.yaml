@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-10-filter-reset
 title: tc-10 筛选后点击重置清空筛选并恢复全量
-description: 先建立筛选态并记录基线行集合，重置后 chips 清空且行集合与基线一致。
+description: 先跨页记录全量基线行集合与总数，建立筛选态后记录筛选结果，重置后核对 chips 清零且全量行集合与基线一致。
 read_only: true
 expected_items:
   - id: e-precondition
@@ -28,6 +28,10 @@ steps:
     action: assert_row_set
     selector: .ant4-table tbody tr.ant4-table-row
     mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: select-vendor
     action: select
     selector: '#vendor-trigger'
@@ -42,6 +46,10 @@ steps:
     action: assert_row_set
     selector: .ant4-table tbody tr.ant4-table-row
     mode: capture
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text
   - id: click-reset
     action: click
     selector: .poae-table__header-reset
@@ -54,3 +62,7 @@ steps:
     selector: .ant4-table tbody tr.ant4-table-row
     compare_to: rows-baseline
     mode: same
+    page_size: 10
+    next_selector: .ant4-pagination-next
+    prev_selector: .ant4-pagination-prev
+    total_selector: .ant4-pagination-total-text

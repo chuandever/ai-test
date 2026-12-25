@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-16-cancel-correction-capability-missing",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:47:05.799Z",
-  "finished_at": "2026-12-25T08:47:05.799Z",
+  "started_at": "2026-12-25T08:59:28.314Z",
+  "finished_at": "2026-12-25T08:59:28.314Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "dffc95f3aeefc2b34232fb06a2860eb4e03b6802229188e76e3a407de1916e96"
+    "value": "4417ed83d641e996b632b6c45c609de84b80db7129d980474bc7cf3e73db1a69"
   },
   "summary": {
     "total": 1,
@@ -49,7 +49,7 @@
       "id": "preflight",
       "action": "preflight",
       "status": "blocked",
-      "started_at": "2026-12-25T08:47:05.799Z",
+      "started_at": "2026-12-25T08:59:28.314Z",
       "duration_ms": 0,
       "target": "preflight r3-tc-16-cancel-correction",
       "assertions": [],

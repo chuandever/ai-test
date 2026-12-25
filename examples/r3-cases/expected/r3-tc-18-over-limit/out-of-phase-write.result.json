@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-18-over-limit-out-of-phase-write",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:47:07.441Z",
-  "finished_at": "2026-12-25T08:47:07.441Z",
+  "started_at": "2026-12-25T08:59:30.079Z",
+  "finished_at": "2026-12-25T08:59:30.079Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "a749c992690a192a5a2a3b1ee808da3ff2d23d9e654215e5f0fd13f1c44781ad"
+    "value": "9c229d506475d431ce842682a340d50e364b4e11482c3e1dd27de457dc459971"
   },
   "summary": {
     "total": 1,
@@ -47,7 +47,7 @@
       "id": "preflight",
       "action": "preflight",
       "status": "blocked",
-      "started_at": "2026-12-25T08:47:07.441Z",
+      "started_at": "2026-12-25T08:59:30.079Z",
       "duration_ms": 0,
       "target": "preflight r3-tc-18-over-limit",
       "assertions": [],

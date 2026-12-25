@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-08-asset-manufacturer-filter-cascade-not-applied",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:46:58.407Z",
-  "finished_at": "2026-12-25T08:47:00.296Z",
+  "started_at": "2026-12-25T08:59:19.915Z",
+  "finished_at": "2026-12-25T08:59:21.802Z",
   "status": "failed",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "5085c9d5dae6b59fb88e38040aca5cc5bb4e8765b4b2ab57b688ea9c1a022a4b"
+    "value": "921668672d963c08d1e729c8f3579c8fd52b1a0c4046f191a3d8b2966d4b1f21"
   },
   "summary": {
     "total": 8,
@@ -44,13 +44,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:58.407Z",
-      "duration_ms": 538,
+      "started_at": "2026-12-25T08:59:19.915Z",
+      "duration_ms": 535,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,8 +58,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:58.945Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:59:20.450Z",
+      "duration_ms": 23,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -82,7 +82,7 @@
       "id": "baseline-rows",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:58.969Z",
+      "started_at": "2026-12-25T08:59:20.473Z",
       "duration_ms": 292,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
@@ -112,8 +112,8 @@
       "id": "asset-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:59.261Z",
-      "duration_ms": 266,
+      "started_at": "2026-12-25T08:59:20.765Z",
+      "duration_ms": 265,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(4)",
       "assertions": [
         {
@@ -153,7 +153,7 @@
       "id": "vendor-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:59.527Z",
+      "started_at": "2026-12-25T08:59:21.030Z",
       "duration_ms": 267,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(5)",
       "assertions": [
@@ -189,8 +189,8 @@
       "id": "select-asset",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:59.794Z",
-      "duration_ms": 166,
+      "started_at": "2026-12-25T08:59:21.297Z",
+      "duration_ms": 167,
       "target": "select \"低压L1 低压区域/低压厂站/1#进线柜\" #asset-trigger",
       "assertions": [],
       "evidence": [],
@@ -207,7 +207,7 @@
       "id": "asset-chip",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:59.960Z",
+      "started_at": "2026-12-25T08:59:21.464Z",
       "duration_ms": 4,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
@@ -218,7 +218,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 4
+          "elapsed_ms": 3
         }
       ],
       "evidence": [],
@@ -231,8 +231,8 @@
       "id": "asset-only-rows",
       "action": "assert_rows_in_set",
       "status": "failed",
-      "started_at": "2026-12-25T08:46:59.964Z",
-      "duration_ms": 279,
+      "started_at": "2026-12-25T08:59:21.468Z",
+      "duration_ms": 280,
       "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -254,7 +254,7 @@
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-08-asset-manufacturer-filter-cascade-not-applied/evidence/failure-asset-only-rows.png",
-          "captured_at": "2026-12-25T08:47:00.243Z"
+          "captured_at": "2026-12-25T08:59:21.748Z"
         }
       ],
       "readback": {
@@ -440,7 +440,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 4
+            "elapsed_ms": 3
           }
         ],
         "readback": {

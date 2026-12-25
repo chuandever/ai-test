@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-17-correction-input-default",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:47:06.110Z",
-  "finished_at": "2026-12-25T08:47:07.123Z",
+  "started_at": "2026-12-25T08:59:28.664Z",
+  "finished_at": "2026-12-25T08:59:29.727Z",
   "status": "passed",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "c24f759fd5f8b5ed6f9e3a069a3ad9080dbec33217bc27b176969432d569834f"
+    "value": "bb9f99366e3422f2726822b8bcd658cbe17ae5aebf86e0a4ba3e2db3c317934b"
   },
   "summary": {
     "total": 36,
@@ -44,13 +44,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.110Z",
-      "duration_ms": 529,
+      "started_at": "2026-12-25T08:59:28.665Z",
+      "duration_ms": 546,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,8 +58,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.639Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:59:29.211Z",
+      "duration_ms": 25,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -69,7 +69,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
-          "elapsed_ms": 23
+          "elapsed_ms": 24
         }
       ],
       "evidence": [],
@@ -82,13 +82,13 @@
       "id": "select-row",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.663Z",
-      "duration_ms": 30,
+      "started_at": "2026-12-25T08:59:29.236Z",
+      "duration_ms": 27,
       "target": "click .ant4-table tbody tr.ant4-table-row:nth-child(2) .ant4-checkbox",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -96,7 +96,7 @@
       "id": "row-checked",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.693Z",
+      "started_at": "2026-12-25T08:59:29.263Z",
       "duration_ms": 5,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row:nth-child(2) .ant4-checkbox-checked",
       "assertions": [
@@ -120,13 +120,13 @@
       "id": "open-correction",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.698Z",
+      "started_at": "2026-12-25T08:59:29.268Z",
       "duration_ms": 41,
       "target": "click .aging-analyse__correction:visible",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -134,8 +134,8 @@
       "id": "dialog-visible",
       "action": "expect_visible",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.739Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:59:29.309Z",
+      "duration_ms": 5,
       "target": "expect_visible .ant4-modal",
       "assertions": [
         {
@@ -145,7 +145,7 @@
           "passed": true,
           "selector": ".ant4-modal",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 4
         }
       ],
       "evidence": [],
@@ -159,8 +159,8 @@
       "id": "auth",
       "action": "auth_prompt",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.743Z",
-      "duration_ms": 47,
+      "started_at": "2026-12-25T08:59:29.314Z",
+      "duration_ms": 48,
       "target": "auth_prompt",
       "assertions": [
         {
@@ -177,7 +177,7 @@
         "success": true,
         "username_ref": "env:AITEST_USER",
         "password_ref": "[redacted]",
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -185,8 +185,8 @@
       "id": "default-zero",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.790Z",
-      "duration_ms": 20,
+      "started_at": "2026-12-25T08:59:29.362Z",
+      "duration_ms": 21,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -210,13 +210,13 @@
       "id": "click-down-at-zero",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.810Z",
-      "duration_ms": 44,
+      "started_at": "2026-12-25T08:59:29.383Z",
+      "duration_ms": 42,
       "target": "click .ant4-input-number-handler-down",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -224,7 +224,7 @@
       "id": "still-zero",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.854Z",
+      "started_at": "2026-12-25T08:59:29.425Z",
       "duration_ms": 6,
       "target": "expect_value #rate",
       "assertions": [
@@ -249,13 +249,13 @@
       "id": "click-up",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.860Z",
+      "started_at": "2026-12-25T08:59:29.431Z",
       "duration_ms": 28,
       "target": "click .ant4-input-number-handler-up",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -263,8 +263,8 @@
       "id": "after-up",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.888Z",
-      "duration_ms": 5,
+      "started_at": "2026-12-25T08:59:29.459Z",
+      "duration_ms": 6,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -288,13 +288,13 @@
       "id": "click-down-at-one",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.893Z",
-      "duration_ms": 28,
+      "started_at": "2026-12-25T08:59:29.465Z",
+      "duration_ms": 44,
       "target": "click .ant4-input-number-handler-down",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -302,8 +302,8 @@
       "id": "after-down",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.921Z",
-      "duration_ms": 6,
+      "started_at": "2026-12-25T08:59:29.509Z",
+      "duration_ms": 7,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -327,8 +327,8 @@
       "id": "clear-input",
       "action": "fill",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.927Z",
-      "duration_ms": 7,
+      "started_at": "2026-12-25T08:59:29.516Z",
+      "duration_ms": 6,
       "target": "fill #rate",
       "assertions": [],
       "evidence": [],
@@ -342,7 +342,7 @@
       "id": "clear-read",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.934Z",
+      "started_at": "2026-12-25T08:59:29.522Z",
       "duration_ms": 6,
       "target": "expect_value #rate",
       "assertions": [
@@ -353,7 +353,7 @@
           "passed": true,
           "selector": "#rate",
           "attempts": 1,
-          "elapsed_ms": 5
+          "elapsed_ms": 6
         }
       ],
       "evidence": [],
@@ -367,8 +367,8 @@
       "id": "type-five",
       "action": "press",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.940Z",
-      "duration_ms": 8,
+      "started_at": "2026-12-25T08:59:29.528Z",
+      "duration_ms": 10,
       "target": "press #rate",
       "assertions": [],
       "evidence": [],
@@ -382,8 +382,8 @@
       "id": "after-five",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.948Z",
-      "duration_ms": 6,
+      "started_at": "2026-12-25T08:59:29.538Z",
+      "duration_ms": 8,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -393,7 +393,7 @@
           "passed": true,
           "selector": "#rate",
           "attempts": 1,
-          "elapsed_ms": 6
+          "elapsed_ms": 7
         }
       ],
       "evidence": [],
@@ -407,8 +407,8 @@
       "id": "type-zero",
       "action": "press",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.954Z",
-      "duration_ms": 7,
+      "started_at": "2026-12-25T08:59:29.546Z",
+      "duration_ms": 8,
       "target": "press #rate",
       "assertions": [],
       "evidence": [],
@@ -422,48 +422,8 @@
       "id": "after-zero",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.961Z",
-      "duration_ms": 5,
-      "target": "expect_value #rate",
-      "assertions": [
-        {
-          "kind": "valueEquals",
-          "expected": "50",
-          "actual": "50",
-          "passed": true,
-          "selector": "#rate",
-          "attempts": 1,
-          "elapsed_ms": 4
-        }
-      ],
-      "evidence": [],
-      "readback": {
-        "value": "50",
-        "tag": "input"
-      }
-    },
-    {
-      "index": 21,
-      "id": "blur-50",
-      "action": "press",
-      "status": "passed",
-      "started_at": "2026-12-25T08:47:06.966Z",
+      "started_at": "2026-12-25T08:59:29.554Z",
       "duration_ms": 7,
-      "target": "press #rate",
-      "assertions": [],
-      "evidence": [],
-      "readback": {
-        "pressed": "Tab",
-        "selector": "#rate"
-      }
-    },
-    {
-      "index": 22,
-      "id": "read-50",
-      "action": "expect_value",
-      "status": "passed",
-      "started_at": "2026-12-25T08:47:06.973Z",
-      "duration_ms": 5,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -483,11 +443,51 @@
       }
     },
     {
+      "index": 21,
+      "id": "blur-50",
+      "action": "press",
+      "status": "passed",
+      "started_at": "2026-12-25T08:59:29.561Z",
+      "duration_ms": 6,
+      "target": "press #rate",
+      "assertions": [],
+      "evidence": [],
+      "readback": {
+        "pressed": "Tab",
+        "selector": "#rate"
+      }
+    },
+    {
+      "index": 22,
+      "id": "read-50",
+      "action": "expect_value",
+      "status": "passed",
+      "started_at": "2026-12-25T08:59:29.568Z",
+      "duration_ms": 7,
+      "target": "expect_value #rate",
+      "assertions": [
+        {
+          "kind": "valueEquals",
+          "expected": "50",
+          "actual": "50",
+          "passed": true,
+          "selector": "#rate",
+          "attempts": 1,
+          "elapsed_ms": 6
+        }
+      ],
+      "evidence": [],
+      "readback": {
+        "value": "50",
+        "tag": "input"
+      }
+    },
+    {
       "index": 23,
       "id": "type-100",
       "action": "fill",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.978Z",
+      "started_at": "2026-12-25T08:59:29.575Z",
       "duration_ms": 5,
       "target": "fill #rate",
       "assertions": [],
@@ -502,7 +502,7 @@
       "id": "after-100",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.983Z",
+      "started_at": "2026-12-25T08:59:29.580Z",
       "duration_ms": 7,
       "target": "expect_value #rate",
       "assertions": [
@@ -527,13 +527,13 @@
       "id": "click-up-at-100",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:06.990Z",
-      "duration_ms": 31,
+      "started_at": "2026-12-25T08:59:29.587Z",
+      "duration_ms": 39,
       "target": "click .ant4-input-number-handler-up",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -541,8 +541,8 @@
       "id": "still-100",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.021Z",
-      "duration_ms": 6,
+      "started_at": "2026-12-25T08:59:29.626Z",
+      "duration_ms": 7,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -552,7 +552,7 @@
           "passed": true,
           "selector": "#rate",
           "attempts": 1,
-          "elapsed_ms": 5
+          "elapsed_ms": 7
         }
       ],
       "evidence": [],
@@ -566,8 +566,8 @@
       "id": "type-negative",
       "action": "fill",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.027Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:59:29.633Z",
+      "duration_ms": 6,
       "target": "fill #rate",
       "assertions": [],
       "evidence": [],
@@ -581,7 +581,7 @@
       "id": "after-negative",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.031Z",
+      "started_at": "2026-12-25T08:59:29.639Z",
       "duration_ms": 7,
       "target": "expect_value #rate",
       "assertions": [
@@ -606,8 +606,8 @@
       "id": "blur-negative",
       "action": "press",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.038Z",
-      "duration_ms": 6,
+      "started_at": "2026-12-25T08:59:29.646Z",
+      "duration_ms": 7,
       "target": "press #rate",
       "assertions": [],
       "evidence": [],
@@ -621,8 +621,8 @@
       "id": "read-negative",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.044Z",
-      "duration_ms": 8,
+      "started_at": "2026-12-25T08:59:29.653Z",
+      "duration_ms": 7,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -632,7 +632,7 @@
           "passed": true,
           "selector": "#rate",
           "attempts": 1,
-          "elapsed_ms": 7
+          "elapsed_ms": 6
         }
       ],
       "evidence": [],
@@ -646,8 +646,8 @@
       "id": "type-over",
       "action": "fill",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.052Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:59:29.660Z",
+      "duration_ms": 5,
       "target": "fill #rate",
       "assertions": [],
       "evidence": [],
@@ -661,8 +661,8 @@
       "id": "after-over",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.056Z",
-      "duration_ms": 8,
+      "started_at": "2026-12-25T08:59:29.665Z",
+      "duration_ms": 9,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -672,7 +672,7 @@
           "passed": true,
           "selector": "#rate",
           "attempts": 1,
-          "elapsed_ms": 6
+          "elapsed_ms": 8
         }
       ],
       "evidence": [],
@@ -686,7 +686,7 @@
       "id": "blur-over",
       "action": "press",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.064Z",
+      "started_at": "2026-12-25T08:59:29.674Z",
       "duration_ms": 9,
       "target": "press #rate",
       "assertions": [],
@@ -701,8 +701,8 @@
       "id": "read-over",
       "action": "expect_value",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.073Z",
-      "duration_ms": 6,
+      "started_at": "2026-12-25T08:59:29.683Z",
+      "duration_ms": 7,
       "target": "expect_value #rate",
       "assertions": [
         {
@@ -726,13 +726,13 @@
       "id": "close-dialog",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.079Z",
-      "duration_ms": 42,
+      "started_at": "2026-12-25T08:59:29.690Z",
+      "duration_ms": 35,
       "target": "click .ant4-modal button.ant4-btn-default",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -740,7 +740,7 @@
       "id": "closed",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:07.121Z",
+      "started_at": "2026-12-25T08:59:29.725Z",
       "duration_ms": 2,
       "target": "expect_count #rate:visible",
       "assertions": [
@@ -751,7 +751,7 @@
           "passed": true,
           "selector": "#rate:visible",
           "attempts": 1,
-          "elapsed_ms": 2
+          "elapsed_ms": 1
         }
       ],
       "evidence": [],
@@ -884,7 +884,7 @@
             "passed": true,
             "selector": "#rate",
             "attempts": 1,
-            "elapsed_ms": 5
+            "elapsed_ms": 6
           }
         ],
         "readback": {
@@ -908,7 +908,7 @@
             "passed": true,
             "selector": "#rate",
             "attempts": 1,
-            "elapsed_ms": 5
+            "elapsed_ms": 7
           }
         ],
         "readback": {
@@ -932,7 +932,7 @@
             "passed": true,
             "selector": "#rate",
             "attempts": 1,
-            "elapsed_ms": 7
+            "elapsed_ms": 6
           }
         ],
         "readback": {

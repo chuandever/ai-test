@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-10-filter-reset-reset-blocked",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:47:00.907Z",
-  "finished_at": "2026-12-25T08:47:01.727Z",
+  "started_at": "2026-12-25T08:59:22.419Z",
+  "finished_at": "2026-12-25T08:59:23.512Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "27ee0666eaabe58775f9101c56feea59ce158f54f3c1ea0d3f03e2993069e9eb"
+    "value": "29440c4f77fdfe80fefcd04c2037a50503f3a97ae93583388a02cf303d3b8cca"
   },
   "summary": {
     "total": 7,
@@ -46,13 +46,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:00.907Z",
-      "duration_ms": 531,
+      "started_at": "2026-12-25T08:59:22.419Z",
+      "duration_ms": 536,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -60,8 +60,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:01.438Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:59:22.955Z",
+      "duration_ms": 26,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -71,7 +71,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
-          "elapsed_ms": 23
+          "elapsed_ms": 24
         }
       ],
       "evidence": [],
@@ -84,14 +84,14 @@
       "id": "rows-baseline",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:01.462Z",
-      "duration_ms": 17,
+      "started_at": "2026-12-25T08:59:22.981Z",
+      "duration_ms": 301,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
           "kind": "rowSetCaptured",
           "expected": "记录基线行集合",
-          "actual": "10 行",
+          "actual": "12 行",
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row"
         }
@@ -99,8 +99,14 @@
       "evidence": [],
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row",
-        "row_count": 10,
-        "mode": "capture"
+        "row_count": 12,
+        "mode": "capture",
+        "pages": 2,
+        "rows_per_page": [
+          10,
+          2
+        ],
+        "total_observed": 12
       }
     },
     {
@@ -108,8 +114,8 @@
       "id": "select-vendor",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:01.479Z",
-      "duration_ms": 181,
+      "started_at": "2026-12-25T08:59:23.282Z",
+      "duration_ms": 165,
       "target": "select #vendor-trigger",
       "assertions": [],
       "evidence": [],
@@ -124,8 +130,8 @@
       "id": "chips-before",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:01.660Z",
-      "duration_ms": 5,
+      "started_at": "2026-12-25T08:59:23.447Z",
+      "duration_ms": 4,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -135,7 +141,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 4
+          "elapsed_ms": 3
         }
       ],
       "evidence": [],
@@ -148,8 +154,8 @@
       "id": "rows-filtered",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:01.665Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:59:23.451Z",
+      "duration_ms": 10,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -164,7 +170,12 @@
       "readback": {
         "selector": ".ant4-table tbody tr.ant4-table-row",
         "row_count": 6,
-        "mode": "capture"
+        "mode": "capture",
+        "pages": 1,
+        "rows_per_page": [
+          6
+        ],
+        "total_observed": 6
       }
     },
     {
@@ -172,7 +183,7 @@
       "id": "click-reset",
       "action": "click",
       "status": "blocked",
-      "started_at": "2026-12-25T08:47:01.673Z",
+      "started_at": "2026-12-25T08:59:23.464Z",
       "duration_ms": 0,
       "target": "click .poae-table__header-reset",
       "assertions": [],
@@ -180,7 +191,7 @@
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-10-filter-reset-reset-blocked/evidence/failure-click-reset.png",
-          "captured_at": "2026-12-25T08:47:01.673Z"
+          "captured_at": "2026-12-25T08:59:23.464Z"
         }
       ],
       "error": {
@@ -234,7 +245,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 4
+            "elapsed_ms": 3
           }
         ],
         "readback": {

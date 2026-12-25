@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-11-correction-button-default",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:47:03.151Z",
-  "finished_at": "2026-12-25T08:47:04.575Z",
+  "started_at": "2026-12-25T08:59:25.475Z",
+  "finished_at": "2026-12-25T08:59:26.913Z",
   "status": "passed",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "78f12d23ad209c5d2c6b81ecd2c315c16c23e42b0886e2db2de9c75033106b2c"
+    "value": "366ceff2bb061b1d5d839a5a90363093dc0321195ddfb5f0bb9f6883b51d1a5e"
   },
   "summary": {
     "total": 12,
@@ -44,13 +44,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:03.151Z",
-      "duration_ms": 532,
+      "started_at": "2026-12-25T08:59:25.475Z",
+      "duration_ms": 531,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,8 +58,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:03.683Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:59:26.006Z",
+      "duration_ms": 25,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -82,8 +82,8 @@
       "id": "button-disabled",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:03.707Z",
-      "duration_ms": 5,
+      "started_at": "2026-12-25T08:59:26.031Z",
+      "duration_ms": 4,
       "target": "expect_count .aging-analyse__correction:visible:disabled",
       "assertions": [
         {
@@ -106,13 +106,13 @@
       "id": "click-disabled",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:03.712Z",
-      "duration_ms": 14,
+      "started_at": "2026-12-25T08:59:26.035Z",
+      "duration_ms": 12,
       "target": "click .aging-analyse__correction:visible",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -120,7 +120,7 @@
       "id": "no-dialog",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:03.726Z",
+      "started_at": "2026-12-25T08:59:26.047Z",
       "duration_ms": 2,
       "target": "expect_count .ant4-modal.open",
       "assertions": [
@@ -144,7 +144,7 @@
       "id": "no-request",
       "action": "expect_no_request",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:03.728Z",
+      "started_at": "2026-12-25T08:59:26.049Z",
       "duration_ms": 503,
       "target": "expect_no_request",
       "assertions": [
@@ -167,15 +167,15 @@
       "id": "hover-button",
       "action": "hover",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:04.231Z",
-      "duration_ms": 298,
+      "started_at": "2026-12-25T08:59:26.552Z",
+      "duration_ms": 307,
       "target": "hover .aging-analyse__correction:visible",
       "assertions": [],
       "evidence": [
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-11-correction-button-default/evidence/hover-hover-button.png",
-          "captured_at": "2026-12-25T08:47:04.472Z"
+          "captured_at": "2026-12-25T08:59:26.797Z"
         }
       ],
       "readback": {
@@ -189,8 +189,8 @@
       "id": "hover-tip",
       "action": "expect_text",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:04.529Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:59:26.859Z",
+      "duration_ms": 6,
       "target": "expect_text .ant4-tooltip",
       "assertions": [
         {
@@ -200,7 +200,7 @@
           "passed": true,
           "selector": ".ant4-tooltip",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 5
         }
       ],
       "evidence": [],
@@ -213,13 +213,13 @@
       "id": "select-row",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:04.533Z",
-      "duration_ms": 26,
+      "started_at": "2026-12-25T08:59:26.865Z",
+      "duration_ms": 31,
       "target": "click .ant4-table tbody tr.ant4-table-row:nth-child(3) .ant4-checkbox",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -227,8 +227,8 @@
       "id": "row-checked",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:04.559Z",
-      "duration_ms": 4,
+      "started_at": "2026-12-25T08:59:26.896Z",
+      "duration_ms": 5,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row:nth-child(3) .ant4-checkbox-checked",
       "assertions": [
         {
@@ -238,7 +238,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row:nth-child(3) .ant4-checkbox-checked",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 5
         }
       ],
       "evidence": [],
@@ -251,7 +251,7 @@
       "id": "row-highlight",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:04.563Z",
+      "started_at": "2026-12-25T08:59:26.901Z",
       "duration_ms": 7,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row:nth-child(3).ant4-table-row-selected",
       "assertions": [
@@ -262,7 +262,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row:nth-child(3).ant4-table-row-selected",
           "attempts": 1,
-          "elapsed_ms": 6
+          "elapsed_ms": 7
         }
       ],
       "evidence": [],
@@ -275,7 +275,7 @@
       "id": "button-enabled",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:47:04.570Z",
+      "started_at": "2026-12-25T08:59:26.908Z",
       "duration_ms": 5,
       "target": "expect_count .aging-analyse__correction:visible:not(:disabled)",
       "assertions": [
@@ -363,7 +363,7 @@
             "passed": true,
             "selector": ".ant4-tooltip",
             "attempts": 1,
-            "elapsed_ms": 3
+            "elapsed_ms": 5
           }
         ],
         "readback": {
@@ -386,7 +386,7 @@
             "passed": true,
             "selector": ".ant4-table tbody tr.ant4-table-row:nth-child(3).ant4-table-row-selected",
             "attempts": 1,
-            "elapsed_ms": 6
+            "elapsed_ms": 7
           }
         ],
         "readback": {

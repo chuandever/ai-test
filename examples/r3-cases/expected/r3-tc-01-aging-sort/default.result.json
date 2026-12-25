@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-01-aging-sort-default",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:46:21.807Z",
-  "finished_at": "2026-12-25T08:46:23.332Z",
+  "started_at": "2026-12-25T08:58:42.910Z",
+  "finished_at": "2026-12-25T08:58:44.453Z",
   "status": "passed",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "fa446578336251333f1674432ab63e20da73dcd8b8e1d6d5c957d1d92d4e2c9d"
+    "value": "14277fe66567114f3e3ab23b6746a6d2a0737a6b1fcbfbc629afac803c27593f"
   },
   "summary": {
     "total": 7,
@@ -47,13 +47,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:21.811Z",
-      "duration_ms": 553,
+      "started_at": "2026-12-25T08:58:42.913Z",
+      "duration_ms": 563,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -61,8 +61,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:22.364Z",
-      "duration_ms": 31,
+      "started_at": "2026-12-25T08:58:43.476Z",
+      "duration_ms": 32,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -85,8 +85,8 @@
       "id": "s1-default",
       "action": "assert_series_order",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:22.395Z",
-      "duration_ms": 306,
+      "started_at": "2026-12-25T08:58:43.508Z",
+      "duration_ms": 316,
       "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(3)",
       "assertions": [
         {
@@ -207,7 +207,7 @@
         "pagination_stop_reason": "done",
         "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
         "aria_sort": "descending",
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false",
         "url_sort_params": {
           "sortField": "aging",
           "ascByAging": "false"
@@ -220,13 +220,13 @@
       "id": "click-aging-header",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:22.701Z",
-      "duration_ms": 29,
+      "started_at": "2026-12-25T08:58:43.824Z",
+      "duration_ms": 26,
       "target": "click .ant4-table thead th:nth-child(3)",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=true"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=true"
       }
     },
     {
@@ -234,7 +234,7 @@
       "id": "s2-asc",
       "action": "assert_series_order",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:22.730Z",
+      "started_at": "2026-12-25T08:58:43.850Z",
       "duration_ms": 286,
       "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(3)",
       "assertions": [
@@ -356,7 +356,7 @@
         "pagination_stop_reason": "done",
         "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
         "aria_sort": "ascending",
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=true",
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=true",
         "url_sort_params": {
           "sortField": "aging",
           "ascByAging": "true"
@@ -369,13 +369,13 @@
       "id": "click-aging-header-again",
       "action": "click",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:23.016Z",
+      "started_at": "2026-12-25T08:58:44.136Z",
       "duration_ms": 30,
       "target": "click .ant4-table thead th:nth-child(3)",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -383,8 +383,8 @@
       "id": "s3-desc",
       "action": "assert_series_order",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:23.046Z",
-      "duration_ms": 285,
+      "started_at": "2026-12-25T08:58:44.166Z",
+      "duration_ms": 286,
       "target": "assert_series_order .ant4-table tbody tr.ant4-table-row td:nth-child(3)",
       "assertions": [
         {
@@ -505,7 +505,7 @@
         "pagination_stop_reason": "done",
         "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
         "aria_sort": "descending",
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false",
         "url_sort_params": {
           "sortField": "aging",
           "ascByAging": "false"
@@ -652,7 +652,7 @@
           "pagination_stop_reason": "done",
           "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
           "aria_sort": "descending",
-          "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+          "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false",
           "url_sort_params": {
             "sortField": "aging",
             "ascByAging": "false"
@@ -786,7 +786,7 @@
           "pagination_stop_reason": "done",
           "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
           "aria_sort": "ascending",
-          "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=true",
+          "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=true",
           "url_sort_params": {
             "sortField": "aging",
             "ascByAging": "true"
@@ -920,7 +920,7 @@
           "pagination_stop_reason": "done",
           "aria_sort_selector": ".ant4-table thead th:nth-child(3)",
           "aria_sort": "descending",
-          "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false",
+          "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false",
           "url_sort_params": {
             "sortField": "aging",
             "ascByAging": "false"

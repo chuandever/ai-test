@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-07-manufacturer-model-filter-single-model",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:46:50.707Z",
-  "finished_at": "2026-12-25T08:46:52.145Z",
+  "started_at": "2026-12-25T08:59:12.089Z",
+  "finished_at": "2026-12-25T08:59:13.537Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "718d5de64921058a134bd7707220e930bfdec42085af744fbca9929e48eb87c8"
+    "value": "cd5ef674231f0aeb60e70a652e9a90e7f1a42f1875fc92537349bcf03cf26142"
   },
   "summary": {
     "total": 5,
@@ -46,13 +46,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:50.707Z",
-      "duration_ms": 540,
+      "started_at": "2026-12-25T08:59:12.089Z",
+      "duration_ms": 536,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -60,8 +60,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:51.247Z",
-      "duration_ms": 26,
+      "started_at": "2026-12-25T08:59:12.625Z",
+      "duration_ms": 30,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -71,7 +71,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
-          "elapsed_ms": 25
+          "elapsed_ms": 29
         }
       ],
       "evidence": [],
@@ -84,8 +84,8 @@
       "id": "baseline-rows",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:51.273Z",
-      "duration_ms": 292,
+      "started_at": "2026-12-25T08:59:12.655Z",
+      "duration_ms": 296,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -114,8 +114,8 @@
       "id": "vendor-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:51.565Z",
-      "duration_ms": 263,
+      "started_at": "2026-12-25T08:59:12.951Z",
+      "duration_ms": 266,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(5)",
       "assertions": [
         {
@@ -150,8 +150,8 @@
       "id": "model-distinct",
       "action": "assert_data_distinct",
       "status": "blocked",
-      "started_at": "2026-12-25T08:46:51.828Z",
-      "duration_ms": 264,
+      "started_at": "2026-12-25T08:59:13.217Z",
+      "duration_ms": 265,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(6)",
       "assertions": [
         {
@@ -166,7 +166,7 @@
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-07-manufacturer-model-filter-single-model/evidence/failure-model-distinct.png",
-          "captured_at": "2026-12-25T08:46:52.092Z"
+          "captured_at": "2026-12-25T08:59:13.482Z"
         }
       ],
       "readback": {

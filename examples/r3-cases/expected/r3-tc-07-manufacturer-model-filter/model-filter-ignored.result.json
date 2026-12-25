@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-07-manufacturer-model-filter-model-filter-ignored",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:46:52.446Z",
-  "finished_at": "2026-12-25T08:46:54.259Z",
+  "started_at": "2026-12-25T08:59:13.927Z",
+  "finished_at": "2026-12-25T08:59:15.779Z",
   "status": "failed",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "586918f1a5a933f4964f96e6d43a7700927010f4bc0b1fc57cf922764386e2f3"
+    "value": "799e17288032f21a03db4145638593fb422fcb9bc2cef19ab1f5dab4129ace75"
   },
   "summary": {
     "total": 12,
@@ -44,13 +44,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:52.446Z",
-      "duration_ms": 531,
+      "started_at": "2026-12-25T08:59:13.927Z",
+      "duration_ms": 563,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -58,8 +58,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:52.977Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:59:14.490Z",
+      "duration_ms": 28,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -69,7 +69,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
-          "elapsed_ms": 23
+          "elapsed_ms": 27
         }
       ],
       "evidence": [],
@@ -82,8 +82,8 @@
       "id": "baseline-rows",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:53.001Z",
-      "duration_ms": 293,
+      "started_at": "2026-12-25T08:59:14.518Z",
+      "duration_ms": 296,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -112,8 +112,8 @@
       "id": "vendor-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:53.294Z",
-      "duration_ms": 266,
+      "started_at": "2026-12-25T08:59:14.814Z",
+      "duration_ms": 269,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(5)",
       "assertions": [
         {
@@ -148,8 +148,8 @@
       "id": "model-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:53.560Z",
-      "duration_ms": 266,
+      "started_at": "2026-12-25T08:59:15.083Z",
+      "duration_ms": 264,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(6)",
       "assertions": [
         {
@@ -183,8 +183,8 @@
       "id": "select-vendor",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:53.826Z",
-      "duration_ms": 167,
+      "started_at": "2026-12-25T08:59:15.347Z",
+      "duration_ms": 169,
       "target": "select #vendor-trigger",
       "assertions": [],
       "evidence": [],
@@ -199,8 +199,8 @@
       "id": "vendor-chip",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:53.993Z",
-      "duration_ms": 3,
+      "started_at": "2026-12-25T08:59:15.516Z",
+      "duration_ms": 5,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
         {
@@ -223,8 +223,8 @@
       "id": "vendor-only-set",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:53.996Z",
-      "duration_ms": 10,
+      "started_at": "2026-12-25T08:59:15.521Z",
+      "duration_ms": 9,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -252,8 +252,8 @@
       "id": "select-model",
       "action": "select",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:54.006Z",
-      "duration_ms": 170,
+      "started_at": "2026-12-25T08:59:15.530Z",
+      "duration_ms": 167,
       "target": "select #model-trigger",
       "assertions": [],
       "evidence": [],
@@ -268,7 +268,7 @@
       "id": "filter-chips",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:54.176Z",
+      "started_at": "2026-12-25T08:59:15.697Z",
       "duration_ms": 4,
       "target": "expect_count .ant4-select-selection-item",
       "assertions": [
@@ -279,7 +279,7 @@
           "passed": true,
           "selector": ".ant4-select-selection-item",
           "attempts": 1,
-          "elapsed_ms": 3
+          "elapsed_ms": 4
         }
       ],
       "evidence": [],
@@ -292,7 +292,7 @@
       "id": "rows-vendor",
       "action": "assert_rows_in_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:54.180Z",
+      "started_at": "2026-12-25T08:59:15.701Z",
       "duration_ms": 9,
       "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
@@ -341,8 +341,8 @@
       "id": "rows-model",
       "action": "assert_rows_in_set",
       "status": "failed",
-      "started_at": "2026-12-25T08:46:54.189Z",
-      "duration_ms": 8,
+      "started_at": "2026-12-25T08:59:15.710Z",
+      "duration_ms": 7,
       "target": "assert_rows_in_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -364,7 +364,7 @@
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-07-manufacturer-model-filter-model-filter-ignored/evidence/failure-rows-model.png",
-          "captured_at": "2026-12-25T08:46:54.197Z"
+          "captured_at": "2026-12-25T08:59:15.717Z"
         }
       ],
       "readback": {
@@ -508,7 +508,7 @@
             "passed": true,
             "selector": ".ant4-select-selection-item",
             "attempts": 1,
-            "elapsed_ms": 3
+            "elapsed_ms": 4
           }
         ],
         "readback": {

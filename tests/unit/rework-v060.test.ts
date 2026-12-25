@@ -1630,6 +1630,22 @@ describe('筛选逐行断言与行集合子集', () => {
     });
   });
 
+  it('tc-10 行集合断言全部声明跨页与总数核对', () => {
+    const definition10 = loadCaseFile(
+      path.resolve('examples/r3-cases/cases/confirmed/tc-10-filter-reset.yaml'),
+    );
+    for (const stepId of ['rows-baseline', 'rows-filtered', 'rows-restored']) {
+      const step = definition10.steps.find((entry) => entry.id === stepId);
+      expect(step).toMatchObject({
+        action: 'assert_row_set',
+        page_size: 10,
+        next_selector: '.ant4-pagination-next',
+        prev_selector: '.ant4-pagination-prev',
+        total_selector: '.ant4-pagination-total-text',
+      });
+    }
+  });
+
   it('tc-17 用例包含正值下箭头递减步骤与预期项', () => {
     const definition17 = loadCaseFile(
       path.resolve('examples/r3-cases/cases/confirmed/tc-17-correction-input.yaml'),

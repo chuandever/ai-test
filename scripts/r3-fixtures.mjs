@@ -91,7 +91,19 @@ const scenarios = [
   },
   { case: 'tc-09-manufacturer-crud.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
   { case: 'tc-10-filter-reset.yaml', name: 'reset-blocked', expect: { status: 'blocked' } },
-  { case: 'tc-10-filter-reset.yaml', name: 'reset-allowed', allowReset: true, expect: { status: 'passed' } },
+  {
+    case: 'tc-10-filter-reset.yaml',
+    name: 'reset-allowed',
+    allowReset: true,
+    expect: {
+      status: 'passed',
+      rowSetChecks: [
+        { step: 'rows-baseline', rowCount: 12, pages: 2, rowsPerPage: [10, 2], totalObserved: 12 },
+        { step: 'rows-filtered', rowCount: 6, pages: 1, rowsPerPage: [6], totalObserved: 6 },
+        { step: 'rows-restored', rowCount: 12, pages: 2, rowsPerPage: [10, 2], totalObserved: 12 },
+      ],
+    },
+  },
   { case: 'tc-11-correction-button.yaml', name: 'default', expect: { status: 'passed' } },
   { case: 'tc-12-theme-color.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
   { case: 'tc-14-correction-plus10.yaml', name: 'out-of-phase-write', expect: { status: 'blocked', reason: 'out_of_phase_write' } },
@@ -162,6 +174,26 @@ function validateScenario(result, scenario) {
       if (emptyLabels > 0) {
         issues.push(`icon-segments 仍有 ${emptyLabels} 行档位文案为空`);
       }
+    }
+  }
+  for (const check of expect.rowSetChecks ?? []) {
+    const step = result.steps.find((item) => item.id === check.step);
+    const readback = step?.readback;
+    if (!readback) {
+      issues.push(`${check.step} 步骤缺少 readback`);
+      continue;
+    }
+    if (readback.row_count !== check.rowCount) {
+      issues.push(`${check.step} row_count 应为 ${check.rowCount}，实际 ${readback.row_count}`);
+    }
+    if (readback.pages !== check.pages) {
+      issues.push(`${check.step} pages 应为 ${check.pages}，实际 ${readback.pages}`);
+    }
+    if (JSON.stringify(readback.rows_per_page) !== JSON.stringify(check.rowsPerPage)) {
+      issues.push(`${check.step} rows_per_page 应为 ${JSON.stringify(check.rowsPerPage)}，实际 ${JSON.stringify(readback.rows_per_page)}`);
+    }
+    if (readback.total_observed !== check.totalObserved) {
+      issues.push(`${check.step} total_observed 应为 ${check.totalObserved}，实际 ${readback.total_observed}`);
     }
   }
   if (expect.failedAssertionKind) {

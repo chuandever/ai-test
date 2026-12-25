@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-08-asset-manufacturer-filter-single-vendor",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:46:56.648Z",
-  "finished_at": "2026-12-25T08:46:58.099Z",
+  "started_at": "2026-12-25T08:59:18.165Z",
+  "finished_at": "2026-12-25T08:59:19.599Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "309d5da20b4526f4587b2a263a089682d982158802152c2c322ea58fb971dba3"
+    "value": "a96926499aa264efcbfc8e0b03f7dc49e2265842367bff3d7ef28e114b1179a6"
   },
   "summary": {
     "total": 5,
@@ -46,13 +46,13 @@
       "id": "open-aging",
       "action": "goto",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:56.648Z",
-      "duration_ms": 535,
+      "started_at": "2026-12-25T08:59:18.165Z",
+      "duration_ms": 534,
       "target": "goto /aging",
       "assertions": [],
       "evidence": [],
       "readback": {
-        "url": "http://127.0.0.1:42083/aging?sortField=aging&ascByAging=false"
+        "url": "http://127.0.0.1:37451/aging?sortField=aging&ascByAging=false"
       }
     },
     {
@@ -60,8 +60,8 @@
       "id": "rows-loaded",
       "action": "expect_count",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:57.183Z",
-      "duration_ms": 24,
+      "started_at": "2026-12-25T08:59:18.699Z",
+      "duration_ms": 25,
       "target": "expect_count .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -71,7 +71,7 @@
           "passed": true,
           "selector": ".ant4-table tbody tr.ant4-table-row",
           "attempts": 1,
-          "elapsed_ms": 23
+          "elapsed_ms": 24
         }
       ],
       "evidence": [],
@@ -84,8 +84,8 @@
       "id": "baseline-rows",
       "action": "assert_row_set",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:57.207Z",
-      "duration_ms": 303,
+      "started_at": "2026-12-25T08:59:18.724Z",
+      "duration_ms": 289,
       "target": "assert_row_set .ant4-table tbody tr.ant4-table-row",
       "assertions": [
         {
@@ -114,8 +114,8 @@
       "id": "asset-distinct",
       "action": "assert_data_distinct",
       "status": "passed",
-      "started_at": "2026-12-25T08:46:57.510Z",
-      "duration_ms": 266,
+      "started_at": "2026-12-25T08:59:19.013Z",
+      "duration_ms": 267,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(4)",
       "assertions": [
         {
@@ -155,7 +155,7 @@
       "id": "vendor-distinct",
       "action": "assert_data_distinct",
       "status": "blocked",
-      "started_at": "2026-12-25T08:46:57.776Z",
+      "started_at": "2026-12-25T08:59:19.280Z",
       "duration_ms": 266,
       "target": "assert_data_distinct .ant4-table tbody tr.ant4-table-row td:nth-child(5)",
       "assertions": [
@@ -171,7 +171,7 @@
         {
           "kind": "screenshot",
           "path": "iterations/2026-12/runs/r3-fixture-tc-08-asset-manufacturer-filter-single-vendor/evidence/failure-vendor-distinct.png",
-          "captured_at": "2026-12-25T08:46:58.043Z"
+          "captured_at": "2026-12-25T08:59:19.546Z"
         }
       ],
       "readback": {

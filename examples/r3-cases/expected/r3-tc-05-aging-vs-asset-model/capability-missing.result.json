@@ -2,8 +2,8 @@
   "run_id": "r3-fixture-tc-05-aging-vs-asset-model-capability-missing",
   "kind": "case",
   "project": "r3cases",
-  "started_at": "2026-12-25T08:46:32.642Z",
-  "finished_at": "2026-12-25T08:46:32.642Z",
+  "started_at": "2026-12-25T08:58:53.848Z",
+  "finished_at": "2026-12-25T08:58:53.848Z",
   "status": "blocked",
   "state": {
     "value": "unknown",
@@ -11,18 +11,18 @@
   },
   "environment": {
     "id": "local",
-    "base_url": "http://127.0.0.1:42083"
+    "base_url": "http://127.0.0.1:37451"
   },
   "version": {
     "tool": "0.6.1",
     "sources": [],
-    "environment": "http://127.0.0.1:42083"
+    "environment": "http://127.0.0.1:37451"
   },
   "tool_version": "0.6.1",
   "resource_hash": {
     "algorithm": "sha256",
     "scope": "snapshot+requests",
-    "value": "86d93627a0344dd97b56d8c6448831fe95016e3cddfb2ee8f81509a0950e4f10"
+    "value": "2f29874de15f93b434dbb54b04d3d2d14ee4f4da353ef3f9223462d186adb7e4"
   },
   "summary": {
     "total": 1,
@@ -49,7 +49,7 @@
       "id": "preflight",
       "action": "preflight",
       "status": "blocked",
-      "started_at": "2026-12-25T08:46:32.642Z",
+      "started_at": "2026-12-25T08:58:53.848Z",
       "duration_ms": 0,
       "target": "preflight r3-tc-05-aging-vs-asset-model",
       "assertions": [],
