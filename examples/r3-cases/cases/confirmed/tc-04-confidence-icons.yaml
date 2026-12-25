@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-04-confidence-icons
 title: tc-04 置信度图标：高 3 格、中 2 格、低 1 格，未知档单列
-description: 依据 T-R3-04；档位不足由数据门禁产出 data_missing_tier，图标格数逐行读取。
+description: 档位不足由数据门禁产出 data_missing_tier，图标格数逐行读取。
 read_only: true
 expected_items:
   - id: e-tiers-present
