@@ -1,4 +1,8 @@
-import { buildBrainRequest, prepareUntrustedMaterials } from '../brain/contextBuilder.js';
+import {
+  buildBrainRequest,
+  materialGapWarnings,
+  prepareUntrustedMaterials,
+} from '../brain/contextBuilder.js';
 import type { MaterialInput, MaterialLimits } from '../brain/contextBuilder.js';
 import { errorMessage } from '../core/errors.js';
 import { ATTRIBUTION_CATEGORIES, PROMPT_VERSION } from '../contracts/constants.js';
@@ -8,6 +12,7 @@ import type {
   BrainRequest,
   BrainRequestOutputSpec,
   BrainResponse,
+  Gap,
   Verdict,
 } from '../contracts/types.js';
 import type { RunResult } from '../types.js';
@@ -62,6 +67,8 @@ export interface TriageOutcome {
   attribution: Attribution | null;
   triage_source: TriageSource;
   warnings: string[];
+  /** 材料截断/超限等输入缺口，汇总进 warnings 供判定与交付报告呈现。 */
+  gaps?: Gap[];
   request?: BrainRequest;
   error?: string;
 }
@@ -224,6 +231,8 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
     options.untrustedMaterials ?? [],
     options.materialLimits ?? {},
   );
+  const materialWarnings = materialGapWarnings(preparedMaterials.gaps);
+  const materialGaps = preparedMaterials.gaps;
   const request = buildBrainRequest({
     task: 'triage',
     context,
@@ -248,7 +257,8 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
       invoked: true,
       attribution: null,
       triage_source: 'none',
-      warnings: ['triage_failed'],
+      warnings: ['triage_failed', ...materialWarnings],
+      gaps: materialGaps,
       request,
       error: errorMessage(error),
     };
@@ -260,7 +270,8 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
       invoked: true,
       attribution: null,
       triage_source: 'none',
-      warnings: ['triage_failed'],
+      warnings: ['triage_failed', ...materialWarnings],
+      gaps: materialGaps,
       request,
       error: 'triage 输出缺少 attributions 数组',
     };
@@ -275,7 +286,8 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
       invoked: true,
       attribution: null,
       triage_source: 'none',
-      warnings: ['triage_failed'],
+      warnings: ['triage_failed', ...materialWarnings],
+      gaps: materialGaps,
       request,
       error: 'triage 归因不符合契约形状',
     };
@@ -285,7 +297,8 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
     invoked: true,
     attribution: chosen,
     triage_source: chosen ? 'brain' : 'none',
-    warnings: [],
+    warnings: [...materialWarnings],
+    gaps: materialGaps,
     request,
   };
 }

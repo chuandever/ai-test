@@ -1,0 +1,493 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type { AitestError } from '../../../src/core/errors.js';
+import {
+  KnowledgeStore,
+  markKnowledgeStale,
+  recordKnowledgeReuse,
+  verifyKnowledgeOnUse,
+  type KnowledgeRuntimeProbe,
+} from '../../../src/knowledge/index.js';
+import { cleanup, tempDir } from '../../helpers.js';
+import {
+  makeLesson,
+  makeMap,
+  makeProfile,
+  makeRecipe,
+  T0,
+  T1,
+  T2,
+} from './fixtures.js';
+
+const dirs: string[] = [];
+
+function newStore(): KnowledgeStore {
+  const dir = tempDir('aitest-verify-');
+  dirs.push(dir);
+  return new KnowledgeStore(dir);
+}
+
+function seed(store: KnowledgeStore): void {
+  store.saveProfile(makeProfile());
+  store.saveMap(makeMap());
+  store.saveRecipe(makeRecipe());
+  store.upsertLesson(makeLesson());
+}
+
+function errorOf(action: () => unknown): AitestError {
+  try {
+    action();
+  } catch (error) {
+    return error as AitestError;
+  }
+  throw new Error('expected error');
+}
+
+afterEach(() => {
+  while (dirs.length > 0) {
+    cleanup(dirs.pop() as string);
+  }
+});
+
+describe('verifyKnowledgeOnUse 复用前核验', () => {
+  it('全部通过时更新验证时间并保持可用', async () => {
+    const store = newStore();
+    seed(store);
+    const probe: KnowledgeRuntimeProbe = {
+      pageReachable: () => true,
+      selectorPresent: () => true,
+      recipeReachable: () => true,
+    };
+    const result = await verifyKnowledgeOnUse(store, {
+      currentVersionRef: 'commit:abc1234',
+      probe,
+      now: new Date(T1),
+    });
+    expect(result.failed).toEqual([]);
+    expect(result.stale).toEqual([]);
+    expect(result.verified).toEqual(
+      expect.arrayContaining([
+        { kind: 'map', id: 'map-1', reasons: [] },
+        { kind: 'recipe', id: 'rcp-login', reasons: [] },
+        { kind: 'lesson', id: 'lsn-1', reasons: [] },
+      ]),
+    );
+    expect(result.verified).toHaveLength(3);
+    const map = store.readMap();
+    expect(map?.verified_at).toBe(T1);
+    expect(map?.stale.is_stale).toBe(false);
+    const recipe = store.readRecipe('rcp-login');
+    expect(recipe?.verified_at).toBe(T1);
+    expect(recipe?.stale?.is_stale).toBe(false);
+    const lesson = store.readLessons()[0];
+    expect(lesson?.last_verified_at).toBe(T1);
+    expect(lesson?.validity.verified_at).toBe(T1);
+    expect(lesson?.status).toBe('active');
+  });
+
+  it('版本不一致、过期与运行时失效时标记 stale', async () => {
+    const store = newStore();
+    store.saveProfile(makeProfile());
+    store.saveMap(makeMap());
+    store.saveRecipe(makeRecipe());
+    store.saveRecipe(
+      makeRecipe('rcp-expired', {
+        version_ref: 'commit:new',
+        validity: { verify_on_use: true, version_ref: 'commit:new', expires_at: '2026-12-24T00:00:00.000Z' },
+      }),
+    );
+    store.upsertLesson(makeLesson());
+    store.upsertLesson(
+      makeLesson('lsn-expired', {
+        validity: { version_ref: 'commit:new', expires_at: '2026-12-24T00:00:00.000Z', verify_on_use: true },
+      }),
+    );
+    const probe: KnowledgeRuntimeProbe = {
+      pageReachable: () => false,
+      selectorPresent: () => false,
+      recipeReachable: () => false,
+    };
+    const result = await verifyKnowledgeOnUse(store, {
+      currentVersionRef: 'commit:new',
+      probe,
+      now: new Date(T1),
+    });
+    expect(result.verified).toEqual([]);
+    const staleMap = result.stale.find((item) => item.kind === 'map' && item.id === 'map-1');
+    expect(staleMap?.reasons).toEqual([
+      'knowledge_version_mismatch:expected=commit:new,actual=commit:abc1234',
+    ]);
+    const stalePage = result.stale.find((item) => item.id === 'pg-login');
+    expect(stalePage?.reasons).toEqual([
+      'runtime_unreachable:pg-login',
+      'selector_missing:pg-login:#username',
+    ]);
+    const staleRecipe = result.stale.find((item) => item.id === 'rcp-login');
+    expect(staleRecipe?.reasons).toEqual(
+      expect.arrayContaining([
+        'knowledge_version_mismatch:expected=commit:new,actual=commit:abc1234',
+        'runtime_unreachable:rcp-login',
+      ]),
+    );
+    expect(result.stale.find((item) => item.id === 'rcp-expired')?.reasons).toContain(
+      'knowledge_stale:expired',
+    );
+    expect(result.stale.find((item) => item.id === 'lsn-1')?.reasons).toContain(
+      'knowledge_version_mismatch:expected=commit:new,actual=commit:abc1234',
+    );
+    expect(result.stale.find((item) => item.id === 'lsn-expired')?.reasons).toEqual(
+      expect.arrayContaining(['knowledge_stale:expired']),
+    );
+
+    const map = store.readMap();
+    expect(map?.stale.is_stale).toBe(true);
+    expect(map?.stale.reasons).toEqual(
+      expect.arrayContaining([
+        'knowledge_version_mismatch:expected=commit:new,actual=commit:abc1234',
+        'runtime_unreachable:pg-login',
+        'selector_missing:pg-login:#username',
+      ]),
+    );
+    expect(store.readRecipe('rcp-login')?.stale?.is_stale).toBe(true);
+    expect(store.readLessons().find((item) => item.lesson_id === 'lsn-1')?.status).toBe('stale');
+  });
+
+  it('缺少 version_ref 或未提供当前版本时按规则判定', async () => {
+    const store = newStore();
+    const map = makeMap();
+    delete map.version_ref;
+    store.saveMap(map);
+    const recipeNoVersion = makeRecipe('rcp-nover', {
+      validity: { verify_on_use: true },
+    });
+    delete (recipeNoVersion as unknown as Record<string, unknown>).version_ref;
+    store.saveRecipe(recipeNoVersion);
+    const withCurrent = await verifyKnowledgeOnUse(store, {
+      currentVersionRef: 'commit:abc1234',
+      now: new Date(T1),
+    });
+    expect(withCurrent.stale.find((item) => item.id === 'map-1')?.reasons).toContain(
+      'knowledge_version_mismatch:missing(commit:abc1234)',
+    );
+    expect(withCurrent.stale.find((item) => item.id === 'rcp-nover')?.reasons).toContain(
+      'knowledge_version_mismatch:missing(commit:abc1234)',
+    );
+    const withoutCurrent = await verifyKnowledgeOnUse(store, { now: new Date(T1) });
+    expect(withoutCurrent.verified.find((item) => item.id === 'map-1')).toBeDefined();
+    expect(withoutCurrent.verified.find((item) => item.id === 'rcp-nover')).toBeDefined();
+  });
+
+  it('探测异常归入 failed 且不误标 stale', async () => {
+    const store = newStore();
+    seed(store);
+    const result = await verifyKnowledgeOnUse(store, {
+      probe: {
+        pageReachable: () => {
+          throw new Error('network down');
+        },
+        recipeReachable: () => {
+          throw new Error('timeout');
+        },
+      },
+      now: new Date(T1),
+    });
+    expect(result.failed).toEqual(
+      expect.arrayContaining([
+        { kind: 'map', id: 'pg-login', reasons: ['probe_error:page:pg-login:network down'] },
+        { kind: 'recipe', id: 'rcp-login', reasons: ['probe_error:recipe:rcp-login:timeout'] },
+      ]),
+    );
+    expect(store.readMap()?.stale.is_stale).toBe(false);
+    expect(store.readRecipe('rcp-login')?.stale?.is_stale).not.toBe(true);
+
+    const selectorFailure = await verifyKnowledgeOnUse(store, {
+      probe: {
+        pageReachable: () => true,
+        selectorPresent: () => {
+          throw new Error('selector timeout');
+        },
+      },
+      now: new Date(T1),
+    });
+    expect(selectorFailure.failed).toEqual(
+      expect.arrayContaining([
+        {
+          kind: 'map',
+          id: 'pg-login',
+          reasons: ['probe_error:selector:pg-login:#username:selector timeout'],
+        },
+      ]),
+    );
+  });
+
+  it('按 id 精确核验页面、地图、配方、经验与未知项', async () => {
+    const store = newStore();
+    store.saveProfile(makeProfile());
+    const map = makeMap();
+    map.pages.push({
+      page_id: 'pg-articles',
+      url_pattern: '/articles',
+      title: '文章列表',
+      key_selectors: [],
+      fields_summary: [],
+      state: 'view',
+    });
+    map.nav_graph.nodes.push({
+      node_id: 'nav-articles',
+      page_id: 'pg-articles',
+      label: '文章',
+      menu_path: ['文章'],
+      selectors: ['nav a'],
+      reachable_by: { kind: 'url' },
+      verified: false,
+    });
+    store.saveMap(map);
+    store.saveRecipe(makeRecipe());
+    store.upsertLesson(makeLesson('lsn-1'));
+    store.upsertLesson(makeLesson('lsn-retracted', { status: 'retracted' }));
+
+    const pageVerified = await verifyKnowledgeOnUse(store, {
+      ids: ['pg-login'],
+      currentVersionRef: 'commit:abc1234',
+      now: new Date(T1),
+    });
+    expect(pageVerified.verified).toEqual([{ kind: 'map', id: 'pg-login', reasons: [] }]);
+    expect(pageVerified.stale).toEqual([]);
+
+    const pageStale = await verifyKnowledgeOnUse(store, {
+      ids: ['pg-login'],
+      currentVersionRef: 'commit:other',
+      probe: { pageReachable: () => false },
+      now: new Date(T1),
+    });
+    expect(pageStale.stale).toEqual([
+      {
+        kind: 'map',
+        id: 'pg-login',
+        reasons: [
+          'knowledge_version_mismatch:expected=commit:other,actual=commit:abc1234',
+          'runtime_unreachable:pg-login',
+        ],
+      },
+    ]);
+
+    const mapVerified = await verifyKnowledgeOnUse(store, {
+      ids: ['map-1'],
+      probe: { pageReachable: () => true },
+      now: new Date(T1),
+    });
+    expect(mapVerified.verified).toEqual([
+      { kind: 'map', id: 'map-1', reasons: [] },
+    ]);
+
+    const mapFailed = await verifyKnowledgeOnUse(store, {
+      ids: ['map-1'],
+      probe: {
+        pageReachable: () => {
+          throw new Error('boom');
+        },
+      },
+      now: new Date(T1),
+    });
+    expect(mapFailed.failed).toEqual([
+      {
+        kind: 'map',
+        id: 'map-1',
+        reasons: [
+          'probe_error:page:pg-login:boom',
+          'probe_error:page:pg-articles:boom',
+        ],
+      },
+    ]);
+
+    const mapStale = await verifyKnowledgeOnUse(store, {
+      ids: ['map-1'],
+      probe: { pageReachable: () => false },
+      now: new Date(T1),
+    });
+    expect(mapStale.stale).toEqual([
+      {
+        kind: 'map',
+        id: 'map-1',
+        reasons: ['runtime_unreachable:pg-login', 'runtime_unreachable:pg-articles'],
+      },
+    ]);
+
+    const unknown = await verifyKnowledgeOnUse(store, {
+      ids: ['pg-login', 'nope', 'lsn-retracted'],
+      now: new Date(T1),
+    });
+    expect(unknown.failed).toEqual(
+      expect.arrayContaining([
+        { kind: 'unknown', id: 'nope', reasons: ['knowledge_not_found'] },
+        { kind: 'lesson', id: 'lsn-retracted', reasons: ['lesson_retracted'] },
+      ]),
+    );
+
+    const allMode = await verifyKnowledgeOnUse(store, { now: new Date(T1) });
+    expect(allMode.verified.find((item) => item.id === 'lsn-retracted')).toBeUndefined();
+    expect(allMode.failed.find((item) => item.id === 'lsn-retracted')).toBeUndefined();
+  });
+
+  it('markStale=false 时只做核验不写回', async () => {
+    const store = newStore();
+    seed(store);
+    await verifyKnowledgeOnUse(store, {
+      currentVersionRef: 'commit:other',
+      markStale: false,
+      now: new Date(T1),
+    });
+    expect(store.readMap()?.stale.is_stale).toBe(false);
+    expect(store.readRecipe('rcp-login')?.stale?.is_stale).not.toBe(true);
+    expect(store.readLessons()[0]?.status).toBe('active');
+  });
+
+  it('失效后经重新验证可恢复为 active', async () => {
+    const store = newStore();
+    seed(store);
+    await verifyKnowledgeOnUse(store, {
+      ids: ['lsn-1'],
+      currentVersionRef: 'commit:other',
+      now: new Date(T1),
+    });
+    expect(store.readLessons()[0]?.status).toBe('stale');
+    await verifyKnowledgeOnUse(store, {
+      ids: ['lsn-1'],
+      currentVersionRef: 'commit:abc1234',
+      now: new Date(T2),
+    });
+    expect(store.readLessons()[0]?.status).toBe('active');
+  });
+});
+
+describe('recordKnowledgeReuse 与 markKnowledgeStale', () => {
+  it('记录复用会清除陈旧标记、累加计数并保留来源任务', () => {
+    const store = newStore();
+    seed(store);
+    markKnowledgeStale(store, {
+      kind: 'map',
+      reasons: ['runtime_unreachable:pg-login', 'runtime_unreachable:pg-login'],
+      now: new Date(T1),
+    });
+    markKnowledgeStale(store, {
+      kind: 'recipe',
+      id: 'rcp-login',
+      reasons: ['selector_missing'],
+      now: new Date(T1),
+    });
+    markKnowledgeStale(store, {
+      kind: 'lesson',
+      id: 'lsn-1',
+      reasons: ['outdated'],
+      now: new Date(T1),
+    });
+
+    const mapEntry = recordKnowledgeReuse(store, {
+      kind: 'map',
+      taskId: 'task-new',
+      now: new Date(T2),
+    });
+    expect(mapEntry).toEqual({ kind: 'map', id: 'map-1', reasons: [] });
+    expect(store.readMap()?.stale.is_stale).toBe(false);
+    expect(store.readMap()?.source_task_id).toBe('task-origin');
+    expect(store.readMap()?.verified_at).toBe(T2);
+
+    const recipeEntry = recordKnowledgeReuse(store, {
+      kind: 'recipe',
+      id: 'rcp-login',
+      taskId: 'task-new',
+      now: new Date(T2),
+    });
+    expect(recipeEntry.id).toBe('rcp-login');
+    expect(store.readRecipe('rcp-login')?.stale?.is_stale).toBe(false);
+    expect(store.readRecipe('rcp-login')?.source_task_id).toBe('task-new');
+
+    const lessonEntry = recordKnowledgeReuse(store, {
+      kind: 'lesson',
+      id: 'lsn-1',
+      taskId: 'task-other',
+      now: new Date(T2),
+    });
+    expect(lessonEntry.id).toBe('lsn-1');
+    const lesson = store.readLessons()[0];
+    expect(lesson?.status).toBe('active');
+    expect(lesson?.usage_count).toBe(1);
+    expect(lesson?.last_verified_at).toBe(T2);
+    expect(lesson?.source_task_id).toBe('task-origin');
+  });
+
+  it('缺少资源与参数时给出稳定错误', () => {
+    const empty = newStore();
+    expect(errorOf(() => recordKnowledgeReuse(empty, { kind: 'map' })).code).toBe('NOT_FOUND');
+    expect(errorOf(() => recordKnowledgeReuse(empty, { kind: 'recipe' })).code).toBe('USAGE');
+    expect(errorOf(() => recordKnowledgeReuse(empty, { kind: 'recipe', id: 'x' })).code).toBe(
+      'NOT_FOUND',
+    );
+    expect(errorOf(() => recordKnowledgeReuse(empty, { kind: 'lesson' })).code).toBe('USAGE');
+    expect(errorOf(() => recordKnowledgeReuse(empty, { kind: 'lesson', id: 'x' })).code).toBe(
+      'NOT_FOUND',
+    );
+    expect(errorOf(() => markKnowledgeStale(empty, { kind: 'map', reasons: ['x'] })).code).toBe(
+      'NOT_FOUND',
+    );
+    expect(errorOf(() => markKnowledgeStale(empty, { kind: 'recipe', reasons: ['x'] })).code).toBe(
+      'USAGE',
+    );
+    expect(errorOf(() => markKnowledgeStale(empty, { kind: 'lesson', reasons: ['x'] })).code).toBe(
+      'USAGE',
+    );
+    expect(
+      errorOf(() =>
+        markKnowledgeStale(empty, { kind: 'map', reasons: ['   '] }),
+      ).code,
+    ).toBe('USAGE');
+    expect(
+      errorOf(() =>
+        markKnowledgeStale(empty, { kind: 'lesson', id: 'x', reasons: ['y'] }),
+      ).code,
+    ).toBe('NOT_FOUND');
+  });
+
+  it('地图无来源任务时记录新来源任务', () => {
+    const store = newStore();
+    const map = makeMap();
+    delete map.source_task_id;
+    store.saveMap(map);
+    recordKnowledgeReuse(store, { kind: 'map', taskId: 'task-9', now: new Date(T1) });
+    expect(store.readMap()?.source_task_id).toBe('task-9');
+  });
+
+  it('记录复用缺少来源任务时不写 source_task_id', () => {
+    const store = newStore();
+    store.saveRecipe(makeRecipe());
+    recordKnowledgeReuse(store, { kind: 'recipe', id: 'rcp-login', now: new Date(T1) });
+    expect(store.readRecipe('rcp-login')?.source_task_id).toBeUndefined();
+  });
+});
+
+describe('verify 边界', () => {
+  it('无任何知识文件时返回空结果', async () => {
+    const store = newStore();
+    const result = await verifyKnowledgeOnUse(store, { now: new Date(T0) });
+    expect(result).toEqual({ verified: [], stale: [], failed: [] });
+  });
+
+  it('无法解析的有效期按失效处理', async () => {
+    const stub = {
+      readMap: () => null,
+      readRecipes: () => [
+        makeRecipe('rcp-bad-expiry', {
+          validity: { verify_on_use: true, expires_at: 'not-a-date' },
+        }),
+      ],
+      readLessons: () => [],
+    } as unknown as KnowledgeStore;
+    const result = await verifyKnowledgeOnUse(stub, {
+      markStale: false,
+      now: new Date(T0),
+    });
+    expect(result.stale).toEqual([
+      { kind: 'recipe', id: 'rcp-bad-expiry', reasons: ['knowledge_stale:invalid_expires_at'] },
+    ]);
+  });
+});
