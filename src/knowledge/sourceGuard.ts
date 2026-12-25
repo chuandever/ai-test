@@ -1,4 +1,5 @@
 import { V1Error } from '../contracts/errors.js';
+import type { ErrorCodeV1 } from '../contracts/errorRegistry.js';
 import type { KnowledgeStore } from './store.js';
 import type { KnowledgeMapDoc, KnowledgeProfileDoc, KnowledgeRecipeDoc } from './types.js';
 
@@ -53,11 +54,11 @@ export function isLessonKnowledgeRef(
 }
 
 function parseTargetRef(ref: string): KnowledgeTarget | null {
-  const trimmed = ref.trim();
-  const prefixed = /^(profile|map|recipe):(.+)$/i.exec(trimmed);
+  const clean = ref.trim().split('#')[0].split('?')[0];
+  const prefixed = /^(profile|map|recipe):(.+)$/i.exec(clean);
   if (prefixed) {
     const kind = prefixed[1].toLowerCase();
-    const rawId = (prefixed[2] ?? '').split('#')[0].split('?')[0].replace(/^\/+/, '');
+    const rawId = (prefixed[2] ?? '').replace(/^\/+/, '');
     if (kind === 'recipe') {
       return {
         kind: 'recipe',
@@ -68,13 +69,13 @@ function parseTargetRef(ref: string): KnowledgeTarget | null {
       ? { kind: 'map', id: rawId || undefined }
       : { kind: 'profile', id: rawId || undefined };
   }
-  if (/profile\.ya?ml$/i.test(trimmed)) {
+  if (/profile\.ya?ml$/i.test(clean)) {
     return { kind: 'profile' };
   }
-  if (/map\.json$/i.test(trimmed)) {
+  if (/map\.json$/i.test(clean)) {
     return { kind: 'map' };
   }
-  const recipePath = /(?:^|\/)recipes\/([A-Za-z0-9][A-Za-z0-9._-]*)\.ya?ml$/i.exec(trimmed);
+  const recipePath = /(?:^|\/)recipes\/([A-Za-z0-9][A-Za-z0-9._-]*)\.ya?ml$/i.exec(clean);
   if (recipePath) {
     return { kind: 'recipe', id: recipePath[1] };
   }
@@ -276,7 +277,11 @@ export function checkExpectedItemKnowledgeSource(
     };
   }
   if (!store) {
-    return { allowed: true, reason_code: null, message: '' };
+    return {
+      allowed: false,
+      reason_code: 'case_expected_item_without_source',
+      message: `校验知识引用需要知识库存储，无法确认资产存在与验证状态：${source.ref}`,
+    };
   }
   const now = options.now ?? new Date();
   let resolved: ReturnType<typeof resolveFromStore>;
@@ -301,6 +306,16 @@ export function checkExpectedItemKnowledgeSource(
   return checkRecipe(resolved.doc, options, now);
 }
 
+function errorCodeForReason(reason: KnowledgeSourceReasonCode | null): ErrorCodeV1 {
+  if (reason === 'case_static_invalid' || reason === 'case_expected_item_without_source') {
+    return 'BLOCKED';
+  }
+  if (reason === 'knowledge_stale' || reason === 'knowledge_version_mismatch') {
+    return 'KNOWLEDGE_STALE';
+  }
+  return 'CONFIG';
+}
+
 export function assertExpectedItemKnowledgeSource(
   source: ExpectedItemSourceLike,
   store: KnowledgeStore | null,
@@ -308,7 +323,7 @@ export function assertExpectedItemKnowledgeSource(
 ): void {
   const result = checkExpectedItemKnowledgeSource(source, store, options);
   if (!result.allowed) {
-    throw new V1Error('CONFIG', result.message, {
+    throw new V1Error(errorCodeForReason(result.reason_code), result.message, {
       reasonCode: result.reason_code ?? 'validation_failed',
     });
   }

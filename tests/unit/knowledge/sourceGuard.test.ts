@@ -110,12 +110,15 @@ describe('ExpectedItem.source 知识来源校验', () => {
       'profile',
       'map:map-1',
       'knowledge/v1/map.json',
+      'knowledge/v1/map.json#pg-login',
+      'knowledge/v1/map.json?x=1',
       'map-1',
       'map',
       'recipe:rcp-login',
       'recipe:rcp-login.yaml#step1',
+      'recipe:rcp-login?x=1',
       'recipes/rcp-login.yaml',
-      'knowledge/v1/recipes/rcp-login.yaml',
+      'knowledge/v1/recipes/rcp-login.yaml#step-1',
       'rcp-login',
     ];
     for (const ref of allowedRefs) {
@@ -133,10 +136,16 @@ describe('ExpectedItem.source 知识来源校验', () => {
     }
   });
 
-  it('无 store 时放行非 lessons 引用，有 store 时校验存在性', () => {
+  it('无 store 时 fail-closed 拒绝，空 store 也拒绝', () => {
     expect(
       checkExpectedItemKnowledgeSource({ kind: 'knowledge', ref: 'recipe:rcp-login' }, null),
-    ).toEqual({ allowed: true, reason_code: null, message: '' });
+    ).toMatchObject({
+      allowed: false,
+      reason_code: 'case_expected_item_without_source',
+    });
+    expect(() =>
+      assertExpectedItemKnowledgeSource({ kind: 'knowledge', ref: 'recipe:rcp-login' }, null),
+    ).toThrowError(/知识库存储/);
     const empty = new KnowledgeStore(tempDir('aitest-guard-empty-'));
     dirs.push(empty.projectDir);
     expect(
@@ -271,6 +280,27 @@ describe('ExpectedItem.source 知识来源校验', () => {
     } catch (error) {
       expect(error).toBeInstanceOf(V1Error);
       expect((error as V1Error).reasonCode).toBe('case_static_invalid');
+      expect((error as V1Error).code).toBe('BLOCKED');
+    }
+    try {
+      assertExpectedItemKnowledgeSource(
+        { kind: 'knowledge', ref: 'recipe:rcp-login' },
+        store,
+        { currentVersionRef: 'commit:other' },
+      );
+      throw new Error('expected throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(V1Error);
+      expect((error as V1Error).code).toBe('KNOWLEDGE_STALE');
+      expect((error as V1Error).reasonCode).toBe('knowledge_version_mismatch');
+    }
+    try {
+      assertExpectedItemKnowledgeSource({ kind: 'knowledge', ref: 'recipe:missing' }, store);
+      throw new Error('expected throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(V1Error);
+      expect((error as V1Error).code).toBe('BLOCKED');
+      expect((error as V1Error).reasonCode).toBe('case_expected_item_without_source');
     }
   });
 

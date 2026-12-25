@@ -15,7 +15,9 @@ import {
   createRunDir,
   makeCase,
   makeFailedRun,
+  makePlan,
   makeRun,
+  makeTestPoint,
   makeVerdict,
 } from './fixtures.js';
 
@@ -81,16 +83,18 @@ function buildFixture(): Fixture {
     language: 'zh-CN',
     base_url: 'http://127.0.0.1:4173',
     target_commit: 'commit:abc1234',
-    plan: {
+    plan: makePlan({
       plan_id: 'plan-1',
       objective: '覆盖登录闭环',
       test_points: [
-        { test_point_id: 'tp-1', title: '登录' },
-        { test_point_id: 'tp-2' },
-        'bad-point',
+        makeTestPoint('tp-1', '登录'),
+        makeTestPoint('tp-2', '文章'),
       ],
-      questions: ['计划待确认', { question: '对象问题', blocking: true }, { text: '文本问题' }, 123],
-    },
+      questions: [
+        { question_id: 'q-1', topic: 'scope', question: '计划待确认', blocking: false, ask_at: 'task' },
+        { question_id: 'q-2', topic: 'scope', question: '对象问题', blocking: true, ask_at: 'task' },
+      ],
+    }),
     cases: [
       makeCase('tc-pass', {
         raw: {
@@ -247,7 +251,10 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
     );
     expect(
       bundle.delivery_report.open_questions.filter((item) => item.kind === 'plan_question'),
-    ).toHaveLength(3);
+    ).toHaveLength(2);
+    expect(
+      bundle.delivery_report.open_questions.find((item) => item.question === '对象问题'),
+    ).toMatchObject({ blocking: true, source: 'plan', kind: 'plan_question' });
     expect(
       bundle.delivery_report.open_questions.find((item) => item.question === '对象问题2'),
     ).toMatchObject({ blocking: true, source: 'manual', kind: 'custom' });
@@ -260,10 +267,12 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
       ]),
     );
     expect(
-      bundle.delivery_report.warnings.some((item) =>
-        item.startsWith('material_truncated:gap-'),
+      bundle.delivery_report.warnings.filter((item) =>
+        item.startsWith('material_truncated:'),
       ),
-    ).toBe(true);
+    ).toEqual([
+      'material_truncated:gap-w:材料 m1 内容已截断（原始 100 字符，保留 50 字符）',
+    ]);
     expect(bundle.delivery_report.target_commit).toBe('commit:abc1234');
     expect(bundle.metrics.counts).toMatchObject({
       cases: 2,
@@ -344,6 +353,69 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
     expect(validated.pieces.every((piece) => piece.present)).toBe(true);
   });
 
+  it('敏感键的非字符串值同样统一脱敏', () => {
+    const root = rootDir();
+    const runDir = createRunDir(root, 'run-1', { runId: 'run-1', caseId: 'tc-1' });
+    const result = writeDelivery({
+      task_id: 'task-redact',
+      delivery_dir: path.join(root, 'delivery-redact'),
+      plan: makePlan({ task_id: 'task-redact', questions: [] }),
+      cases: [
+        makeCase('tc-1', {
+          raw: {
+            id: 'tc-1',
+            title: '脱敏用例',
+            steps: [],
+            password: 123456,
+            token: { value: 'nested-secret' },
+            apikey: ['list-secret'],
+            username: 'alice@example.com',
+            require_write_authorization: false,
+            nested: { password: 654321, list: [{ token: 'deep-secret' }] },
+          },
+        }),
+      ],
+      runs: [
+        {
+          case_id: 'tc-1',
+          run: makeRun({ run_id: 'run-1' }),
+          verdict: makeVerdict({
+            taskId: 'task-redact',
+            caseId: 'tc-1',
+            runId: 'run-1',
+            status: 'pass',
+          }),
+        },
+      ],
+      evidence: { runs: [runDir] },
+    });
+    const serialized = JSON.stringify(result.bundle);
+    for (const secret of [
+      '123456',
+      'nested-secret',
+      'list-secret',
+      'alice@example.com',
+      '654321',
+      'deep-secret',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    const casesYaml = fs.readFileSync(
+      path.join(result.delivery_dir, '02-cases/cases.yaml'),
+      'utf8',
+    );
+    expect(casesYaml).not.toContain('nested-secret');
+    expect(casesYaml).not.toContain('list-secret');
+    expect(casesYaml).toContain('***');
+    const rawCase = (result.bundle.cases[0]?.raw ?? {}) as Record<string, unknown>;
+    expect(rawCase.password).toBe('***');
+    expect(rawCase.token).toBe('***');
+    expect(rawCase.apikey).toBe('***');
+    expect(rawCase.username).not.toBe('alice@example.com');
+    expect(rawCase.require_write_authorization).toBe(false);
+    expect(result.validation.valid).toBe(true);
+  });
+
   it('全部通过时输出 pass 报告与空缺陷候选', () => {
     const root = rootDir();
     const runDir = createRunDir(root, 'run-1', { runId: 'run-1', caseId: 'tc-1' });
@@ -352,7 +424,20 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
       delivery_dir: path.join(root, 'out-delivery'),
       generated_at: new Date('2026-12-25T10:00:00.000Z'),
       plan_summary: '自定义计划摘要\n',
-      plan: { plan_id: 'plan-pass', objective: '冒烟' },
+      plan: makePlan({
+        task_id: 'task-pass',
+        plan_id: 'plan-pass',
+        objective: '冒烟',
+        test_points: [],
+        coverage_targets: [],
+        strategy: {
+          risk_formula: 'likelihood*impact',
+          scale: '1-5',
+          high_risk_threshold: 12,
+          autonomy_level: 'L1',
+          phases: [],
+        },
+      }),
       cases: [makeCase('tc-1', { expected_items: [] })],
       runs: [
         {
@@ -409,9 +494,9 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
       verdict: ReturnType<typeof makeVerdict>,
       run = makeRun({ run_id: verdict.run_id }),
     ): DeliveryInput => ({
-      task_id: `task-${id}`,
+      task_id: 'task-1',
       delivery_dir: path.join(root, `delivery-${id}`),
-      plan: { plan_id: 'plan-1', objective: '验证' },
+      plan: makePlan({ task_id: 'task-1', plan_id: 'plan-1', objective: '验证', questions: [] }),
       cases: [makeCase('tc-a')],
       runs: [{ case_id: 'tc-a', run, verdict }],
       evidence: { runs: [runDir] },
@@ -459,10 +544,12 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
   it('接受符合 Schema 的测试计划并处理无效时间与无来源任务', () => {
     const root = rootDir();
     const runDir = createRunDir(root, 'run-1', { runId: 'run-1', caseId: 'tc-1' });
-    const plan = YAML.parse(fs.readFileSync('examples/test-plan.example.yaml', 'utf8')) as Record<
-      string,
-      unknown
-    >;
+    const plan = makePlan({
+      task_id: 'task-schema',
+      plan_id: 'plan-schema',
+      objective: '覆盖登录闭环',
+      questions: [],
+    });
     const input: DeliveryInput = {
       task_id: 'task-schema',
       delivery_dir: path.join(root, 'delivery'),
@@ -482,7 +569,7 @@ describe('writeDelivery 五件套落盘与交付报告', () => {
       evidence: { runs: [runDir] },
     };
     const result = writeDelivery(input);
-    expect(result.bundle.delivery_report.plan.plan_id).toBe('plan-1a2b3c4d');
+    expect(result.bundle.delivery_report.plan.plan_id).toBe('plan-schema');
     expect(result.bundle.test_plan.summary).toContain('测试点');
     expect(result.bundle.metrics.duration_ms).toBeNull();
   });
@@ -495,7 +582,7 @@ describe('writeDelivery 输入与结构校验', () => {
     const base = (): DeliveryInput => ({
       task_id: 'task-1',
       delivery_dir: path.join(root, `delivery-${Math.random().toString(36).slice(2)}`),
-      plan: { plan_id: 'plan-1', objective: '目标' },
+      plan: makePlan({ task_id: 'task-1', plan_id: 'plan-1', objective: '目标', questions: [] }),
       cases: [makeCase('tc-1')],
       runs: [
         {
@@ -513,11 +600,30 @@ describe('writeDelivery 输入与结构校验', () => {
     expect(errorCodeOf(() => writeDelivery(noDir))).toBe('USAGE');
     expect(errorCodeOf(() => writeDelivery({ ...base(), plan: null }))).toBe('BLOCKED');
     expect(
-      errorCodeOf(() => writeDelivery({ ...base(), plan: { plan_id: 'plan-1' } })),
+      errorCodeOf(() => writeDelivery({ ...base(), plan: { plan_id: 'plan-1', objective: '目标' } })),
     ).toBe('CONFIG');
     expect(
       errorCodeOf(() =>
-        writeDelivery({ ...base(), plan: { schema: 'aitest/test-plan@1', plan_id: 'p', objective: 'o' } }),
+        writeDelivery({
+          ...base(),
+          plan: makePlan({ schema: 'aitest/test-plan@2' }),
+        }),
+      ),
+    ).toBe('CONFIG');
+    expect(
+      errorCodeOf(() =>
+        writeDelivery({
+          ...base(),
+          plan: { schema: 'aitest/test-plan@1', plan_id: 'p', objective: 'o' },
+        }),
+      ),
+    ).toBe('CONFIG');
+    expect(
+      errorCodeOf(() =>
+        writeDelivery({
+          ...base(),
+          plan: makePlan({ plan_id: '' }),
+        }),
       ),
     ).toBe('CONFIG');
     expect(errorCodeOf(() => writeDelivery({ ...base(), cases: [] }))).toBe('BLOCKED');
@@ -540,6 +646,14 @@ describe('writeDelivery 输入与结构校验', () => {
         writeDelivery({ ...base(), cases: [makeCase('tc-1', { confirmed: false })] }),
       ),
     ).toBe('BLOCKED');
+    expect(
+      errorCodeOf(() =>
+        writeDelivery({
+          ...base(),
+          cases: [makeCase('tc-1', { confirmed: undefined as unknown as boolean })],
+        }),
+      ),
+    ).toBe('BLOCKED');
   });
 
   it('运行结果与判定结构错误', () => {
@@ -548,7 +662,7 @@ describe('writeDelivery 输入与结构校验', () => {
     const base = (): DeliveryInput => ({
       task_id: 'task-1',
       delivery_dir: path.join(root, `delivery-${Math.random().toString(36).slice(2)}`),
-      plan: { plan_id: 'plan-1', objective: '目标' },
+      plan: makePlan({ task_id: 'task-1', plan_id: 'plan-1', objective: '目标', questions: [] }),
       cases: [makeCase('tc-1')],
       runs: [
         {
@@ -582,6 +696,12 @@ describe('writeDelivery 输入与结构校验', () => {
     const mismatch = base();
     mismatch.runs[0].verdict.case_id = 'other-case';
     expect(errorCodeOf(() => writeDelivery(mismatch))).toBe('CONFIG');
+    const runIdMismatch = base();
+    runIdMismatch.runs[0].verdict.run_id = 'run-other';
+    expect(errorCodeOf(() => writeDelivery(runIdMismatch))).toBe('CONFIG');
+    const taskIdMismatch = base();
+    taskIdMismatch.runs[0].verdict.task_id = 'task-other';
+    expect(errorCodeOf(() => writeDelivery(taskIdMismatch))).toBe('CONFIG');
     const noRun = base();
     delete (noRun.runs[0] as unknown as Record<string, unknown>).run;
     expect(errorCodeOf(() => writeDelivery(noRun))).toBe('CONFIG');
@@ -609,7 +729,7 @@ describe('writeDelivery 输入与结构校验', () => {
     const base = (): DeliveryInput => ({
       task_id: 'task-1',
       delivery_dir: path.join(root, `delivery-${Math.random().toString(36).slice(2)}`),
-      plan: { plan_id: 'plan-1', objective: '目标' },
+      plan: makePlan({ task_id: 'task-1', plan_id: 'plan-1', objective: '目标', questions: [] }),
       cases: [makeCase('tc-1')],
       runs: [
         {

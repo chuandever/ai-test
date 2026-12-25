@@ -48,6 +48,7 @@ const REQUIRED_FILES: Record<string, string[]> = {
     '05-delivery-report/delivery-report.md',
   ],
   metrics: ['metrics.json'],
+  'delivery-manifest': ['delivery-manifest.json'],
 };
 
 interface PlanInfo {
@@ -132,8 +133,14 @@ function redactDeliveryValue<T>(value: T): T {
   if (isRecord(value)) {
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      if (isSensitiveDeliveryKey(key) && typeof item === 'string') {
-        result[key] = redactDeep({ [key]: item })[key];
+      if (isSensitiveDeliveryKey(key)) {
+        if (typeof item === 'boolean' || item === null) {
+          result[key] = item;
+        } else if (typeof item === 'string') {
+          result[key] = redactDeep({ [key]: item })[key];
+        } else {
+          result[key] = '***';
+        }
       } else {
         result[key] = redactDeliveryValue(item);
       }
@@ -151,11 +158,15 @@ function inspectPlan(plan: unknown): PlanInfo {
   if (!isRecord(plan)) {
     throw blockedError('交付缺少测试计划（01-test-plan）', '固定五件套缺一不可');
   }
-  if (plan.schema === 'aitest/test-plan@1') {
-    const result = validateWithSchema('test-plan', plan);
-    if (!result.valid) {
-      throw configError('测试计划不符合 aitest/test-plan@1', formatValidationErrors(result.errors));
-    }
+  if (plan.schema !== 'aitest/test-plan@1') {
+    throw configError(
+      '测试计划 schema 必须为 aitest/test-plan@1',
+      `实际：${String(plan.schema ?? '缺失')}`,
+    );
+  }
+  const result = validateWithSchema('test-plan', plan);
+  if (!result.valid) {
+    throw configError('测试计划不符合 aitest/test-plan@1', formatValidationErrors(result.errors));
   }
   const planId = asString(plan.plan_id);
   const objective = asString(plan.objective);
@@ -214,8 +225,11 @@ function normalizeCases(input: DeliveryCaseInput[]): DeliveryCasePiece[] {
       throw configError(`用例 ID 重复：${caseId}`);
     }
     seen.add(caseId);
-    if (rawCase.confirmed === false) {
-      throw blockedError(`用例未确认，不能进入交付：${caseId}`, '确认用例后再生成五件套');
+    if (rawCase.confirmed !== true) {
+      throw blockedError(
+        `用例未确认或缺少 confirmed: true，不能进入交付：${caseId}`,
+        '确认用例后再生成五件套',
+      );
     }
     const title = asString(rawCase.title) ?? asString(rawDoc.title) ?? caseId;
     const testPointIds = uniqueStrings(
@@ -297,6 +311,7 @@ function collectRecordEvidenceRefs(verdict: Verdict, run: RunResult): string[] {
 }
 
 function normalizeRuns(
+  taskId: string,
   input: DeliveryRunInput[],
   cases: DeliveryCasePiece[],
 ): DeliveryRunRecord[] {
@@ -353,6 +368,12 @@ function normalizeRuns(
     }
     if (!isRecord(runRaw.summary)) {
       throw configError(`用例 ${caseId} 的 RunResult 缺少 summary`);
+    }
+    if (verdictRaw.run_id !== runId) {
+      throw configError(`判定结果 run_id 不一致：${caseId}`);
+    }
+    if (verdictRaw.task_id !== taskId) {
+      throw configError(`判定结果 task_id 不一致：${caseId}`);
     }
     const verdict = verdictRaw as unknown as Verdict;
     const run = runRaw as unknown as RunResult;
@@ -582,17 +603,31 @@ function collectWarnings(
   input: DeliveryInput,
   records: DeliveryRunRecord[],
 ): string[] {
-  const warnings = new Set<string>();
+  const warnings: string[] = [];
+  const seen = new Set<string>();
   const add = (value: unknown): void => {
-    if (typeof value === 'string' && value.trim().length > 0) {
-      warnings.add(value.trim());
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      return;
     }
+    const trimmed = value.trim();
+    const parsed = parseMaterialGapWarning(trimmed);
+    const key = parsed ? `material|${parsed.message}` : `raw|${trimmed}`;
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    warnings.push(trimmed);
   };
   for (const warning of input.warnings ?? []) {
     add(warning);
   }
   for (const warning of input.evidence?.warnings ?? []) {
     add(warning);
+  }
+  for (const record of records) {
+    for (const warning of record.verdict.warnings ?? []) {
+      add(warning);
+    }
   }
   for (const gap of input.material_gaps ?? []) {
     const code = asString(gap.code) ?? 'material_truncated';
@@ -601,12 +636,7 @@ function collectWarnings(
       add(`${code}:${gapId}:${gap.message}`);
     }
   }
-  for (const record of records) {
-    for (const warning of record.verdict.warnings ?? []) {
-      add(warning);
-    }
-  }
-  return [...warnings];
+  return warnings;
 }
 
 function buildPlanSummary(planRaw: Record<string, unknown>, info: PlanInfo): string {
@@ -653,7 +683,7 @@ function prepareDeliveryInput(input: DeliveryInput): PreparedDelivery {
     raw: planRecord,
   };
   const cases = normalizeCases(input.cases);
-  const records = normalizeRuns(input.runs, cases);
+  const records = normalizeRuns(taskId, input.runs, cases);
   const coverage = computeCoverage(planInfo.testPointIds, cases, records);
   const defects = buildDefectCandidates(taskId, records, cases, input.base_url);
   const openQuestions = buildOpenQuestions(input, planRecord, records);
@@ -860,7 +890,10 @@ function buildManifest(
   return {
     task_id: bundle.task_id,
     generated_at: bundle.generated_at,
-    pieces: DELIVERY_PIECES.map((id) => ({ id, required_files: REQUIRED_FILES[id] ?? [] })),
+    pieces: [...DELIVERY_PIECES, 'metrics'].map((id) => ({
+      id,
+      required_files: REQUIRED_FILES[id] ?? [],
+    })),
     metrics_file: 'metrics.json',
     hashes,
   };
@@ -1035,11 +1068,12 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
       errors: ['交付目录不存在'],
     };
   }
-  for (const id of [...DELIVERY_PIECES, 'metrics']) {
+  for (const id of [...DELIVERY_PIECES, 'metrics', 'delivery-manifest']) {
     checkRequired(id, REQUIRED_FILES[id] ?? []);
   }
 
   let caseIds: string[] | null = null;
+  let casesTaskId: string | undefined;
   if (exists(path.join(deliveryDir, '01-test-plan/test-plan.yaml'))) {
     try {
       inspectPlan(parseYamlRecord(path.join(deliveryDir, '01-test-plan/test-plan.yaml')));
@@ -1054,6 +1088,10 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
   if (exists(path.join(deliveryDir, '02-cases/cases.yaml'))) {
     try {
       const doc = parseYamlRecord(path.join(deliveryDir, '02-cases/cases.yaml'));
+      casesTaskId = asString(doc.task_id);
+      if (!casesTaskId) {
+        addError('02-cases', 'cases.yaml 缺少 task_id');
+      }
       const rawCases = Array.isArray(doc.cases) ? doc.cases : [];
       if (rawCases.length === 0) {
         addError('02-cases', 'cases 不能为空');
@@ -1075,7 +1113,7 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
         }
         seen.add(caseId);
         ids.push(caseId);
-        if (item.confirmed === false) {
+        if (item.confirmed !== true) {
           addError('02-cases', `用例未确认：${caseId}`);
         }
       }
@@ -1097,6 +1135,12 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
   if (exists(path.join(deliveryDir, '03-run-results/run-results.json'))) {
     try {
       const doc = parseJsonRecord(path.join(deliveryDir, '03-run-results/run-results.json'));
+      const runTaskId = asString(doc.task_id);
+      if (!runTaskId) {
+        addError('03-run-results', 'run-results.json 缺少 task_id');
+      } else if (casesTaskId && runTaskId !== casesTaskId) {
+        addError('03-run-results', `task_id 与用例集不一致：${runTaskId}`);
+      }
       const results = Array.isArray(doc.results) ? doc.results : [];
       if (results.length === 0) {
         addError('03-run-results', 'results 不能为空');
@@ -1112,6 +1156,9 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
           addError('03-run-results', '结果条目缺少 case_id');
           continue;
         }
+        if (resultCaseIds.has(caseId)) {
+          addError('03-run-results', `运行结果重复：${caseId}`);
+        }
         resultCaseIds.add(caseId);
         const verdict = item.verdict;
         if (!isRecord(verdict)) {
@@ -1124,14 +1171,23 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
               `用例 ${caseId} 的 verdict 不符合 Schema：${formatValidationErrors(validation.errors)}`,
             );
           }
+          if (verdict.case_id !== caseId) {
+            addError('03-run-results', `用例 ${caseId} 的 verdict.case_id 不一致`);
+          }
+          if (runTaskId && verdict.task_id !== runTaskId) {
+            addError('03-run-results', `用例 ${caseId} 的 verdict.task_id 不一致`);
+          }
         }
         const run = item.run;
+        const runId = isRecord(run) ? asString(run.run_id) : undefined;
         if (
           !isRecord(run) ||
-          !asString(run.run_id) ||
+          !runId ||
           !['passed', 'failed', 'blocked'].includes(asString(run.status) ?? '')
         ) {
           addError('03-run-results', `用例 ${caseId} 的 RunResult 不完整`);
+        } else if (isRecord(verdict) && verdict.run_id !== runId) {
+          addError('03-run-results', `用例 ${caseId} 的 verdict.run_id 与 RunResult 不一致`);
         }
       }
       if (caseIds) {
@@ -1200,6 +1256,9 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
           addError('05-delivery-report', `交付报告缺少 ${field}`);
         }
       }
+      if (casesTaskId && asString(report.task_id) && report.task_id !== casesTaskId) {
+        addError('05-delivery-report', '交付报告 task_id 与用例集不一致');
+      }
       if (!isRecord(report.coverage)) {
         addError('05-delivery-report', '交付报告缺少 coverage');
       }
@@ -1221,6 +1280,8 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
       const metrics = parseJsonRecord(path.join(deliveryDir, 'metrics.json'));
       if (!asString(metrics.task_id) || !asString(metrics.generated_at)) {
         addError('metrics', 'metrics.json 缺少 task_id 或 generated_at');
+      } else if (casesTaskId && metrics.task_id !== casesTaskId) {
+        addError('metrics', 'metrics.json task_id 与用例集不一致');
       }
       if (!isRecord(metrics.counts) || !isRecord(metrics.coverage)) {
         addError('metrics', 'metrics.json 缺少 counts 或 coverage');
@@ -1230,11 +1291,18 @@ export function validateDelivery(deliveryDirInput: string): DeliveryValidationRe
     }
   }
   const manifestPath = path.join(deliveryDir, 'delivery-manifest.json');
-  presentById.set('delivery-manifest', exists(manifestPath));
   if (exists(manifestPath)) {
     try {
       const manifest = parseJsonRecord(manifestPath);
       if (isRecord(manifest.hashes)) {
+        const requiredFiles = [...DELIVERY_PIECES, 'metrics'].flatMap(
+          (id) => REQUIRED_FILES[id] ?? [],
+        );
+        for (const required of requiredFiles) {
+          if (!Object.hasOwn(manifest.hashes, required)) {
+            addError('delivery-manifest', `清单缺少必需文件：${required}`);
+          }
+        }
         for (const [relative, expected] of Object.entries(manifest.hashes)) {
           const absolute = path.join(deliveryDir, relative);
           if (!exists(absolute)) {
@@ -1286,7 +1354,7 @@ export function loadDeliveryBundle(deliveryDirInput: string): DeliveryBundle {
       case_id: asString(record.case_id) ?? '',
       title: asString(record.title) ?? '',
       ...(caseFile ? { case_file: caseFile } : {}),
-      confirmed: record.confirmed !== false,
+      confirmed: record.confirmed === true,
       test_point_ids: stringArray(record.test_point_ids),
       expected_items: normalizeExpectedItems(
         Array.isArray(record.expected_items) ? record.expected_items : [],

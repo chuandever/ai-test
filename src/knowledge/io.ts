@@ -79,6 +79,51 @@ function releaseLockFile(entry: HeldLock): void {
   fs.rmSync(entry.file, { force: true });
 }
 
+function sameLockSnapshot(left: LockPayload | undefined, right: LockPayload | undefined): boolean {
+  if (!left && !right) {
+    return true;
+  }
+  if (!left || !right) {
+    return false;
+  }
+  return left.pid === right.pid && left.at === right.at && left.token === right.token;
+}
+
+function takeOverStaleLock(
+  file: string,
+  existing: LockPayload | undefined,
+  payload: LockPayload,
+): string {
+  const tombstone = `${file}.stale-${process.pid}-${payload.token ?? randomUUID()}`;
+  try {
+    fs.renameSync(file, tombstone);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (tryCreateLock(file, payload)) {
+        return file;
+      }
+      throw blockedError('知识库写锁被并发占用', `稍后重试；锁文件：${file}`);
+    }
+    throw error;
+  }
+  const moved = readLockPayload(tombstone);
+  if (!sameLockSnapshot(moved, existing)) {
+    // 抢占期间锁已被刷新：尽量把新锁恢复回去，避免误删他人锁。
+    try {
+      fs.linkSync(tombstone, file);
+    } catch {
+      // 已有新的锁文件接管，保留现状并让调用方重试。
+    }
+    fs.rmSync(tombstone, { force: true });
+    throw blockedError('知识库写锁被并发占用', `稍后重试；锁文件：${file}`);
+  }
+  fs.rmSync(tombstone, { force: true });
+  if (!tryCreateLock(file, payload)) {
+    throw blockedError('知识库写锁被并发占用', `稍后重试；锁文件：${file}`);
+  }
+  return file;
+}
+
 function acquireLockFile(dir: string, token: string): string {
   ensureDir(dir);
   const file = path.join(dir, KNOWLEDGE_LOCK_FILE);
@@ -93,11 +138,7 @@ function acquireLockFile(dir: string, token: string): string {
       `等待其结束；若确认已异常退出，可删除 ${file} 后重试。`,
     );
   }
-  fs.rmSync(file, { force: true });
-  if (!tryCreateLock(file, payload)) {
-    throw blockedError('知识库写锁被并发占用', `稍后重试；锁文件：${file}`);
-  }
-  return file;
+  return takeOverStaleLock(file, existing, payload);
 }
 
 /** 知识库写锁：同进程可重入，跨进程互斥；锁覆盖单次写入事务。 */

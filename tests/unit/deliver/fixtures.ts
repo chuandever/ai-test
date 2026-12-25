@@ -6,6 +6,80 @@ import type { DeliveryCaseInput } from '../../../src/deliver/types.js';
 import type { RunResult } from '../../../src/types.js';
 import { makeAssertion, makeRunResult, makeStepResult } from '../../helpers-v1.js';
 
+export function makeTestPoint(
+  id: string,
+  title = `测试点 ${id}`,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    test_point_id: id,
+    title,
+    description: `${title} 的描述`,
+    kind: 'functional',
+    method: 'equivalence_class',
+    priority: 'P0',
+    risk_score: 12,
+    acceptance_criterion_ids: ['AC-1'],
+    oracle: {
+      expected_summary: '预期结果',
+      evidence_types: ['dom'],
+      source_refs: ['src-1'],
+    },
+    preconditions: [],
+    needs_write: false,
+    capability_requirements: [],
+    ...overrides,
+  };
+}
+
+export function makePlan(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schema: 'aitest/test-plan@1',
+    plan_id: 'plan-1',
+    task_id: 'task-1',
+    system_model_id: 'model-1',
+    model_hash: 'sha256:abc',
+    version: 1,
+    created_at: '2026-12-25T08:00:00.000Z',
+    objective: '覆盖登录闭环',
+    scope: { in_scope: ['登录'], out_of_scope: [] },
+    strategy: {
+      risk_formula: 'likelihood(1..5)*impact(1..5)',
+      scale: '1-5',
+      high_risk_threshold: 12,
+      autonomy_level: 'L1',
+      phases: [{ phase: 'readonly', test_point_ids: ['tp-1'] }],
+    },
+    coverage_targets: [
+      {
+        target_id: 'cov-1',
+        dimension: 'acceptance_criterion',
+        target_ref: 'AC-1',
+        target: 1.0,
+        rationale: '覆盖验收标准',
+      },
+    ],
+    test_points: [makeTestPoint('tp-1', '登录')],
+    data_plan: { datasets: [], accounts: [] },
+    capability_plan: { required: [] },
+    budgets: { brain_calls: 12, tokens: 200000, seconds: 3600, pages: 50, writes: 0, cases: 20 },
+    gates: {
+      require_human_confirmation: true,
+      require_write_authorization: false,
+      evidence_policy: {
+        expected_source_coverage: 1.0,
+        expected_coverage: 1.0,
+        evidence_completeness: 0.95,
+        allow_manual_evidence: false,
+      },
+    },
+    unknowns: [],
+    questions: [],
+    sources: [{ ref_id: 'src-1', kind: 'requirement', locator: 'req:REQ-1' }],
+    ...overrides,
+  };
+}
+
 export interface VerdictOptions {
   taskId?: string;
   caseId: string;

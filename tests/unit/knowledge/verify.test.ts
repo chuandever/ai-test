@@ -34,6 +34,12 @@ function seed(store: KnowledgeStore): void {
   store.upsertLesson(makeLesson());
 }
 
+const okProbe: KnowledgeRuntimeProbe = {
+  pageReachable: () => true,
+  selectorPresent: () => true,
+  recipeReachable: () => true,
+};
+
 function errorOf(action: () => unknown): AitestError {
   try {
     action();
@@ -118,10 +124,7 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
       'knowledge_version_mismatch:expected=commit:new,actual=commit:abc1234',
     ]);
     const stalePage = result.stale.find((item) => item.id === 'pg-login');
-    expect(stalePage?.reasons).toEqual([
-      'runtime_unreachable:pg-login',
-      'selector_missing:pg-login:#username',
-    ]);
+    expect(stalePage?.reasons).toEqual(['runtime_unreachable:pg-login']);
     const staleRecipe = result.stale.find((item) => item.id === 'rcp-login');
     expect(staleRecipe?.reasons).toEqual(
       expect.arrayContaining([
@@ -145,7 +148,6 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
       expect.arrayContaining([
         'knowledge_version_mismatch:expected=commit:new,actual=commit:abc1234',
         'runtime_unreachable:pg-login',
-        'selector_missing:pg-login:#username',
       ]),
     );
     expect(store.readRecipe('rcp-login')?.stale?.is_stale).toBe(true);
@@ -164,6 +166,7 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
     store.saveRecipe(recipeNoVersion);
     const withCurrent = await verifyKnowledgeOnUse(store, {
       currentVersionRef: 'commit:abc1234',
+      probe: okProbe,
       now: new Date(T1),
     });
     expect(withCurrent.stale.find((item) => item.id === 'map-1')?.reasons).toContain(
@@ -172,7 +175,10 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
     expect(withCurrent.stale.find((item) => item.id === 'rcp-nover')?.reasons).toContain(
       'knowledge_version_mismatch:missing(commit:abc1234)',
     );
-    const withoutCurrent = await verifyKnowledgeOnUse(store, { now: new Date(T1) });
+    const withoutCurrent = await verifyKnowledgeOnUse(store, {
+      probe: okProbe,
+      now: new Date(T1),
+    });
     expect(withoutCurrent.verified.find((item) => item.id === 'map-1')).toBeDefined();
     expect(withoutCurrent.verified.find((item) => item.id === 'rcp-nover')).toBeDefined();
   });
@@ -249,6 +255,7 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
     const pageVerified = await verifyKnowledgeOnUse(store, {
       ids: ['pg-login'],
       currentVersionRef: 'commit:abc1234',
+      probe: okProbe,
       now: new Date(T1),
     });
     expect(pageVerified.verified).toEqual([{ kind: 'map', id: 'pg-login', reasons: [] }]);
@@ -273,7 +280,7 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
 
     const mapVerified = await verifyKnowledgeOnUse(store, {
       ids: ['map-1'],
-      probe: { pageReachable: () => true },
+      probe: okProbe,
       now: new Date(T1),
     });
     expect(mapVerified.verified).toEqual([
@@ -315,6 +322,7 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
 
     const unknown = await verifyKnowledgeOnUse(store, {
       ids: ['pg-login', 'nope', 'lsn-retracted'],
+      probe: okProbe,
       now: new Date(T1),
     });
     expect(unknown.failed).toEqual(
@@ -324,9 +332,136 @@ describe('verifyKnowledgeOnUse 复用前核验', () => {
       ]),
     );
 
-    const allMode = await verifyKnowledgeOnUse(store, { now: new Date(T1) });
+    const allMode = await verifyKnowledgeOnUse(store, {
+      probe: okProbe,
+      now: new Date(T1),
+    });
     expect(allMode.verified.find((item) => item.id === 'lsn-retracted')).toBeUndefined();
     expect(allMode.failed.find((item) => item.id === 'lsn-retracted')).toBeUndefined();
+  });
+
+  it('缺少运行时探针时不得判 verified、不得清除 stale 或刷新 verified_at', async () => {
+    const store = newStore();
+    seed(store);
+    markKnowledgeStale(store, {
+      kind: 'map',
+      reasons: ['runtime_unreachable:pg-login'],
+      now: new Date(T0),
+    });
+    const beforeMap = store.readMap();
+    const beforeRecipe = store.readRecipe('rcp-login');
+    const result = await verifyKnowledgeOnUse(store, {
+      currentVersionRef: 'commit:abc1234',
+      now: new Date(T1),
+    });
+    expect(result.verified).toEqual([{ kind: 'lesson', id: 'lsn-1', reasons: [] }]);
+    expect(result.failed).toEqual(
+      expect.arrayContaining([
+        { kind: 'map', id: 'pg-login', reasons: ['probe_unavailable:pageReachable'] },
+        { kind: 'recipe', id: 'rcp-login', reasons: ['probe_unavailable:recipeReachable'] },
+      ]),
+    );
+    expect(store.readMap()?.stale.is_stale).toBe(true);
+    expect(store.readMap()?.verified_at).toBe(beforeMap?.verified_at);
+    expect(store.readRecipe('rcp-login')?.verified_at).toBe(beforeRecipe?.verified_at);
+  });
+
+  it('缺少选择器探针或页面不可达时不判 verified', async () => {
+    const store = newStore();
+    seed(store);
+    const missingSelector = await verifyKnowledgeOnUse(store, {
+      probe: { pageReachable: () => true },
+      now: new Date(T1),
+    });
+    expect(missingSelector.failed).toEqual(
+      expect.arrayContaining([
+        { kind: 'map', id: 'pg-login', reasons: ['probe_unavailable:selectorPresent'] },
+        { kind: 'recipe', id: 'rcp-login', reasons: ['probe_unavailable:recipeReachable'] },
+      ]),
+    );
+    expect(store.readMap()?.stale.is_stale).toBe(false);
+    expect(store.readMap()?.verified_at).toBe(T0);
+
+    const unreachable = await verifyKnowledgeOnUse(store, {
+      probe: { pageReachable: () => false, recipeReachable: () => false },
+      now: new Date(T1),
+    });
+    expect(unreachable.stale).toEqual(
+      expect.arrayContaining([
+        { kind: 'map', id: 'pg-login', reasons: ['runtime_unreachable:pg-login'] },
+        { kind: 'recipe', id: 'rcp-login', reasons: ['runtime_unreachable:rcp-login'] },
+      ]),
+    );
+  });
+
+  it('异步探测期间的并发写入不会丢失', async () => {
+    const store = newStore();
+    store.saveMap(makeMap());
+    const probe: KnowledgeRuntimeProbe = {
+      pageReachable: async (page) => {
+        if (page.page_id === 'pg-login') {
+          const writer = new KnowledgeStore(store.projectDir);
+          const current = writer.readMap();
+          if (!current) {
+            throw new Error('map missing');
+          }
+          writer.saveMap({
+            ...current,
+            pages: [
+              ...current.pages,
+              {
+                page_id: 'pg-new',
+                url_pattern: '/new',
+                title: '新增页面',
+                key_selectors: [],
+                fields_summary: [],
+                state: 'view',
+              },
+            ],
+          });
+        }
+        return true;
+      },
+      selectorPresent: () => true,
+    };
+    const result = await verifyKnowledgeOnUse(store, { probe, now: new Date(T1) });
+    const map = store.readMap();
+    expect(map?.pages.map((page) => page.page_id)).toEqual(['pg-login', 'pg-new']);
+    expect(result.failed).toEqual(
+      expect.arrayContaining([
+        {
+          kind: 'map',
+          id: 'pg-new',
+          reasons: ['probe_unavailable:page_changed_during_verify'],
+        },
+      ]),
+    );
+    expect(map?.stale.is_stale).toBe(false);
+  });
+
+  it('配方在探测期间被并发修改时不套用旧探测结果', async () => {
+    const store = newStore();
+    store.saveRecipe(makeRecipe());
+    const probe: KnowledgeRuntimeProbe = {
+      recipeReachable: async () => {
+        const writer = new KnowledgeStore(store.projectDir, { now: () => new Date(T2) });
+        const current = writer.readRecipe('rcp-login');
+        if (!current) {
+          throw new Error('recipe missing');
+        }
+        writer.saveRecipe({ ...current, title: '并发更新' });
+        return true;
+      },
+    };
+    const result = await verifyKnowledgeOnUse(store, { probe, now: new Date(T1) });
+    expect(result.failed).toEqual([
+      {
+        kind: 'recipe',
+        id: 'rcp-login',
+        reasons: ['probe_unavailable:recipe_changed_during_verify'],
+      },
+    ]);
+    expect(store.readRecipe('rcp-login')).toMatchObject({ title: '并发更新', version: 2 });
   });
 
   it('markStale=false 时只做核验不写回', async () => {
@@ -481,6 +616,7 @@ describe('verify 边界', () => {
         }),
       ],
       readLessons: () => [],
+      transaction: (action: () => unknown) => action(),
     } as unknown as KnowledgeStore;
     const result = await verifyKnowledgeOnUse(stub, {
       markStale: false,

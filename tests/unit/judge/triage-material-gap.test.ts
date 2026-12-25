@@ -338,6 +338,80 @@ describe('triage 将材料 gap 汇总到 Verdict.warnings', () => {
     expect(outcome.warnings[1]).toMatch(/^material_truncated:/);
   });
 
+  it('pass/unverified 判定也带材料截断警告且不触发 Brain', async () => {
+    const passCase: FailureCase = {
+      ...failureCase(),
+      id: 'tc-pass',
+      title: '通过用例',
+    };
+    const passRun = makeRunResult({
+      status: 'passed',
+      steps: [
+        makeStepResult({
+          id: 'check',
+          action: 'expect_visible',
+          status: 'passed',
+          assertions: [makeAssertion({ kind: 'visible', passed: true })],
+        }),
+      ],
+    });
+    const adapter = fakeAdapter(() => {
+      throw new Error('pass 不应调用 Brain');
+    });
+    const passResult = await judgeCaseWithTriage({
+      taskId: 'task-1',
+      caseDefinition: passCase,
+      run: passRun,
+      adapter,
+      untrustedMaterials: [
+        {
+          material_id: 'mat-pass',
+          kind: 'note',
+          source_ref: 'note:pass',
+          content: '超长材料内容需要截断',
+        },
+      ],
+      materialLimits: { maxMaterialChars: 2, maxTotalChars: 2 },
+    });
+    expect(passResult.verdict.status).toBe('pass');
+    expect(passResult.triage.invoked).toBe(false);
+    expect(
+      passResult.verdict.warnings?.some((item) => item.startsWith('material_truncated:')),
+    ).toBe(true);
+    expect(validateById('aitest/verdict@1', passResult.verdict).errors).toEqual([]);
+
+    const unverifiedRun = makeRunResult({
+      status: 'passed',
+      steps: [
+        makeStepResult({
+          id: 'check',
+          action: 'expect_visible',
+          status: 'passed',
+        }),
+      ],
+    });
+    const unverifiedResult = await judgeCaseWithTriage({
+      taskId: 'task-1',
+      caseDefinition: passCase,
+      run: unverifiedRun,
+      adapter,
+      untrustedMaterials: [
+        {
+          material_id: 'mat-unverified',
+          kind: 'note',
+          source_ref: 'note:unverified',
+          content: '另一段超长材料内容',
+        },
+      ],
+      materialLimits: { maxMaterialChars: 1, maxTotalChars: 1 },
+    });
+    expect(unverifiedResult.verdict.status).toBe('unverified');
+    expect(
+      unverifiedResult.verdict.warnings?.some((item) => item.startsWith('material_truncated:')),
+    ).toBe(true);
+    expect(validateById('aitest/verdict@1', unverifiedResult.verdict).errors).toEqual([]);
+  });
+
   it('非 fail/blocked 判定不触发 triage 也不改写警告', async () => {
     const caseDef = failureCase();
     const run = failureRun();

@@ -13,7 +13,9 @@ import { cleanup, tempDir } from '../../helpers.js';
 import {
   createRunDir,
   makeCase,
+  makePlan,
   makeRun,
+  makeTestPoint,
   makeVerdict,
 } from './fixtures.js';
 
@@ -42,11 +44,13 @@ function buildDelivery(caseIds: string[] = ['tc-1']): Built {
     task_id: 'task-1',
     delivery_dir: path.join(root, 'delivery'),
     generated_at: '2026-12-25T09:00:00.000Z',
-    plan: {
+    plan: makePlan({
+      task_id: 'task-1',
       plan_id: 'plan-1',
       objective: '目标',
-      test_points: [{ test_point_id: 'tp-1' }],
-    },
+      test_points: [makeTestPoint('tp-1')],
+      questions: [],
+    }),
     cases: caseIds.map((caseId, index) => makeCase(caseId, { title: `用例 ${index + 1}` })),
     runs,
     evidence: { runs: runDirs },
@@ -87,19 +91,32 @@ describe('validateDelivery 完整性校验', () => {
     expect(removed.pieces.find((piece) => piece.id === '03-run-results')?.present).toBe(false);
     expect(removed.errors.some((item) => item.includes('清单文件不存在'))).toBe(true);
 
-    const optional = buildDelivery();
-    fs.rmSync(path.join(optional.dir, 'delivery-manifest.json'));
-    const withoutManifest = validateDelivery(optional.dir);
-    expect(withoutManifest.valid).toBe(true);
+    const manifestBuilt = buildDelivery();
+    fs.rmSync(path.join(manifestBuilt.dir, 'delivery-manifest.json'));
+    const missingManifest = validateDelivery(manifestBuilt.dir);
+    expect(missingManifest.valid).toBe(false);
     expect(
-      withoutManifest.pieces.find((piece) => piece.id === 'delivery-manifest')?.present,
+      missingManifest.errors.some((item) => item.includes('缺少 delivery-manifest.json')),
+    ).toBe(true);
+    expect(
+      missingManifest.pieces.find((piece) => piece.id === 'delivery-manifest')?.present,
     ).toBe(false);
   });
 
   it('测试计划与用例集内容异常', () => {
     let built = buildDelivery();
-    write(built.dir, '01-test-plan/test-plan.yaml', 'plan_id: plan-1\n');
+    write(built.dir, '01-test-plan/test-plan.yaml', YAML.stringify(makePlan({ plan_id: '' })));
     expect(errorsOf(built.dir).some((item) => item.includes('测试计划缺少 plan_id 或 objective'))).toBe(
+      true,
+    );
+
+    built = buildDelivery();
+    write(
+      built.dir,
+      '01-test-plan/test-plan.yaml',
+      YAML.stringify(makePlan({ schema: 'aitest/test-plan@2' })),
+    );
+    expect(errorsOf(built.dir).some((item) => item.includes('schema 必须为 aitest/test-plan@1'))).toBe(
       true,
     );
 
@@ -137,12 +154,24 @@ describe('validateDelivery 完整性校验', () => {
         content: { cases: [{ case_id: 'tc-1', confirmed: false }] },
         expected: '用例未确认',
       },
+      {
+        content: { cases: [{ case_id: 'tc-1' }] },
+        expected: '用例未确认',
+      },
     ];
     for (const variant of casesVariants) {
       built = buildDelivery();
       write(built.dir, '02-cases/cases.yaml', YAML.stringify(variant.content));
       expect(errorsOf(built.dir).some((item) => item.includes(variant.expected))).toBe(true);
     }
+
+    built = buildDelivery();
+    write(
+      built.dir,
+      '02-cases/cases.yaml',
+      YAML.stringify({ cases: [{ case_id: 'tc-1', confirmed: true }] }),
+    );
+    expect(errorsOf(built.dir).some((item) => item.includes('cases.yaml 缺少 task_id'))).toBe(true);
 
     built = buildDelivery();
     write(built.dir, '02-cases/cases.yaml', 'cases: [unclosed');
@@ -173,10 +202,16 @@ describe('validateDelivery 完整性校验', () => {
     const resultsPath = '03-run-results/run-results.json';
     const original = JSON.parse(
       fs.readFileSync(path.join(built.dir, resultsPath), 'utf8'),
-    ) as { results: Array<Record<string, unknown>> };
+    ) as Record<string, unknown> & { results: Array<Record<string, unknown>> };
 
-    const ensureError = (mutate: (doc: { results: unknown[] }) => void, expected: string): void => {
-      const copy = JSON.parse(JSON.stringify(original)) as { results: unknown[] };
+    const ensureError = (
+      mutate: (doc: { task_id?: string; results: unknown[] }) => void,
+      expected: string,
+    ): void => {
+      const copy = JSON.parse(JSON.stringify(original)) as {
+        task_id?: string;
+        results: unknown[];
+      };
       mutate(copy);
       write(built.dir, resultsPath, JSON.stringify(copy));
       expect(errorsOf(built.dir).some((item) => item.includes(expected))).toBe(true);
@@ -187,7 +222,6 @@ describe('validateDelivery 完整性校验', () => {
     expect(errorsOf(built.dir).some((item) => item.includes('results 不能为空'))).toBe(true);
 
     built = buildDelivery(twoCases);
-    const base = JSON.parse(JSON.stringify(original)) as { results: unknown[] };
     write(built.dir, resultsPath, JSON.stringify(original));
     ensureError((doc) => doc.results.push('bad'), '结果条目不是对象');
     ensureError((doc) => doc.results.push({ run: {} }), '结果条目缺少 case_id');
@@ -207,7 +241,24 @@ describe('validateDelivery 完整性校验', () => {
     ensureError((doc) => {
       (doc.results[0] as { run: Record<string, unknown> }).run = {};
     }, 'RunResult 不完整');
-    void base;
+    ensureError((doc) => {
+      doc.task_id = 'task-other';
+    }, 'task_id 与用例集不一致');
+    ensureError((doc) => {
+      doc.task_id = '';
+    }, 'run-results.json 缺少 task_id');
+    ensureError((doc) => {
+      (doc.results[0] as { verdict: Record<string, unknown> }).verdict.case_id = 'tc-other';
+    }, 'verdict.case_id 不一致');
+    ensureError((doc) => {
+      (doc.results[0] as { verdict: Record<string, unknown> }).verdict.task_id = 'task-other';
+    }, 'verdict.task_id 不一致');
+    ensureError((doc) => {
+      (doc.results[0] as { verdict: Record<string, unknown> }).verdict.run_id = 'run-other';
+    }, 'verdict.run_id 与 RunResult 不一致');
+    ensureError((doc) => {
+      doc.results.push(JSON.parse(JSON.stringify(doc.results[0])));
+    }, '运行结果重复');
 
     write(built.dir, resultsPath, '{bad');
     expect(errorsOf(built.dir).some((item) => item.includes('JSON 解析失败'))).toBe(true);
@@ -261,6 +312,17 @@ describe('validateDelivery 完整性校验', () => {
       expect(errors.some((item) => item.includes(field))).toBe(true);
     }
     built = buildDelivery();
+    const reportOriginal = JSON.parse(
+      fs.readFileSync(path.join(built.dir, '05-delivery-report/delivery-report.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    write(
+      built.dir,
+      '05-delivery-report/delivery-report.json',
+      JSON.stringify({ ...reportOriginal, task_id: 'task-other' }),
+    );
+    expect(errorsOf(built.dir).some((item) => item.includes('task_id 与用例集不一致'))).toBe(true);
+
+    built = buildDelivery();
     write(built.dir, '05-delivery-report/delivery-report.json', '{bad');
     expect(errorsOf(built.dir).some((item) => item.includes('JSON 解析失败'))).toBe(true);
     built = buildDelivery();
@@ -279,8 +341,25 @@ describe('validateDelivery 完整性校验', () => {
     expect(errors.some((item) => item.includes('缺少 task_id 或 generated_at'))).toBe(true);
     expect(errors.some((item) => item.includes('缺少 counts 或 coverage'))).toBe(true);
     built = buildDelivery();
+    const metricsOriginal = JSON.parse(
+      fs.readFileSync(path.join(built.dir, 'metrics.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    write(built.dir, 'metrics.json', JSON.stringify({ ...metricsOriginal, task_id: 'task-other' }));
+    expect(errorsOf(built.dir).some((item) => item.includes('task_id 与用例集不一致'))).toBe(true);
+
+    built = buildDelivery();
     write(built.dir, 'metrics.json', '{bad');
     expect(errorsOf(built.dir).some((item) => item.includes('JSON 解析失败'))).toBe(true);
+
+    built = buildDelivery();
+    const manifestOriginal = JSON.parse(
+      fs.readFileSync(path.join(built.dir, 'delivery-manifest.json'), 'utf8'),
+    ) as { hashes: Record<string, string> };
+    delete manifestOriginal.hashes['metrics.json'];
+    write(built.dir, 'delivery-manifest.json', JSON.stringify(manifestOriginal));
+    expect(
+      errorsOf(built.dir).some((item) => item.includes('清单缺少必需文件：metrics.json')),
+    ).toBe(true);
 
     built = buildDelivery();
     write(built.dir, 'delivery-manifest.json', JSON.stringify({ task_id: 'task-1' }));

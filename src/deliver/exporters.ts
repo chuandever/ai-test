@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { configError, usageError } from '../core/errors.js';
-import { ensureDir } from '../core/fsx.js';
+import { ensureDir, exists } from '../core/fsx.js';
 import { renderDeliveryReportMarkdown } from './render.js';
 import type { DeliveryBundle, ExportOptions, ExportResult, Exporter } from './types.js';
 
@@ -17,6 +17,55 @@ function atomicWriteExport(file: string, content: string): void {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+function assertNotKernelDeliveryDir(outDir: string): void {
+  let current = outDir;
+  for (;;) {
+    if (
+      exists(path.join(current, 'delivery-manifest.json')) ||
+      (exists(path.join(current, '01-test-plan')) && exists(path.join(current, 'metrics.json')))
+    ) {
+      throw usageError(
+        '导出目录不能指向内核交付目录',
+        '请选择独立导出目录，避免覆盖五件套与指标等内核产物',
+      );
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+}
+
+function resolveExportTarget(
+  outDirInput: string,
+  fileName: string | undefined,
+  defaultName: string,
+): string {
+  const outDir = path.resolve(outDirInput);
+  const name = fileName ?? defaultName;
+  if (
+    name.trim().length === 0 ||
+    name === '.' ||
+    name === '..' ||
+    name.includes('..') ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    path.isAbsolute(name)
+  ) {
+    throw usageError(
+      `导出文件名不合法：${String(fileName)}`,
+      '只允许安全基名，不能包含路径分隔符或 ..',
+    );
+  }
+  assertNotKernelDeliveryDir(outDir);
+  const file = path.join(outDir, name);
+  if (path.dirname(file) !== outDir) {
+    throw usageError('导出文件必须位于目标目录内');
+  }
+  return file;
 }
 
 function assertExportableBundle(bundle: DeliveryBundle): void {
@@ -38,8 +87,11 @@ export const jsonExporter: Exporter = {
   formats: ['json'],
   async export(bundle: DeliveryBundle, options: ExportOptions): Promise<{ files: string[] }> {
     assertExportableBundle(bundle);
-    const outDir = path.resolve(options.outDir);
-    const file = path.join(outDir, options.fileName ?? 'delivery-bundle.json');
+    const file = resolveExportTarget(
+      options.outDir,
+      options.fileName,
+      'delivery-bundle.json',
+    );
     atomicWriteExport(file, `${JSON.stringify(bundle, null, 2)}\n`);
     return { files: [file] };
   },
@@ -51,8 +103,11 @@ export const markdownExporter: Exporter = {
   formats: ['markdown'],
   async export(bundle: DeliveryBundle, options: ExportOptions): Promise<{ files: string[] }> {
     assertExportableBundle(bundle);
-    const outDir = path.resolve(options.outDir);
-    const file = path.join(outDir, options.fileName ?? 'delivery-report.md');
+    const file = resolveExportTarget(
+      options.outDir,
+      options.fileName,
+      'delivery-report.md',
+    );
     atomicWriteExport(file, renderDeliveryReportMarkdown(bundle));
     return { files: [file] };
   },

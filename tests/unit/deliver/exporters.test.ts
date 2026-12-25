@@ -19,7 +19,9 @@ import { cleanup, tempDir } from '../../helpers.js';
 import {
   createRunDir,
   makeCase,
+  makePlan,
   makeRun,
+  makeTestPoint,
   makeVerdict,
 } from './fixtures.js';
 
@@ -59,11 +61,13 @@ function buildDelivery(): { root: string; dir: string; bundle: DeliveryBundle } 
     task_id: 'task-export',
     delivery_dir: path.join(root, 'delivery'),
     generated_at: '2026-12-25T09:00:00.000Z',
-    plan: {
+    plan: makePlan({
+      task_id: 'task-export',
       plan_id: 'plan-1',
       objective: '导出验证',
-      test_points: [{ test_point_id: 'tp-1', title: '登录' }],
-    },
+      test_points: [makeTestPoint('tp-1', '登录')],
+      questions: [],
+    }),
     cases: [makeCase('tc-1', { raw: undefined })],
     runs: [
       {
@@ -147,6 +151,30 @@ describe('导出器协议与只读保证', () => {
     ).rejects.toMatchObject({ code: 'CONFIG' });
     const markdown = await markdownExporter.export(built.bundle, { outDir });
     expect(markdown.files).toEqual([path.join(outDir, 'delivery-report.md')]);
+  });
+
+  it('拒绝路径穿越文件名与内核交付目录', async () => {
+    const built = buildDelivery();
+    const before = snapshot(built.dir);
+    const outDir = path.join(built.root, 'safe-exports');
+    for (const fileName of ['../escaped.json', 'sub/file.json', 'a\\b.json', '', '..', '/abs.json']) {
+      await expect(
+        exportDelivery(built.bundle, { format: 'json', outDir, fileName }),
+      ).rejects.toMatchObject({ code: 'USAGE' });
+    }
+    expect(fs.existsSync(path.join(built.root, 'escaped.json'))).toBe(false);
+
+    await expect(
+      exportDelivery(built.bundle, { format: 'json', outDir: built.dir }),
+    ).rejects.toMatchObject({ code: 'USAGE' });
+    await expect(
+      exportDelivery(built.bundle, {
+        format: 'markdown',
+        outDir: path.join(built.dir, 'nested'),
+      }),
+    ).rejects.toMatchObject({ code: 'USAGE' });
+    expect(snapshot(built.dir)).toEqual(before);
+    expect(fs.existsSync(path.join(built.dir, 'nested'))).toBe(false);
   });
 
   it('导出写入失败时不删除内核产物', async () => {

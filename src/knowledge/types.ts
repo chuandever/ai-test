@@ -249,6 +249,8 @@ export interface KnowledgeImportSourceRecord {
   target: string;
   result: KnowledgeImportResult;
   error?: string | null;
+  /** 最近一次真正写入 v1 产物的时间；未写入的结果不刷新该字段。 */
+  applied_at?: string | null;
 }
 
 export interface KnowledgeImportStateDoc {

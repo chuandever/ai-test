@@ -352,6 +352,17 @@ export async function judgeCaseWithTriage(
   input: JudgeWithTriageInput,
 ): Promise<JudgeWithTriageResult> {
   const verdict = judgeCase(input);
+  const prepared = input.untrustedMaterials && input.untrustedMaterials.length > 0
+    ? prepareUntrustedMaterials(input.untrustedMaterials, input.materialLimits ?? {})
+    : null;
+  const materialWarnings = prepared ? materialGapWarnings(prepared.gaps) : [];
+  const baseVerdict: Verdict =
+    materialWarnings.length > 0
+      ? {
+          ...verdict,
+          warnings: [...new Set([...(verdict.warnings ?? []), ...materialWarnings])],
+        }
+      : verdict;
   const caseSummary: TriageCaseSummary = {
     id: input.caseDefinition.id,
     ...(input.caseDefinition.title ? { title: input.caseDefinition.title } : {}),
@@ -373,7 +384,7 @@ export async function judgeCaseWithTriage(
     taskId: input.taskId,
     caseDefinition: caseSummary,
     run: input.run,
-    verdict,
+    verdict: baseVerdict,
     adapter: input.adapter,
     systemModelRefs: input.systemModelRefs,
     historyLessons: input.historyLessons,
@@ -386,5 +397,5 @@ export async function judgeCaseWithTriage(
     promptVersion: input.promptVersion,
     seed: input.seed,
   });
-  return { verdict: applyTriage(verdict, triage), triage };
+  return { verdict: applyTriage(baseVerdict, triage), triage };
 }

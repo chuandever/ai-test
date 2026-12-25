@@ -13,7 +13,6 @@ import type {
   KnowledgeImportSourceRecord,
   KnowledgeImportStateDoc,
   KnowledgeLessonDoc,
-  KnowledgeMapDoc,
   KnowledgeMapPage,
   KnowledgeNavNode,
   KnowledgeRecipeDoc,
@@ -229,8 +228,9 @@ function buildMapPage(
   const navSelectors = asStringArray(details.selectors);
   const hasNavInfo =
     menuPath.length > 0 || navSelectors.length > 0 || details.nav === true;
+  const safePage = redactDeep(page);
   if (!hasNavInfo) {
-    return { page };
+    return { page: safePage };
   }
   const node: KnowledgeNavNode = {
     node_id: `nav-legacy-${shortHash8(`nav:${oldId || fileStem}`)}`,
@@ -241,7 +241,7 @@ function buildMapPage(
     reachable_by: { kind: menuPath.length > 0 ? 'menu_click' : 'url' },
     verified: false,
   };
-  return { page, node };
+  return { page: safePage, node: redactDeep(node) };
 }
 
 function buildRecipeFromEntry(
@@ -321,7 +321,7 @@ function buildRecipeFromEntry(
   const createdAt = normalizeIso(entry.created_at, now);
   const updatedAt = normalizeIso(entry.updated_at, createdAt);
   const versionRef = asString(entry.version_ref);
-  return {
+  return redactDeep({
     schema: 'aitest/knowledge-recipe@1',
     recipe_id: recipeId,
     title: asString(entry.title) ?? oldId,
@@ -338,8 +338,9 @@ function buildRecipeFromEntry(
     confidence: normalizeConfidence(entry.confidence),
     sources: legacySources(entry, relPath),
     tags: ['legacy', kind],
+    stale: { is_stale: true, reasons: ['legacy_import_unverified'], marked_at: now },
     legacy_ref: oldId,
-  };
+  });
 }
 
 function buildNavigationRecipe(
@@ -387,7 +388,7 @@ function buildNavigationRecipe(
     }
     return step;
   });
-  return {
+  return redactDeep({
     schema: 'aitest/knowledge-recipe@1',
     recipe_id: 'rcp-legacy-navigation',
     title: '旧导航配方（navigation.yaml）',
@@ -403,8 +404,9 @@ function buildNavigationRecipe(
     confidence: 'low',
     sources: [{ kind: 'legacy', locator: relPath }],
     tags: ['legacy', 'navigation'],
+    stale: { is_stale: true, reasons: ['legacy_import_unverified'], marked_at: now },
     legacy_ref: relPath,
-  };
+  });
 }
 
 function buildLessonFromEntry(
@@ -543,6 +545,53 @@ function listLegacyKnowledgeFiles(projectDir: string): Array<{
   return files;
 }
 
+function appliedBaseline(record: KnowledgeImportSourceRecord | undefined): string | undefined {
+  if (!record) {
+    return undefined;
+  }
+  if (record.applied_at !== undefined && record.applied_at !== null) {
+    return record.applied_at;
+  }
+  if (record.result === 'imported' || record.result === 'updated') {
+    return record.imported_at;
+  }
+  return undefined;
+}
+
+function conflictWithManualEdit(
+  updatedAt: string | undefined,
+  appliedAt: string | undefined,
+): boolean {
+  if (!updatedAt) {
+    return false;
+  }
+  if (!appliedAt) {
+    return true;
+  }
+  return isModifiedSince(updatedAt, appliedAt);
+}
+
+function recipeIdFromTarget(target: string): string | null {
+  const match = /\/recipes\/([^/]+)\.ya?ml$/.exec(target);
+  return match ? (match[1] ?? null) : null;
+}
+
+function resolveAppliedAt(record: PlannedRecord, store: KnowledgeStore): string | undefined {
+  if (record.target.endsWith('/map.json')) {
+    return store.readMap()?.updated_at;
+  }
+  if (record.target.endsWith('/lessons.jsonl')) {
+    return store
+      .readLessons()
+      .find((lesson) => lesson.legacy_source === record.path)?.updated_at;
+  }
+  const recipeId = recipeIdFromTarget(record.target);
+  if (recipeId !== null) {
+    return store.readRecipe(recipeId)?.updated_at;
+  }
+  return undefined;
+}
+
 /** 将 v0.6.0 旧知识库幂等导入 knowledge/v1；不修改或删除旧文件。 */
 export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegacyResult {
   const projectDir = path.resolve(options.projectDir);
@@ -551,171 +600,266 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
   const dryRun = options.dryRun === true;
   const force = options.force === true;
   const store = options.store ?? new KnowledgeStore(projectDir, { now: () => nowDate });
-  const previousState = store.readImportState();
-  const previousByPath = new Map<string, KnowledgeImportSourceRecord>();
-  for (const record of previousState?.sources ?? []) {
-    previousByPath.set(record.path, record);
-  }
 
-  let mapDoc = store.readMap();
-  const recipeDocs = new Map(
-    store.readRecipes().map((recipe) => [recipe.recipe_id, recipe] as const),
-  );
-  let lessons = store.readLessons();
-  let mapTouched = false;
-  let recipesTouched = false;
-  let lessonsTouched = false;
-  const mapConflictReasons: string[] = [];
-  const planned: PlannedRecord[] = [];
+  return store.transaction(() => {
+    const previousState = store.readImportState();
+    const previousByPath = new Map<string, KnowledgeImportSourceRecord>();
+    for (const record of previousState?.sources ?? []) {
+      previousByPath.set(record.path, record);
+    }
 
-  const processSource = (input: {
-    type: string;
-    relative: string;
-    absolute: string;
-    build: (rawText: string, fileStem: string, sha256: string) => PlannedRecord;
-  }): void => {
-    let rawBuffer: Buffer;
-    try {
-      rawBuffer = fs.readFileSync(input.absolute);
-    } catch (error) {
-      planned.push({
-        path: input.relative,
-        sha256: createHash('sha256').update(input.relative).digest('hex'),
-        target: 'knowledge/v1',
-        result: 'error',
-        error: errorMessage(error),
-      });
-      return;
-    }
-    const sha256 = createHash('sha256').update(rawBuffer).digest('hex');
-    const previous = previousByPath.get(input.relative);
-    const reusableResult =
-      previous !== undefined &&
-      (previous.result === 'imported' ||
-        previous.result === 'updated' ||
-        previous.result === 'skipped');
-    if (reusableResult && previous.sha256 === sha256) {
-      planned.push({
-        path: input.relative,
-        sha256,
-        target: previous.target,
-        result: 'skipped',
-        error: null,
-      });
-      return;
-    }
-    try {
-      const record = input.build(rawBuffer.toString('utf8'), path.basename(input.absolute, '.json'), sha256);
-      planned.push(record);
-    } catch (error) {
-      planned.push({
-        path: input.relative,
-        sha256,
-        target: 'knowledge/v1',
-        result: 'error',
-        error: errorMessage(error),
-      });
-    }
-  };
+    let mapDoc = store.readMap();
+    const recipeDocs = new Map(
+      store.readRecipes().map((recipe) => [recipe.recipe_id, recipe] as const),
+    );
+    let lessons = store.readLessons();
+    let mapTouched = false;
+    let recipesTouched = false;
+    let lessonsTouched = false;
+    const mapConflictReasons: string[] = [];
+    const planned: PlannedRecord[] = [];
 
-  for (const file of listLegacyKnowledgeFiles(projectDir)) {
-    processSource({
-      type: file.type,
-      relative: file.relative,
-      absolute: file.absolute,
-      build: (rawText, fileStem, sha256) => {
-        const entry = parseLegacyEntry(rawText, fileStem);
-        const oldId = asString(entry.id) ?? fileStem;
-        const previous = previousByPath.get(file.relative);
-        if (file.type === 'page') {
-          const { page, node } = buildMapPage(entry, oldId, fileStem);
-          const target = 'knowledge/v1/map.json';
-          const existingPage = mapDoc?.pages.find((item) => item.page_id === page.page_id);
-          if (existingPage && existingPage.legacy_ref !== page.legacy_ref) {
-            if (!mapConflictReasons.includes(`legacy_conflict:${page.page_id}`)) {
-              mapConflictReasons.push(`legacy_conflict:${page.page_id}`);
-            }
-            mapTouched = true;
-            return {
-              path: file.relative,
-              sha256,
-              target,
-              result: 'skipped_conflict',
-              error: '页面已存在且来源不是旧知识导入',
-            };
-          }
-          if (
-            existingPage &&
-            !force &&
-            isModifiedSince(mapDoc?.updated_at, previous?.imported_at)
-          ) {
-            return {
-              path: file.relative,
-              sha256,
-              target,
-              result: 'skipped_conflict',
-              error: 'v1 地图在导入后被修改，默认不覆盖',
-            };
-          }
-          return {
-            path: file.relative,
+    const targetExists = (
+      type: string,
+      relative: string,
+      rawText: string,
+      previous: KnowledgeImportSourceRecord,
+    ): boolean => {
+      try {
+        if (type === 'page') {
+          const parsed = JSON.parse(rawText) as unknown;
+          const entry = isRecord(parsed) ? parsed : {};
+          const oldId = asString(entry.id) ?? path.basename(relative, '.json');
+          const pageId = `pg-legacy-${shortHash8(`page:${oldId}`)}`;
+          return store.readMap()?.pages.some((page) => page.page_id === pageId) === true;
+        }
+        if (type === 'action' || type === 'navigation-recipe') {
+          const recipeId = recipeIdFromTarget(previous.target);
+          return recipeId !== null && store.readRecipe(recipeId) !== null;
+        }
+        const parsed = JSON.parse(rawText) as unknown;
+        const entry = isRecord(parsed) ? parsed : {};
+        const oldId = asString(entry.id) ?? path.basename(relative, '.json');
+        const lessonId = `lsn-legacy-${shortHash8(`${type}:${oldId}`)}`;
+        return store.readLessons().some((lesson) => lesson.lesson_id === lessonId);
+      } catch {
+        return false;
+      }
+    };
+
+    const processSource = (input: {
+      type: string;
+      relative: string;
+      absolute: string;
+      build: (rawText: string, fileStem: string, sha256: string) => PlannedRecord;
+    }): void => {
+      let rawBuffer: Buffer;
+      try {
+        rawBuffer = fs.readFileSync(input.absolute);
+      } catch (error) {
+        planned.push({
+          path: input.relative,
+          sha256: createHash('sha256').update(input.relative).digest('hex'),
+          target: 'knowledge/v1',
+          result: 'error',
+          error: errorMessage(error),
+        });
+        return;
+      }
+      const sha256 = createHash('sha256').update(rawBuffer).digest('hex');
+      const previous = previousByPath.get(input.relative);
+      const reusableResult =
+        previous !== undefined &&
+        (previous.result === 'imported' ||
+          previous.result === 'updated' ||
+          previous.result === 'skipped');
+      if (reusableResult && previous.sha256 === sha256) {
+        const present = targetExists(
+          input.type,
+          input.relative,
+          rawBuffer.toString('utf8'),
+          previous,
+        );
+        if (present) {
+          planned.push({
+            path: input.relative,
             sha256,
-            target,
-            result: existingPage ? 'updated' : 'imported',
+            target: previous.target,
+            result: 'skipped',
             error: null,
-            apply: () => {
-              if (!mapDoc) {
-                mapDoc = {
-                  schema: 'aitest/knowledge-map@1',
-                  map_id: `map-legacy-${shortHash8('legacy-knowledge')}`,
-                  verified_at: now,
-                  updated_at: now,
-                  source_task_id: 'legacy-import',
-                  pages: [],
-                  nav_graph: { nodes: [], edges: [] },
-                  recipe_ids: [],
-                  stale: { is_stale: false, reasons: [] },
-                  sources: [{ kind: 'legacy', locator: 'knowledge/pages' }],
-                };
-              }
-              if (existingPage) {
-                mapDoc.pages = mapDoc.pages.map((item) =>
-                  item.page_id === page.page_id ? page : item,
-                );
-              } else {
-                mapDoc.pages.push(page);
-              }
-              if (node && !mapDoc.nav_graph.nodes.some((item) => item.node_id === node.node_id)) {
-                mapDoc.nav_graph.nodes.push(node);
+          });
+          return;
+        }
+      }
+      try {
+        const record = input.build(
+          rawBuffer.toString('utf8'),
+          path.basename(input.absolute, '.json'),
+          sha256,
+        );
+        planned.push(record);
+      } catch (error) {
+        planned.push({
+          path: input.relative,
+          sha256,
+          target: 'knowledge/v1',
+          result: 'error',
+          error: errorMessage(error),
+        });
+      }
+    };
+
+    for (const file of listLegacyKnowledgeFiles(projectDir)) {
+      processSource({
+        type: file.type,
+        relative: file.relative,
+        absolute: file.absolute,
+        build: (rawText, fileStem, sha256) => {
+          const entry = parseLegacyEntry(rawText, fileStem);
+          const oldId = asString(entry.id) ?? fileStem;
+          const previous = previousByPath.get(file.relative);
+          const previousApplied = appliedBaseline(previous);
+          if (file.type === 'page') {
+            const { page, node } = buildMapPage(entry, oldId, fileStem);
+            const versionRef = asString(entry.version_ref);
+            const target = 'knowledge/v1/map.json';
+            const existingPage = mapDoc?.pages.find((item) => item.page_id === page.page_id);
+            if (existingPage && existingPage.legacy_ref !== page.legacy_ref) {
+              if (!mapConflictReasons.includes(`legacy_conflict:${page.page_id}`)) {
+                mapConflictReasons.push(`legacy_conflict:${page.page_id}`);
               }
               mapTouched = true;
-            },
-          };
-        }
-        if (file.type === 'action') {
-          const recipe = buildRecipeFromEntry(entry, oldId, file.relative, now);
-          const target = `knowledge/v1/recipes/${recipe.recipe_id}.yaml`;
-          const existing = recipeDocs.get(recipe.recipe_id);
-          if (existing && existing.legacy_ref !== recipe.legacy_ref) {
+              return {
+                path: file.relative,
+                sha256,
+                target,
+                result: 'skipped_conflict',
+                error: '页面已存在且来源不是旧知识导入',
+              };
+            }
+            if (
+              existingPage &&
+              !force &&
+              conflictWithManualEdit(mapDoc?.updated_at, previousApplied)
+            ) {
+              return {
+                path: file.relative,
+                sha256,
+                target,
+                result: 'skipped_conflict',
+                error: 'v1 地图在导入后被修改，默认不覆盖',
+              };
+            }
+            return {
+              path: file.relative,
+              sha256,
+              target,
+              result: existingPage ? 'updated' : 'imported',
+              error: null,
+              apply: () => {
+                if (!mapDoc) {
+                  mapDoc = {
+                    schema: 'aitest/knowledge-map@1',
+                    map_id: `map-legacy-${shortHash8('legacy-knowledge')}`,
+                    ...(versionRef ? { version_ref: versionRef } : {}),
+                    verified_at: now,
+                    updated_at: now,
+                    source_task_id: 'legacy-import',
+                    pages: [],
+                    nav_graph: { nodes: [], edges: [] },
+                    recipe_ids: [],
+                    stale: {
+                      is_stale: true,
+                      reasons: ['legacy_import_unverified'],
+                      marked_at: now,
+                    },
+                    sources: [{ kind: 'legacy', locator: 'knowledge/pages' }],
+                  };
+                }
+                if (existingPage) {
+                  mapDoc.pages = mapDoc.pages.map((item) =>
+                    item.page_id === page.page_id ? page : item,
+                  );
+                } else {
+                  mapDoc.pages.push(page);
+                }
+                if (node && !mapDoc.nav_graph.nodes.some((item) => item.node_id === node.node_id)) {
+                  mapDoc.nav_graph.nodes.push(node);
+                }
+                mapTouched = true;
+              },
+            };
+          }
+          if (file.type === 'action') {
+            const recipe = buildRecipeFromEntry(entry, oldId, file.relative, now);
+            const target = `knowledge/v1/recipes/${recipe.recipe_id}.yaml`;
+            const existing = recipeDocs.get(recipe.recipe_id);
+            if (existing && existing.legacy_ref !== recipe.legacy_ref) {
+              return {
+                path: file.relative,
+                sha256,
+                target,
+                result: 'skipped_conflict',
+                error: '同名配方已存在且来源不是旧知识导入',
+              };
+            }
+            if (
+              existing &&
+              !force &&
+              conflictWithManualEdit(existing.updated_at, previousApplied)
+            ) {
+              return {
+                path: file.relative,
+                sha256,
+                target,
+                result: 'skipped_conflict',
+                error: '配方在导入后被修改，默认不覆盖',
+              };
+            }
+            return {
+              path: file.relative,
+              sha256,
+              target,
+              result: existing ? 'updated' : 'imported',
+              error: null,
+              apply: () => {
+                recipeDocs.set(
+                  recipe.recipe_id,
+                  existing
+                    ? {
+                        ...recipe,
+                        version: existing.version + 1,
+                        created_at: existing.created_at,
+                      }
+                    : recipe,
+                );
+                recipesTouched = true;
+              },
+            };
+          }
+          const lesson = buildLessonFromEntry(entry, oldId, file.type, file.relative, now);
+          const target = 'knowledge/v1/lessons.jsonl';
+          const existing = lessons.find((item) => item.lesson_id === lesson.lesson_id);
+          if (existing && existing.legacy_ref !== lesson.legacy_ref) {
             return {
               path: file.relative,
               sha256,
               target,
               result: 'skipped_conflict',
-              error: '同名配方已存在且来源不是旧知识导入',
+              error: '同名经验已存在且来源不是旧知识导入',
             };
           }
           if (
             existing &&
             !force &&
-            isModifiedSince(existing.updated_at, previous?.imported_at)
+            conflictWithManualEdit(existing.updated_at, previousApplied)
           ) {
             return {
               path: file.relative,
               sha256,
               target,
               result: 'skipped_conflict',
-              error: '配方在导入后被修改，默认不覆盖',
+              error: '经验在导入后被修改，默认不覆盖',
             };
           }
           return {
@@ -725,139 +869,93 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
             result: existing ? 'updated' : 'imported',
             error: null,
             apply: () => {
+              if (existing) {
+                lessons = lessons.map((item) =>
+                  item.lesson_id === lesson.lesson_id ? lesson : item,
+                );
+              } else {
+                lessons = [...lessons, lesson];
+              }
+              lessonsTouched = true;
+            },
+          };
+        },
+      });
+    }
+
+    const navigationFile = path.join(projectDir, 'recipes', 'navigation.yaml');
+    if (exists(navigationFile)) {
+      processSource({
+        type: 'navigation-recipe',
+        relative: 'recipes/navigation.yaml',
+        absolute: navigationFile,
+        build: (rawText, _fileStem, sha256) => {
+          const recipe = buildNavigationRecipe('recipes/navigation.yaml', rawText, now);
+          const target = `knowledge/v1/recipes/${recipe.recipe_id}.yaml`;
+          const existing = recipeDocs.get(recipe.recipe_id);
+          const previous = previousByPath.get('recipes/navigation.yaml');
+          const previousApplied = appliedBaseline(previous);
+          if (existing && existing.legacy_ref !== recipe.legacy_ref) {
+            return {
+              path: 'recipes/navigation.yaml',
+              sha256,
+              target,
+              result: 'skipped_conflict',
+              error: '同名配方已存在且来源不是旧导航配方',
+            };
+          }
+          if (
+            existing &&
+            !force &&
+            conflictWithManualEdit(existing.updated_at, previousApplied)
+          ) {
+            return {
+              path: 'recipes/navigation.yaml',
+              sha256,
+              target,
+              result: 'skipped_conflict',
+              error: '配方在导入后被修改，默认不覆盖',
+            };
+          }
+          return {
+            path: 'recipes/navigation.yaml',
+            sha256,
+            target,
+            result: existing ? 'updated' : 'imported',
+            error: null,
+            apply: () => {
               recipeDocs.set(
                 recipe.recipe_id,
                 existing
-                  ? {
-                      ...recipe,
-                      version: existing.version + 1,
-                      created_at: existing.created_at,
-                    }
+                  ? { ...recipe, version: existing.version + 1, created_at: existing.created_at }
                   : recipe,
               );
               recipesTouched = true;
             },
           };
-        }
-        const lesson = buildLessonFromEntry(entry, oldId, file.type, file.relative, now);
-        const target = 'knowledge/v1/lessons.jsonl';
-        const existing = lessons.find((item) => item.lesson_id === lesson.lesson_id);
-        if (existing && existing.legacy_ref !== lesson.legacy_ref) {
-          return {
-            path: file.relative,
-            sha256,
-            target,
-            result: 'skipped_conflict',
-            error: '同名经验已存在且来源不是旧知识导入',
-          };
-        }
-        if (
-          existing &&
-          !force &&
-          isModifiedSince(existing.updated_at, previous?.imported_at)
-        ) {
-          return {
-            path: file.relative,
-            sha256,
-            target,
-            result: 'skipped_conflict',
-            error: '经验在导入后被修改，默认不覆盖',
-          };
-        }
-        return {
-          path: file.relative,
-          sha256,
-          target,
-          result: existing ? 'updated' : 'imported',
-          error: null,
-          apply: () => {
-            if (existing) {
-              lessons = lessons.map((item) =>
-                item.lesson_id === lesson.lesson_id ? lesson : item,
-              );
-            } else {
-              lessons = [...lessons, lesson];
-            }
-            lessonsTouched = true;
-          },
-        };
-      },
-    });
-  }
-
-  const navigationFile = path.join(projectDir, 'recipes', 'navigation.yaml');
-  if (exists(navigationFile)) {
-    processSource({
-      type: 'navigation-recipe',
-      relative: 'recipes/navigation.yaml',
-      absolute: navigationFile,
-      build: (rawText, _fileStem, sha256) => {
-        const recipe = buildNavigationRecipe('recipes/navigation.yaml', rawText, now);
-        const target = `knowledge/v1/recipes/${recipe.recipe_id}.yaml`;
-        const existing = recipeDocs.get(recipe.recipe_id);
-        const previous = previousByPath.get('recipes/navigation.yaml');
-        if (existing && existing.legacy_ref !== recipe.legacy_ref) {
-          return {
-            path: 'recipes/navigation.yaml',
-            sha256,
-            target,
-            result: 'skipped_conflict',
-            error: '同名配方已存在且来源不是旧导航配方',
-          };
-        }
-        if (
-          existing &&
-          !force &&
-          isModifiedSince(existing.updated_at, previous?.imported_at)
-        ) {
-          return {
-            path: 'recipes/navigation.yaml',
-            sha256,
-            target,
-            result: 'skipped_conflict',
-            error: '配方在导入后被修改，默认不覆盖',
-          };
-        }
-        return {
-          path: 'recipes/navigation.yaml',
-          sha256,
-          target,
-          result: existing ? 'updated' : 'imported',
-          error: null,
-          apply: () => {
-            recipeDocs.set(
-              recipe.recipe_id,
-              existing
-                ? { ...recipe, version: existing.version + 1, created_at: existing.created_at }
-                : recipe,
-            );
-            recipesTouched = true;
-          },
-        };
-      },
-    });
-  }
-
-  if (!dryRun) {
-    for (const record of planned) {
-      record.apply?.();
+        },
+      });
     }
-    store.transaction(() => {
+
+    if (!dryRun) {
+      for (const record of planned) {
+        record.apply?.();
+      }
       if (mapTouched && mapDoc) {
-        const nextMap: KnowledgeMapDoc = {
+        const reasonSet = new Set<string>([
+          ...(mapDoc.stale.reasons ?? []),
+          'legacy_import_unverified',
+          ...mapConflictReasons,
+        ]);
+        store.saveMap({
           ...mapDoc,
           updated_at: now,
-          ...(mapConflictReasons.length > 0
-            ? {
-                stale: {
-                  is_stale: true,
-                  reasons: [...new Set([...(mapDoc.stale.reasons ?? []), ...mapConflictReasons])],
-                  marked_at: now,
-                },
-              }
-            : {}),
-        };
-        store.saveMap(nextMap);
+          stale: {
+            is_stale: true,
+            reasons: [...reasonSet],
+            marked_at: now,
+          },
+        });
       }
       if (recipesTouched) {
         for (const recipe of recipeDocs.values()) {
@@ -870,53 +968,65 @@ export function importLegacyKnowledge(options: ImportLegacyOptions): ImportLegac
       if (lessonsTouched) {
         store.replaceLessons(lessons);
       }
-    });
-    const nextStateSources = new Map<string, KnowledgeImportSourceRecord>();
-    for (const record of previousState?.sources ?? []) {
-      nextStateSources.set(record.path, record);
     }
-    for (const record of planned) {
-      nextStateSources.set(record.path, {
+
+    const sources: KnowledgeImportSourceRecord[] = planned.map((record) => {
+      const previous = previousByPath.get(record.path);
+      const appliedResult = record.result === 'imported' || record.result === 'updated';
+      let appliedAt: string | null;
+      let importedAt: string;
+      if (appliedResult) {
+        const actual = dryRun ? undefined : resolveAppliedAt(record, store);
+        appliedAt = actual ?? now;
+        importedAt = appliedAt;
+      } else {
+        const baseline = appliedBaseline(previous);
+        appliedAt = baseline ?? null;
+        importedAt = previous?.imported_at ?? baseline ?? now;
+      }
+      return {
         path: record.path,
         sha256: record.sha256,
-        imported_at: now,
+        imported_at: importedAt,
         target: record.target,
         result: record.result,
         error: record.error,
-      });
+        applied_at: appliedAt,
+      };
+    });
+
+    if (!dryRun) {
+      const nextStateSources = new Map<string, KnowledgeImportSourceRecord>();
+      for (const record of previousState?.sources ?? []) {
+        nextStateSources.set(record.path, record);
+      }
+      for (const record of sources) {
+        nextStateSources.set(record.path, record);
+      }
+      const state: KnowledgeImportStateDoc = {
+        schema: 'aitest/knowledge-import@1',
+        updated_at: now,
+        sources: [...nextStateSources.values()].sort((left, right) =>
+          left.path.localeCompare(right.path),
+        ),
+      };
+      store.saveImportState(state);
     }
-    const state: KnowledgeImportStateDoc = {
-      schema: 'aitest/knowledge-import@1',
-      updated_at: now,
-      sources: [...nextStateSources.values()].sort((left, right) =>
-        left.path.localeCompare(right.path),
-      ),
+
+    return {
+      dry_run: dryRun,
+      imported: sources.filter((item) => item.result === 'imported').length,
+      updated: sources.filter((item) => item.result === 'updated').length,
+      skipped: sources.filter((item) => item.result === 'skipped').length,
+      skipped_conflict: sources.filter((item) => item.result === 'skipped_conflict').length,
+      errors: sources
+        .filter((item) => item.result === 'error')
+        .map((item) => ({ path: item.path, message: item.error ?? '未知错误' })),
+      sources,
+      state_file: store.importStateFile(),
     };
-    store.saveImportState(state);
-  }
-
-  const sources: KnowledgeImportSourceRecord[] = planned.map((record) => ({
-    path: record.path,
-    sha256: record.sha256,
-    imported_at: now,
-    target: record.target,
-    result: record.result,
-    error: record.error,
-  }));
-  return {
-    dry_run: dryRun,
-    imported: sources.filter((item) => item.result === 'imported').length,
-    updated: sources.filter((item) => item.result === 'updated').length,
-    skipped: sources.filter((item) => item.result === 'skipped').length,
-    skipped_conflict: sources.filter((item) => item.result === 'skipped_conflict').length,
-    errors: sources
-      .filter((item) => item.result === 'error')
-      .map((item) => ({ path: item.path, message: item.error ?? '未知错误' })),
-    sources,
-    state_file: store.importStateFile(),
-  };
+  });
 }
-
 function canonicalRecipeKey(recipe: KnowledgeRecipeDoc): string {
   const copy: Record<string, unknown> = { ...recipe };
   delete copy.updated_at;

@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { shortHash8 } from '../../../src/contracts/loader.js';
 import {
+  checkExpectedItemKnowledgeSource,
   importLegacyKnowledge,
   KnowledgeStore,
+  verifyKnowledgeOnUse,
 } from '../../../src/knowledge/index.js';
 import { cleanup, tempDir } from '../../helpers.js';
 import { makeLesson, makeMap, makeRecipe, T0, T1, T2 } from './fixtures.js';
@@ -500,6 +502,179 @@ describe('importLegacyKnowledge 旧知识库导入', () => {
     expect(store.readLessons().find((lesson) => lesson.lesson_id === ruleLessonId)?.legacy_ref).toBe(
       'other',
     );
+  });
+
+  it('无变更重跑不刷新 applied 时间，人工修改在改源与重复冲突中持续受保护', () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir);
+    const sourcePath = 'knowledge/pages/page-articles.json';
+    const firstState = store
+      .readImportState()
+      ?.sources.find((item) => item.path === sourcePath);
+    expect(firstState).toMatchObject({ result: 'imported', imported_at: T1, applied_at: T1 });
+
+    const manualEditAt = '2026-12-25T08:30:00.000Z';
+    const editStore = new KnowledgeStore(dir, { now: () => new Date(manualEditAt) });
+    const currentMap = editStore.readMap();
+    if (!currentMap) {
+      throw new Error('map missing');
+    }
+    editStore.saveMap({
+      ...currentMap,
+      pages: currentMap.pages.map((page) =>
+        page.legacy_ref === 'page-articles' ? { ...page, title: '人工修改' } : page,
+      ),
+    });
+
+    const rerun = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:40:00.000Z'),
+    });
+    expect(rerun.skipped).toBe(10);
+    const afterRerun = store
+      .readImportState()
+      ?.sources.find((item) => item.path === sourcePath);
+    expect(afterRerun).toMatchObject({
+      result: 'skipped',
+      imported_at: T1,
+      applied_at: T1,
+    });
+
+    writeJson(dir, sourcePath, {
+      id: 'page-articles',
+      title: 'A v2',
+      details: { url_pattern: '/articles' },
+      version_ref: 'commit:old',
+    });
+    const conflicted = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T08:50:00.000Z'),
+    });
+    expect(
+      conflicted.sources.find((item) => item.path === sourcePath),
+    ).toMatchObject({ result: 'skipped_conflict', imported_at: T1, applied_at: T1 });
+    expect(store.readMap()?.pages.find((page) => page.legacy_ref === 'page-articles')?.title).toBe(
+      '人工修改',
+    );
+
+    const conflictedAgain = importLegacyKnowledge({
+      projectDir: dir,
+      now: new Date('2026-12-25T09:00:00.000Z'),
+    });
+    expect(
+      conflictedAgain.sources.find((item) => item.path === sourcePath)?.result,
+    ).toBe('skipped_conflict');
+    expect(store.readMap()?.pages.find((page) => page.legacy_ref === 'page-articles')?.title).toBe(
+      '人工修改',
+    );
+
+    const forced = importLegacyKnowledge({
+      projectDir: dir,
+      force: true,
+      now: new Date('2026-12-25T09:10:00.000Z'),
+    });
+    expect(forced.updated).toBeGreaterThanOrEqual(1);
+    expect(store.readMap()?.pages.find((page) => page.legacy_ref === 'page-articles')?.title).toBe(
+      'A v2',
+    );
+  });
+
+  it('已导入目标被手工删除后重跑会补建', () => {
+    const dir = buildLegacyProject();
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir);
+    fs.rmSync(store.mapFile());
+    fs.rmSync(store.recipeFile('action-single'));
+    fs.rmSync(store.lessonsFile());
+
+    const rerun = importLegacyKnowledge({ projectDir: dir, now: new Date(T2) });
+    expect(rerun.imported).toBe(8);
+    expect(rerun.skipped).toBe(2);
+    expect(store.readMap()?.pages).toHaveLength(2);
+    expect(store.readRecipe('action-single')).not.toBeNull();
+    expect(store.readLessons()).toHaveLength(5);
+  });
+
+  it('导入产物标记未验证并脱敏映射字段，核验后才可作为预期来源', async () => {
+    const dir = projectDir();
+    writeJson(dir, 'knowledge/pages/page-secret.json', {
+      id: 'page-secret',
+      title: '含敏感字段',
+      details: {
+        url_pattern: 'http://127.0.0.1:4173/articles?token=secret-token',
+        key_selectors: ['#content'],
+        fields: [
+          {
+            field_id: 'fld-secret',
+            label: '{"password":"pwd-secret"}',
+            selector: '#fld',
+            control: 'input',
+          },
+        ],
+      },
+      version_ref: 'commit:old',
+    });
+    writeJson(dir, 'knowledge/actions/action-secret.json', {
+      id: 'action-secret',
+      title: '含敏感动作',
+      details: { action: 'goto', url: 'http://127.0.0.1:4173/login?token=step-secret' },
+      version_ref: 'commit:old',
+    });
+    writeJson(dir, 'knowledge/rules/rule-secret.json', {
+      id: 'rule-secret',
+      title: '规则',
+    });
+
+    importLegacyKnowledge({ projectDir: dir, now: new Date(T1) });
+    const store = new KnowledgeStore(dir);
+    const map = store.readMap();
+    const recipe = store.readRecipe('action-secret');
+    expect(map?.stale.is_stale).toBe(true);
+    expect(map?.stale.reasons).toContain('legacy_import_unverified');
+    expect(recipe?.stale?.is_stale).toBe(true);
+    expect(recipe?.stale?.reasons).toContain('legacy_import_unverified');
+    const mapText = JSON.stringify(map);
+    expect(mapText).not.toContain('secret-token');
+    expect(mapText).not.toContain('pwd-secret');
+    expect(JSON.stringify(recipe)).not.toContain('step-secret');
+
+    expect(
+      checkExpectedItemKnowledgeSource(
+        { kind: 'knowledge', ref: `map:${map?.map_id ?? ''}` },
+        store,
+      ).reason_code,
+    ).toBe('knowledge_stale');
+    expect(
+      checkExpectedItemKnowledgeSource(
+        { kind: 'knowledge', ref: 'recipe:action-secret' },
+        store,
+      ).reason_code,
+    ).toBe('knowledge_stale');
+
+    const verified = await verifyKnowledgeOnUse(store, {
+      probe: {
+        pageReachable: () => true,
+        selectorPresent: () => true,
+        recipeReachable: () => true,
+      },
+      now: new Date(T2),
+    });
+    expect(verified.stale).toEqual([]);
+    expect(store.readMap()?.stale.is_stale).toBe(false);
+    expect(store.readRecipe('action-secret')?.stale?.is_stale).toBe(false);
+    expect(
+      checkExpectedItemKnowledgeSource(
+        { kind: 'knowledge', ref: `map:${map?.map_id ?? ''}` },
+        store,
+      ).allowed,
+    ).toBe(true);
+    expect(
+      checkExpectedItemKnowledgeSource(
+        { kind: 'knowledge', ref: 'recipe:action-secret' },
+        store,
+      ).allowed,
+    ).toBe(true);
   });
 
   it('空项目无旧文件时返回零计数并写入空导入状态', () => {
