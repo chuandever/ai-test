@@ -1648,6 +1648,60 @@ describe('orchestrator/engine design plan mutation', () => {
     expect(planText).toContain('tp-legacy-added');
     const doc = readTaskStatus(proj.dir, 'task-plan-mutate').doc;
     expect(doc.approvals.some((item) => item.approval_type === 'plan')).toBe(true);
+  });
 
+  it('人工计划审批在计划被设计阶段更新后失效并要求重新确认', async () => {
+    const proj = project();
+    const handlers = stageHandlers({ cases: [caseDef('tc-1')] });
+    const baseDesign = handlers.design!;
+    handlers.design = async (context) => {
+      const result = await baseDesign(context);
+      context.plan.test_points.push({
+        ...context.plan.test_points[0]!,
+        test_point_id: 'tp-legacy-human',
+        title: '合成测试点',
+        kind: 'exploratory',
+        method: 'scenario',
+        risk_score: 5,
+        needs_write: false,
+        capability_requirements: [],
+      });
+      context.plan.strategy.phases[0]!.test_point_ids.push('tp-legacy-human');
+      return result;
+    };
+    const deps = depsWith(handlers);
+    const file = writeBundleFile(
+      proj.dir,
+      bundle({}, { task_id: 'task-plan-mutate-l1', autonomy_level: 'L1' }),
+      'plan-mutate-l1.yaml',
+    );
+    const started = await runTaskStart({ project: proj, bundlePath: file }, deps);
+    expect(started.state).toBe('AWAITING_CONFIRMATION');
+    expect(started.pending_approvals).toEqual(['plan']);
+
+    await runTaskConfirm(
+      { project: proj, taskId: 'task-plan-mutate-l1', scope: 'plan', by: 'reviewer' },
+      deps,
+    );
+    const afterDesign = await runTaskResume({ project: proj, taskId: 'task-plan-mutate-l1' }, deps);
+    expect(afterDesign.state).toBe('AWAITING_CONFIRMATION');
+    expect(afterDesign.pending_approvals).toEqual(expect.arrayContaining(['plan', 'tc-1']));
+    expect(
+      fs.readFileSync(
+        path.join(readTaskWithPaths(proj.dir, 'task-plan-mutate-l1').paths.dir, 'test-plan.yaml'),
+        'utf8',
+      ),
+    ).toContain('tp-legacy-human');
+
+    await runTaskConfirm(
+      { project: proj, taskId: 'task-plan-mutate-l1', scope: 'plan', by: 'reviewer' },
+      deps,
+    );
+    await runTaskConfirm(
+      { project: proj, taskId: 'task-plan-mutate-l1', scope: 'cases', caseIds: ['tc-1'], by: 'reviewer' },
+      deps,
+    );
+    const done = await runTaskResume({ project: proj, taskId: 'task-plan-mutate-l1' }, deps);
+    expect(done.state).toBe('COMPLETED');
   });
 });
