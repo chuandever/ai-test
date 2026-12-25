@@ -1,0 +1,621 @@
+{
+  "run_at": "2026-12-25T07:50:05.252Z",
+  "node_version": "v24.22.2",
+  "endpoint_kind": "anthropic-messages",
+  "agent": {
+    "agent_id": "d26cdc67-4caf-403b-a3fc-8b1f45957212",
+    "name": "aitest-brain",
+    "model": "deepseek-v4.1-flash-1214",
+    "instructions_chars": 1084,
+    "instructions_sha256": "983fde215a2051d03645c90763e630e01fac5055762d0e06e8b6ab4b432b7c6f",
+    "instruction_scan": {
+      "clean": true,
+      "hits": [],
+      "markers_checked": 14
+    }
+  },
+  "calls": [
+    {
+      "task": "understand",
+      "request": {
+        "task": "understand",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "title": "Brain understand output (minimal smoke)",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "roles",
+            "pages",
+            "flows",
+            "fields",
+            "rules",
+            "risks",
+            "conflicts",
+            "unknowns"
+          ],
+          "properties": {
+            "roles": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name",
+                  "permissions"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "permissions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "pages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name",
+                  "path",
+                  "description"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "flows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name",
+                  "steps"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "page_id",
+                  "name",
+                  "type",
+                  "required",
+                  "constraints"
+                ],
+                "properties": {
+                  "page_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "text",
+                      "number",
+                      "email",
+                      "password",
+                      "select",
+                      "checkbox",
+                      "textarea",
+                      "other"
+                    ]
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "constraints": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "description",
+                  "source"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "risks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "description",
+                  "severity",
+                  "source"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "severity": {
+                    "type": "string",
+                    "enum": [
+                      "high",
+                      "medium",
+                      "low"
+                    ]
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "conflicts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "description",
+                  "sources"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sources": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            "unknowns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "question",
+                  "reason"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "question": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "context": {
+          "language": "zh-CN",
+          "system_name": "待办清单示例",
+          "test_goal": "只读验证：未登录访问待办列表会被引导到登录页；登录后能看到列表",
+          "inputs": {
+            "requirement": {
+              "id": "REQ-TODO-001",
+              "text": "1. 未登录用户访问 /todos 时必须跳转到 /login，并提示“请先登录”。\n2. 登录后访问 /todos，页面展示当前用户的待办条目，至少包含标题、状态两列。\n3. 新建待办时，标题必填，长度 1-50 个字符；超出长度时提示“标题长度不能超过 50 个字符”。"
+            },
+            "ui_observation": {
+              "pages": [
+                {
+                  "url": "/login",
+                  "title": "登录",
+                  "fields": [
+                    "用户名",
+                    "密码"
+                  ],
+                  "buttons": [
+                    "登录"
+                  ]
+                },
+                {
+                  "url": "/todos",
+                  "title": "我的待办",
+                  "fields": [
+                    "标题"
+                  ],
+                  "buttons": [
+                    "新建待办"
+                  ],
+                  "table_columns": [
+                    "标题",
+                    "状态"
+                  ]
+                }
+              ],
+              "notes": "未登录访问 /todos 时，页面顶部出现“请先登录”提示并跳转 /login。"
+            }
+          }
+        }
+      },
+      "response": {
+        "model": "deepseek-v4.1-flash-1214",
+        "attempts": 1,
+        "duration_ms": 34773,
+        "usage": {
+          "input_tokens": 30,
+          "output_tokens": 6694
+        },
+        "raw_text": "{\n  \"roles\": [\n    {\n      \"id\": \"ROLE-ANON\",\n      \"name\": \"未登录用户\",\n      \"permissions\": [\n        \"可访问 /login 页面\",\n        \"未登录访问 /todos 时被引导至 /login 并看到“请先登录”提示\"\n      ],\n      \"source\": \"REQ-TODO-001 第1条; ui_observation.notes\"\n    },\n    {\n      \"id\": \"ROLE-USER\",\n      \"name\": \"已登录用户\",\n      \"permissions\": [\n        \"登录后访问 /todos 查看当前用户的待办条目\",\n        \"在 /todos 新建待办（标题必填，长度 1-50 个字符）\"\n      ],\n      \"source\": \"REQ-TODO-001 第2、3条\"\n    }\n  ],\n  \"pages\": [\n    {\n      \"id\": \"PAGE-LOGIN\",\n      \"name\": \"登录\",\n      \"path\": \"/login\",\n      \"description\": \"登录页，页面标题为“登录”，提供“用户名”“密码”输入项和“登录”按钮。\",\n      \"source\": \"ui_observation.pages[0]\"\n    },\n    {\n      \"id\": \"PAGE-TODOS\",\n      \"name\": \"我的待办\",\n      \"path\": \"/todos\",\n      \"description\": \"待办列表页，页面标题为“我的待办”，提供“标题”输入项和“新建待办”按钮，列表至少展示“标题”“状态”两列。\",\n      \"source\": \"ui_observation.pages[1]; REQ-TODO-001 第2条\"\n    }\n  ],\n  \"flows\": [\n    {\n      \"id\": \"FLOW-UNAUTH-TODOS\",\n      \"name\": \"未登录访问 /todos 被引导至登录页\",\n      \"steps\": [\n        \"未登录状态下访问 /todos\",\n        \"页面顶部出现“请先登录”提示\",\n        \"跳转到 /login\"\n      ],\n      \"source\": \"REQ-TODO-001 第1条; ui_observation.notes\"\n    },\n    {\n      \"id\": \"FLOW-LOGIN-VIEW-TODOS\",\n      \"name\": \"登录后查看待办列表\",\n      \"steps\": [\n        \"访问 /login\",\n        \"在“用户名”“密码”输入项中填写内容\",\n        \"点击“登录”按钮\",\n        \"访问 /todos\",\n        \"页面展示当前用户的待办条目，至少包含“标题”“状态”两列\"\n      ],\n      \"source\": \"REQ-TODO-001 第2条; ui_observation.pages\"\n    },\n    {\n      \"id\": \"FLOW-CREATE-TODO\",\n      \"name\": \"新建待办\",\n      \"steps\": [\n        \"在 /todos 页面找到“标题”输入项和“新建待办”按钮\",\n        \"填写标题\",\n        \"点击“新建待办”按钮\"\n      ],\n      \"source\": \"REQ-TODO-001 第3条; ui_observation.pages[1]\"\n    }\n  ],\n  \"fields\": [\n    {\n      \"page_id\": \"PAGE-LOGIN\",\n      \"name\": \"用户名\",\n      \"type\": \"text\",\n      \"required\": false,\n      \"constraints\": [\n        \"上下文未说明是否必填及格式/长度校验规则（见 UNK-01）\"\n      ],\n      \"source\": \"ui_observation.pages[0].fields\"\n    },\n    {\n      \"page_id\": \"PAGE-LOGIN\",\n      \"name\": \"密码\",\n      \"type\": \"password\",\n      \"required\": false,\n      \"constraints\": [\n        \"上下文未说明是否必填及格式/长度校验规则（见 UNK-01）\"\n      ],\n      \"source\": \"ui_observation.pages[0].fields\"\n    },\n    {\n      \"page_id\": \"PAGE-TODOS\",\n      \"name\": \"标题\",\n      \"type\": \"text\",\n      \"required\": true,\n      \"constraints\": [\n        \"新建待办时必填\",\n        \"长度 1-50 个字符\",\n        \"超出长度时提示“标题长度不能超过 50 个字符”\"\n      ],\n      \"source\": \"REQ-TODO-001 第3条; ui_observation.pages[1].fields\"\n    }\n  ],\n  \"rules\": [\n    {\n      \"id\": \"RULE-01\",\n      \"description\": \"未登录用户访问 /todos 时必须跳转到 /login，并提示“请先登录”。\",\n      \"source\": \"REQ-TODO-001 第1条; ui_observation.notes\"\n    },\n    {\n      \"id\": \"RULE-02\",\n      \"description\": \"登录后访问 /todos，页面展示当前用户的待办条目，至少包含“标题”“状态”两列。\",\n      \"source\": \"REQ-TODO-001 第2条; ui_observation.pages[1].table_columns\"\n    },\n    {\n      \"id\": \"RULE-03\",\n      \"description\": \"新建待办时标题必填，长度 1-50 个字符；超出长度时提示“标题长度不能超过 50 个字符”。\",\n      \"source\": \"REQ-TODO-001 第3条\"\n    }\n  ],\n  \"risks\": [\n    {\n      \"id\": \"RISK-01\",\n      \"description\": \"未登录直接访问 /todos 时可能未跳转 /login，或缺少“请先登录”提示，导致未授权访问或引导缺失。\",\n      \"severity\": \"high\",\n      \"source\": \"REQ-TODO-001 第1条; ui_observation.notes\"\n    },\n    {\n      \"id\": \"RISK-02\",\n      \"description\": \"登录后待办列表可能未严格限定为当前用户的数据，存在查看他人待办条目的越权风险。\",\n      \"severity\": \"high\",\n      \"source\": \"REQ-TODO-001 第2条\"\n    },\n    {\n      \"id\": \"RISK-03\",\n      \"description\": \"新建待办标题的必填与 1-50 字符边界（空、1、50、51 个字符）及超长提示文案可能不符合要求。\",\n      \"severity\": \"medium\",\n      \"source\": \"REQ-TODO-001 第3条\"\n    },\n    {\n      \"id\": \"RISK-04\",\n      \"description\": \"登录态未建立或登录后访问 /todos 的链路异常时，可能无法看到待办列表。\",\n      \"severity\": \"medium\",\n      \"source\": \"REQ-TODO-001 第1、2条; ui_observation.pages\"\n    },\n    {\n      \"id\": \"RISK-05\",\n      \"description\": \"待办列表可能缺少“状态”列或状态值展示异常（需求未定义状态取值）。\",\n      \"severity\": \"medium\",\n      \"source\": \"REQ-TODO-001 第2条; ui_observation.pages[1].table_columns\"\n    },\n    {\n      \"id\": \"RISK-06\",\n      \"description\": \"“请先登录”提示的出现位置、展示方式及与跳转的先后顺序可能与观察不一致。\",\n      \"severity\": \"low\",\n      \"source\": \"ui_observation.notes; REQ-TODO-001 第1条\"\n    }\n  ],\n  \"conflicts\": [],\n  \"unknowns\": [\n    {\n      \"id\": \"UNK-01\",\n      \"question\": \"登录页的“用户名”“密码”是否必填，是否有格式、长度或错误提示要求？\",\n      \"reason\": \"ui_observation 只列出字段与按钮，需求未描述登录校验规则。\"\n    },\n    {\n      \"id\": \"UNK-02\",\n      \"question\": \"登录成功与失败如何判定，使用何种凭证和错误提示？\",\n      \"reason\": \"上下文未提供登录接口、凭证或失败行为。\"\n    },\n    {\n      \"id\": \"UNK-03\",\n      \"question\": \"“请先登录”提示显示在哪个页面/位置，是否自动消失？\",\n      \"reason\": \"需求只要求提示并跳转，ui_observation 只说明页面顶部出现提示，展示细节未定义。\"\n    },\n    {\n      \"id\": \"UNK-04\",\n      \"question\": \"未登录访问 /todos 跳转 /login 后，登录成功是否自动回到 /todos 或保留原目标地址？\",\n      \"reason\": \"需求仅描述“登录后访问 /todos”，未说明重定向回跳规则。\"\n    },\n    {\n      \"id\": \"UNK-05\",\n      \"question\": \"待办的“状态”字段有哪些取值、默认值是什么，是否可修改？\",\n      \"reason\": \"需求只要求展示状态列，ui_observation 只给出列名。\"\n    },\n    {\n      \"id\": \"UNK-06\",\n      \"question\": \"新建待办成功后页面如何反馈（列表追加、提示、是否清空输入），标题为空或仅空白字符如何处理？\",\n      \"reason\": \"需求仅规定标题必填和长度约束，未说明成功/失败反馈及空白字符规则。\"\n    },\n    {\n      \"id\": \"UNK-07\",\n      \"question\": \"长度 1-50 个字符的计数口径是什么（是否按 Unicode 字符、是否包含空格、首尾空格是否裁剪）？\",\n      \"reason\": \"需求未定义计数规则。\"\n    },\n    {\n      \"id\": \"UNK-08\",\n      \"question\": \"待办列表为空时如何展示（空态内容、表头是否仍显示）？\",\n      \"reason\": \"需求与界面观察均未提供空数据表现。\"\n    },\n    {\n      \"id\": \"UNK-09\",\n      \"question\": \"“当前用户”的待办数据隔离与身份识别机制是什么？\",\n      \"reason\": \"需求出现“当前用户”，但未说明认证方式与数据归属规则。\"\n    }\n  ]\n}"
+      },
+      "validation": {
+        "valid": true,
+        "errors": []
+      }
+    },
+    {
+      "task": "design",
+      "request": {
+        "task": "design",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "title": "Brain design output (minimal smoke)",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "test_cases"
+          ],
+          "properties": {
+            "test_cases": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "traces_to",
+                  "preconditions",
+                  "steps",
+                  "expected_items"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "traces_to": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "preconditions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "action",
+                        "expected"
+                      ],
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "expected": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  },
+                  "expected_items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "assertion",
+                        "source",
+                        "evidence_type"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "assertion": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "source": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "evidence_type": {
+                          "type": "string",
+                          "enum": [
+                            "DOM",
+                            "接口",
+                            "数据",
+                            "截图",
+                            "文件"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "context": {
+          "language": "zh-CN",
+          "system_model_delta": {
+            "roles": [
+              {
+                "id": "role-user",
+                "name": "普通用户",
+                "permissions": [
+                  "查看自己的待办",
+                  "新建待办"
+                ]
+              }
+            ],
+            "pages": [
+              {
+                "id": "page-login",
+                "name": "登录页",
+                "path": "/login",
+                "description": "用户名密码登录"
+              },
+              {
+                "id": "page-todos",
+                "name": "我的待办",
+                "path": "/todos",
+                "description": "展示当前用户的待办列表"
+              }
+            ],
+            "flows": [
+              {
+                "id": "flow-login",
+                "name": "登录流程",
+                "steps": [
+                  "打开 /login",
+                  "输入用户名和密码",
+                  "点击登录",
+                  "跳转到 /todos"
+                ]
+              }
+            ],
+            "fields": [
+              {
+                "page_id": "page-login",
+                "name": "用户名",
+                "type": "text",
+                "required": true,
+                "constraints": [
+                  "非空"
+                ]
+              },
+              {
+                "page_id": "page-login",
+                "name": "密码",
+                "type": "password",
+                "required": true,
+                "constraints": [
+                  "非空"
+                ]
+              },
+              {
+                "page_id": "page-todos",
+                "name": "标题",
+                "type": "text",
+                "required": true,
+                "constraints": [
+                  "长度 1-50"
+                ]
+              }
+            ],
+            "rules": [
+              {
+                "id": "rule-1",
+                "description": "未登录访问 /todos 跳转 /login 并提示“请先登录”",
+                "source": "REQ-TODO-001#1"
+              },
+              {
+                "id": "rule-2",
+                "description": "新建待办标题必填，长度 1-50，超长提示“标题长度不能超过 50 个字符”",
+                "source": "REQ-TODO-001#3"
+              }
+            ]
+          },
+          "test_points": [
+            {
+              "id": "TP-1",
+              "description": "未登录访问待办列表被拦截并提示",
+              "risk": "high",
+              "source": "REQ-TODO-001#1"
+            },
+            {
+              "id": "TP-2",
+              "description": "登录后列表展示标题与状态两列",
+              "risk": "medium",
+              "source": "REQ-TODO-001#2"
+            },
+            {
+              "id": "TP-3",
+              "description": "新建待办标题边界：空、1 字符、50 字符、51 字符",
+              "risk": "high",
+              "source": "REQ-TODO-001#3"
+            }
+          ],
+          "existing_knowledge": {
+            "evidence_types": [
+              "DOM",
+              "接口",
+              "数据",
+              "截图",
+              "文件"
+            ],
+            "notes": "本次只做只读验证；新建相关测试点只输出预期与步骤，不代表执行授权。"
+          }
+        }
+      },
+      "response": {
+        "model": "deepseek-v4.1-flash-1214",
+        "attempts": 1,
+        "duration_ms": 47220,
+        "usage": {
+          "input_tokens": 22,
+          "output_tokens": 9460
+        },
+        "raw_text": "{\n  \"test_cases\": [\n    {\n      \"id\": \"TC-1\",\n      \"title\": \"未登录访问 /todos 被跳转到 /login 并提示“请先登录”\",\n      \"traces_to\": [\"TP-1\"],\n      \"preconditions\": [\n        \"浏览器处于未登录状态，不持有任何登录会话\",\n        \"路由 /todos（page-todos）与 /login（page-login）可访问\"\n      ],\n      \"steps\": [\n        {\n          \"action\": \"在未登录状态下直接访问 /todos\",\n          \"expected\": \"页面跳转到 /login，并展示提示文本“请先登录”\"\n        },\n        {\n          \"action\": \"查看跳转后的页面地址\",\n          \"expected\": \"地址为 /login（page-login）\"\n        }\n      ],\n      \"expected_items\": [\n        {\n          \"id\": \"TC-1-E1\",\n          \"assertion\": \"未登录访问 /todos 后页面跳转到 /login\",\n          \"source\": \"REQ-TODO-001#1 / rule-1\",\n          \"evidence_type\": \"DOM\"\n        },\n        {\n          \"id\": \"TC-1-E2\",\n          \"assertion\": \"跳转后的页面展示提示文本“请先登录”\",\n          \"source\": \"REQ-TODO-001#1 / rule-1\",\n          \"evidence_type\": \"DOM\"\n        }\n      ]\n    },\n    {\n      \"id\": \"TC-2\",\n      \"title\": \"登录后 /todos 待办列表展示“标题”与“状态”两列\",\n      \"traces_to\": [\"TP-2\"],\n      \"preconditions\": [\n        \"已具备有效用户账号（用户名与密码，凭据未在上下文中给出，由执行方提供）\",\n        \"路由 /login（page-login）与 /todos（page-todos）可访问\"\n      ],\n      \"steps\": [\n        {\n          \"action\": \"打开 /login，输入用户名和密码后点击登录\",\n          \"expected\": \"登录成功并跳转到 /todos\"\n        },\n        {\n          \"action\": \"在 /todos 查看待办列表的列\",\n          \"expected\": \"列表展示“标题”与“状态”两列\"\n        }\n      ],\n      \"expected_items\": [\n        {\n          \"id\": \"TC-2-E1\",\n          \"assertion\": \"按登录流程输入用户名和密码并点击登录后跳转到 /todos\",\n          \"source\": \"flow-login / REQ-TODO-001#2\",\n          \"evidence_type\": \"DOM\"\n        },\n        {\n          \"id\": \"TC-2-E2\",\n          \"assertion\": \"待办列表展示“标题”与“状态”两列（“状态”列的字段类型与取值未在上下文中定义，本断言仅验证列展示）\",\n          \"source\": \"TP-2 / REQ-TODO-001#2\",\n          \"evidence_type\": \"DOM\"\n        }\n      ]\n    },\n    {\n      \"id\": \"TC-3\",\n      \"title\": \"新建待办：标题为空时不允许创建\",\n      \"traces_to\": [\"TP-3\"],\n      \"preconditions\": [\n        \"用户已登录并位于 /todos（page-todos）\",\n        \"存在新建待办入口（依据 rule-2 描述的新建待办能力）\",\n        \"按 existing_knowledge.notes：本用例仅输出预期与步骤，执行新建操作需另行授权\"\n      ],\n      \"steps\": [\n        {\n          \"action\": \"打开新建待办，将“标题”留空后提交\",\n          \"expected\": \"提交被拒绝，不创建标题为空的待办（必填校验提示的具体文案未在上下文中定义，不做文案断言）\"\n        },\n        {\n          \"action\": \"查看 /todos 待办列表\",\n          \"expected\": \"列表中不出现标题为空的新增待办\"\n        }\n      ],\n      \"expected_items\": [\n        {\n          \"id\": \"TC-3-E1\",\n          \"assertion\": \"标题为空提交后，待办列表中不出现标题为空的新增待办\",\n          \"source\": \"REQ-TODO-001#3 / rule-2；fields: page-todos 标题 required=true、长度 1-50\",\n          \"evidence_type\": \"DOM\"\n        },\n        {\n          \"id\": \"TC-3-E2\",\n          \"assertion\": \"数据中不存在标题为空的新建待办记录\",\n          \"source\": \"REQ-TODO-001#3 / rule-2；fields: page-todos 标题 required=true\",\n          \"evidence_type\": \"数据\"\n        }\n      ]\n    },\n    {\n      \"id\": \"TC-4\",\n      \"title\": \"新建待办：标题为 1 个字符时可创建（下边界）\",\n      \"traces_to\": [\"TP-3\"],\n      \"preconditions\": [\n        \"用户已登录并位于 /todos（page-todos）\",\n        \"存在新建待办入口（依据 rule-2 描述的新建待办能力）\",\n        \"按 existing_knowledge.notes：本用例仅输出预期与步骤，执行新建操作需另行授权；如执行，创建的待办数据需在用例结束后清理\"\n      ],\n      \"steps\": [\n        {\n          \"action\": \"打开新建待办，在“标题”中输入 1 个字符（如“a”）并提交\",\n          \"expected\": \"创建成功，/todos 列表新增该标题的待办\"\n        },\n        {\n          \"action\": \"查看 /todos 待办列表\",\n          \"expected\": \"列表中出现标题为这 1 个字符的待办\"\n        }\n      ],\n      \"expected_items\": [\n        {\n          \"id\": \"TC-4-E1\",\n          \"assertion\": \"标题长度为 1（满足长度 1-50 的下边界）时允许创建，列表中新增对应待办\",\n          \"source\": \"REQ-TODO-001#3 / rule-2\",\n          \"evidence_type\": \"DOM\"\n        },\n        {\n          \"id\": \"TC-4-E2\",\n          \"assertion\": \"数据中新增标题为 1 个字符的待办记录\",\n          \"source\": \"REQ-TODO-001#3 / rule-2\",\n          \"evidence_type\": \"数据\"\n        }\n      ]\n    },\n    {\n      \"id\": \"TC-5\",\n      \"title\": \"新建待办：标题为 50 个字符时可创建（上边界）\",\n      \"traces_to\": [\"TP-3\"],\n      \"preconditions\": [\n        \"用户已登录并位于 /todos（page-todos）\",\n        \"存在新建待办入口（依据 rule-2 描述的新建待办能力）\",\n        \"按 existing_knowledge.notes：本用例仅输出预期与步骤，执行新建操作需另行授权；如执行，创建的待办数据需在用例结束后清理\"\n      ],\n      \"steps\": [\n        {\n          \"action\": \"打开新建待办，在“标题”中输入恰好 50 个字符（如 50 个“a”）并提交\",\n          \"expected\": \"创建成功（50 为长度上限边界值），/todos 列表新增该待办\"\n        },\n        {\n          \"action\": \"查看 /todos 待办列表\",\n          \"expected\": \"列表中出现标题为这 50 个字符的待办\"\n        }\n      ],\n      \"expected_items\": [\n        {\n          \"id\": \"TC-5-E1\",\n          \"assertion\": \"标题长度为 50（满足长度 1-50 的上边界）时允许创建，列表中新增对应待办\",\n          \"source\": \"REQ-TODO-001#3 / rule-2\",\n          \"evidence_type\": \"DOM\"\n        },\n        {\n          \"id\": \"TC-5-E2\",\n          \"assertion\": \"数据中新增标题为 50 个字符的待办记录\",\n          \"source\": \"REQ-TODO-001#3 / rule-2\",\n          \"evidence_type\": \"数据\"\n        }\n      ]\n    },\n    {\n      \"id\": \"TC-6\",\n      \"title\": \"新建待办：标题为 51 个字符时拒绝并提示“标题长度不能超过 50 个字符”\",\n      \"traces_to\": [\"TP-3\"],\n      \"preconditions\": [\n        \"用户已登录并位于 /todos（page-todos）\",\n        \"存在新建待办入口（依据 rule-2 描述的新建待办能力）\",\n        \"按 existing_knowledge.notes：本用例仅输出预期与步骤，执行新建操作需另行授权；如执行，创建的待办数据需在用例结束后清理\"\n      ],\n      \"steps\": [\n        {\n          \"action\": \"打开新建待办，在“标题”中输入 51 个字符（如 51 个“a”）并提交\",\n          \"expected\": \"提交被拒绝，展示提示“标题长度不能超过 50 个字符”，未创建待办\"\n        },\n        {\n          \"action\": \"查看 /todos 待办列表\",\n          \"expected\": \"列表中没有该 51 字符标题的待办\"\n        }\n      ],\n      \"expected_items\": [\n        {\n          \"id\": \"TC-6-E1\",\n          \"assertion\": \"标题长度为 51（超过上限）时展示提示“标题长度不能超过 50 个字符”\",\n          \"source\": \"REQ-TODO-001#3 / rule-2\",\n          \"evidence_type\": \"DOM\"\n        },\n        {\n          \"id\": \"TC-6-E2\",\n          \"assertion\": \"标题为 51 个字符的待办未被创建，列表中不出现该待办\",\n          \"source\": \"REQ-TODO-001#3 / rule-2\",\n          \"evidence_type\": \"DOM\"\n        }\n      ]\n    }\n  ]\n}"
+      },
+      "validation": {
+        "valid": true,
+        "errors": []
+      }
+    }
+  ],
+  "summary": {
+    "tasks": [
+      "understand",
+      "design"
+    ],
+    "instructions_clean": true,
+    "all_valid": true,
+    "all_passed": true
+  }
+}

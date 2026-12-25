@@ -1,0 +1,29 @@
+{
+  "language": "zh-CN",
+  "system_name": "待办清单示例",
+  "test_goal": "只读验证：未登录访问待办列表会被引导到登录页；登录后能看到列表",
+  "inputs": {
+    "requirement": {
+      "id": "REQ-TODO-001",
+      "text": "1. 未登录用户访问 /todos 时必须跳转到 /login，并提示“请先登录”。\n2. 登录后访问 /todos，页面展示当前用户的待办条目，至少包含标题、状态两列。\n3. 新建待办时，标题必填，长度 1-50 个字符；超出长度时提示“标题长度不能超过 50 个字符”。"
+    },
+    "ui_observation": {
+      "pages": [
+        {
+          "url": "/login",
+          "title": "登录",
+          "fields": ["用户名", "密码"],
+          "buttons": ["登录"]
+        },
+        {
+          "url": "/todos",
+          "title": "我的待办",
+          "fields": ["标题"],
+          "buttons": ["新建待办"],
+          "table_columns": ["标题", "状态"]
+        }
+      ],
+      "notes": "未登录访问 /todos 时，页面顶部出现“请先登录”提示并跳转 /login。"
+    }
+  }
+}

@@ -30,6 +30,7 @@
     "coverage": "vitest run --coverage",
     "package": "npm run build && node scripts/package.mjs",
     "check:generic": "node scripts/check-generic.mjs",
+    "brain:profile": "node scripts/export-brain-profile.mjs",
     "demo": "node examples/demo-app/server.mjs",
     "coverage:diff": "node scripts/diff-coverage.mjs",
     "test:contract": "vitest run tests/contract && node scripts/check-generic.mjs"
