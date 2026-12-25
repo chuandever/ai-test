@@ -37,9 +37,12 @@ function stringOption(options: AnyOptions, name: string): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
 }
 
-async function resolveEvalRunner(
-  loader: OptionalModuleLoader,
-): Promise<(params: EvalRunParams) => Promise<EvalRunResult> | EvalRunResult> {
+type EvalRunner = (
+  params: EvalRunParams,
+  deps?: Record<string, unknown>,
+) => Promise<EvalRunResult> | EvalRunResult;
+
+async function resolveEvalRunner(loader: OptionalModuleLoader): Promise<EvalRunner> {
   let loaded: Record<string, unknown>;
   try {
     loaded = await loader('../eval/index.js');
@@ -54,7 +57,7 @@ async function resolveEvalRunner(
     const first = await requireOptionalExport(loader, '../eval/index.js', 'runEvalSuite');
     return first as unknown as (params: EvalRunParams) => Promise<EvalRunResult> | EvalRunResult;
   }
-  return candidate as (params: EvalRunParams) => Promise<EvalRunResult> | EvalRunResult;
+  return candidate as EvalRunner;
 }
 
 export function registerEvalCommands(program: Command, context: CliContext): void {
@@ -91,16 +94,19 @@ export function registerEvalCommands(program: Command, context: CliContext): voi
         const baseline = stringOption(options, 'baseline');
         const config = stringOption(options, 'config');
         const result = await Promise.resolve(
-          runner({
-            projectDir: project.dir,
-            suite: path.resolve(context.cwd, suite),
-            variant: variantRaw,
-            repeat,
-            ...(out ? { outDir: path.resolve(context.cwd, out) } : {}),
-            ...(baseline ? { baseline: path.resolve(context.cwd, baseline) } : {}),
-            ...(config ? { configPath: path.resolve(context.cwd, config) } : {}),
-            now: new Date(),
-          }),
+          runner(
+            {
+              projectDir: project.dir,
+              suite: path.resolve(context.cwd, suite),
+              variant: variantRaw,
+              repeat,
+              ...(out ? { outDir: path.resolve(context.cwd, out) } : {}),
+              ...(baseline ? { baseline: path.resolve(context.cwd, baseline) } : {}),
+              ...(config ? { configPath: path.resolve(context.cwd, config) } : {}),
+              now: new Date(),
+            },
+            context.orchestrator ? { orchestrator: context.orchestrator } : undefined,
+          ),
         );
         const raw: EvalRunResult =
           typeof result === 'object' && result !== null ? result : {};
