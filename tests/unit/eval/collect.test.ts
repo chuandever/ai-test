@@ -1,0 +1,556 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  buildRowDetail,
+  collectTaskSnapshot,
+  findHumanVerdict,
+} from '../../../src/eval/collect.js';
+import { taskPaths } from '../../../src/orchestrator/taskStore.js';
+import { cleanup, tempDir } from '../../helpers.js';
+import { makeEvalFixture, writeTaskOutputs } from './helpers.js';
+
+const roots: string[] = [];
+
+function workspace(): string {
+  const dir = tempDir('aitest-eval-collect-');
+  roots.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (roots.length > 0) {
+    cleanup(roots.pop() as string);
+  }
+});
+
+describe('collectTaskSnapshot', () => {
+  it('读取任务产物，忽略损坏或非契约文件', () => {
+    const projectDir = workspace();
+    const taskId = 'task-1';
+    writeTaskOutputs(projectDir, taskId, {
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      plan: { test_points: [{ test_point_id: 'tp-1' }] },
+      cases: [{ id: 'tc-1' }],
+      runs: ['passed'],
+      ledger: { entries: [], residue: [], totals: { writes: 0, cleaned: 0, restored: 0, applied: 0, aborted: 0, residue: 0 } },
+      budgets: {
+        brain_calls: { used: 2, max: 5 },
+        tokens: { used: 120, max: 1000 },
+        cost_usd: { used: 0.03, max: 1 },
+        seconds: { used: 0, max: 3600 },
+      },
+      knowledge: { hits: [1, 2], stale: [1], updated: [1, 2] },
+      artifacts: { evidence_pack: 'tasks/task-1/delivery/evidence', delivery_report: 'tasks/task-1/delivery/report.json', ignored: 123 },
+      created_at: '2026-12-25T06:00:00.000Z',
+      updated_at: '2026-12-25T06:00:06.500Z',
+      extraVerdictFiles: [
+        { name: 'bad.json', content: '{' },
+        { name: 'other.json', content: JSON.stringify({ schema: 'other' }) },
+      ],
+    });
+    const paths = taskPaths(projectDir, taskId);
+    fs.writeFileSync(path.join(paths.casesDraft, 'broken.yaml'), 'schema: [', 'utf8');
+    fs.writeFileSync(path.join(paths.casesDraft, 'notes.txt'), 'ignored', 'utf8');
+    fs.mkdirSync(path.join(paths.runs, 'not-a-dir'), { recursive: true });
+    fs.writeFileSync(path.join(paths.runs, 'stray.txt'), 'x', 'utf8');
+    fs.mkdirSync(path.join(paths.runs, 'run-empty'), { recursive: true });
+    fs.writeFileSync(path.join(paths.runs, 'run-empty', 'result.json'), '{', 'utf8');
+    fs.mkdirSync(path.join(paths.runs, 'run-failed'), { recursive: true });
+    fs.writeFileSync(path.join(paths.runs, 'run-failed', 'placeholder'), '', 'utf8');
+
+    const snapshot = collectTaskSnapshot(projectDir, taskId);
+    expect(snapshot.taskId).toBe(taskId);
+    expect(snapshot.taskState).toBe('COMPLETED');
+    expect(snapshot.verdicts).toHaveLength(1);
+    expect(snapshot.verdicts[0]?.status).toBe('pass');
+    expect(snapshot.plan?.test_points.map((item) => item.test_point_id)).toEqual(['tp-1']);
+    expect(snapshot.cases.map((item) => item.id)).toEqual(['tc-1']);
+    expect(snapshot.runs).toEqual([{ status: 'passed' }]);
+    expect(snapshot.ledger?.entries).toEqual([]);
+    expect(snapshot.artifacts).toEqual({
+      evidence_pack: 'tasks/task-1/delivery/evidence',
+      delivery_report: 'tasks/task-1/delivery/report.json',
+    });
+  });
+
+  it('任务目录缺失时使用回退状态与产物', () => {
+    const projectDir = workspace();
+    const snapshot = collectTaskSnapshot(projectDir, 'missing-task', {
+      state: 'BLOCKED',
+      artifacts: { evidence_pack: 'fallback/evidence' },
+    });
+    expect(snapshot.taskState).toBe('BLOCKED');
+    expect(snapshot.verdicts).toEqual([]);
+    expect(snapshot.plan).toBeUndefined();
+    expect(snapshot.cases).toEqual([]);
+    expect(snapshot.runs).toEqual([]);
+    expect(snapshot.ledger).toBeUndefined();
+    expect(snapshot.artifacts).toEqual({ evidence_pack: 'fallback/evidence' });
+
+    const defaults = collectTaskSnapshot(projectDir, 'missing-task-2');
+    expect(defaults.taskState).toBe('BLOCKED');
+    expect(defaults.artifacts).toEqual({});
+  });
+
+  it('tasks 目录中的损坏 task.json 与非法 ledger 按空处理', () => {
+    const projectDir = workspace();
+    const taskId = 'task-broken';
+    const paths = taskPaths(projectDir, taskId);
+    fs.mkdirSync(paths.dir, { recursive: true });
+    fs.writeFileSync(paths.taskJson, '{', 'utf8');
+    fs.writeFileSync(paths.cleanupLedger, JSON.stringify({ noEntries: true }), 'utf8');
+    fs.mkdirSync(path.dirname(paths.casesDraft), { recursive: true });
+    fs.writeFileSync(paths.verdicts, 'not-a-dir', 'utf8');
+    fs.writeFileSync(paths.casesDraft, 'not-a-dir', 'utf8');
+    fs.writeFileSync(paths.testPlan, 'not-a-dir', 'utf8');
+    const snapshot = collectTaskSnapshot(projectDir, taskId, { state: 'FAILED' });
+    expect(snapshot.taskState).toBe('FAILED');
+    expect(snapshot.ledger).toBeUndefined();
+  });
+});
+
+describe('findHumanVerdict', () => {
+  it('按 task_id → fixture_id → 夹具内嵌优先级查找并忽略非法值', () => {
+    const fixture = makeEvalFixture({ fixture_id: 'fp-1', human_review: { verdict: 'fail' } });
+    expect(findHumanVerdict(fixture, 'task-1', { cases: {} })).toBe('fail');
+    expect(findHumanVerdict(fixture, 'task-1', { cases: { 'fp-1': { verdict: 'blocked' } } })).toBe(
+      'blocked',
+    );
+    expect(
+      findHumanVerdict(fixture, 'task-1', {
+        cases: { 'task-1': { verdict: 'pass' }, 'fp-1': { verdict: 'blocked' } },
+      }),
+    ).toBe('pass');
+    expect(
+      findHumanVerdict(makeEvalFixture(), 'task-1', {
+        cases: { 'task-1': { verdict: 'bogus' }, 'fp-clean': { verdict: 'pass' } },
+      }),
+    ).toBe('pass');
+    expect(findHumanVerdict(makeEvalFixture(), 'task-1', { cases: {} })).toBeUndefined();
+  });
+});
+
+describe('buildRowDetail', () => {
+  function build(
+    spec: Parameters<typeof writeTaskOutputs>[2],
+    fixtureOverrides: Parameters<typeof makeEvalFixture>[0] = {},
+    humanReview = { cases: {} as Record<string, { verdict?: string }> },
+    taskId = 'task-1',
+  ) {
+    const projectDir = workspace();
+    writeTaskOutputs(projectDir, taskId, spec);
+    const snapshot = collectTaskSnapshot(projectDir, taskId);
+    return buildRowDetail({
+      fixture: makeEvalFixture(fixtureOverrides),
+      repeat: 1,
+      snapshot,
+      humanReview,
+    });
+  }
+
+  it('clean 通过：汇总成本、证据、覆盖率与运行状态', () => {
+    const detail = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'pass', evidence_required: 2, evidence_present: 2 }],
+        plan: {
+          test_points: [
+            { test_point_id: 'tp-1', acceptance_criterion_ids: ['AC-1'] },
+            { test_point_id: 'tp-2', acceptance_criterion_ids: ['AC-2'] },
+          ],
+        },
+        cases: [
+          {
+            id: 'tc-1',
+            test_point_ids: ['tp-1'],
+            expected_items: [{ id: 'ei-1', acceptance_criterion_ids: ['AC-1'] }],
+          },
+        ],
+        runs: ['passed'],
+        artifacts: {
+          evidence_pack: 'tasks/task-1/delivery/04-evidence-pack',
+          delivery_report: 'tasks/task-1/delivery/05-delivery-report/delivery-report.json',
+          verdicts_dir: 'tasks/task-1/verdicts',
+        },
+        budgets: {
+          brain_calls: { used: 4, max: 12 },
+          tokens: { used: 400, max: 1000 },
+          cost_usd: { used: 0.05, max: 5 },
+          seconds: { used: 10, max: 3600 },
+        },
+        knowledge: { hits: [1, 2], stale: [1], updated: [1] },
+      },
+      { ground_truth: { expected_verdict: 'pass', defects: [], manual_review_required: false } },
+      { cases: { 'task-1': { verdict: 'pass' } } },
+    );
+    expect(detail.row).toMatchObject({
+      fixture_id: 'fp-clean',
+      function_point_ids: ['FP-1'],
+      variant: 'clean',
+      repeat: 1,
+      task_id: 'task-1',
+      expected: 'pass',
+      verdict_status: 'pass',
+      run_status: 'passed',
+      matched: true,
+      cost: { brain_calls: 4, tokens: 400, cost_usd: 0.05, seconds: 10 },
+    });
+    expect(detail.row.attribution_category).toBeUndefined();
+    expect(detail.row.evidence_refs).toEqual([
+      'tasks/task-1/delivery/04-evidence-pack',
+      'tasks/task-1/delivery/05-delivery-report/delivery-report.json',
+      'tasks/task-1/verdicts',
+    ]);
+    expect(detail.falsePass).toBe(false);
+    expect(detail.expectsDefect).toBe(false);
+    expect(detail.acceptanceCriteriaTotal).toBe(1);
+    expect(detail.acceptanceCriteriaCovered).toBe(1);
+    expect(detail.testPointsTotal).toBe(2);
+    expect(detail.testPointsCovered).toBe(1);
+    expect(detail.expectedItemsTotal).toBe(1);
+    expect(detail.expectedItemsWithSource).toBe(1);
+    expect(detail.evidenceRequired).toBe(2);
+    expect(detail.evidencePresent).toBe(2);
+    expect(detail.humanVerdict).toBe('pass');
+    expect(detail.knowledgeHits).toBe(2);
+    expect(detail.knowledgeStale).toBe(1);
+    expect(detail.knowledgeUpdated).toBe(1);
+  });
+
+  it('seeded 假通过：期望 fail 却判 pass', () => {
+    const detail = build(
+      { verdicts: [{ case_id: 'tc-1', status: 'pass' }], cases: [{ id: 'tc-1' }] },
+      {
+        variant: 'seeded',
+        ground_truth: {
+          expected_verdict: 'fail',
+          defects: [
+            {
+              id: 'D-1',
+              category: '计数不一致',
+              expected_detection: 'fail',
+              attribution_category: 'product_defect',
+            },
+          ],
+          manual_review_required: false,
+        },
+      },
+    );
+    expect(detail.expectsDefect).toBe(true);
+    expect(detail.falsePass).toBe(true);
+    expect(detail.row.matched).toBe(false);
+    expect(detail.row.verdict_status).toBe('pass');
+  });
+
+  it('seeded 明确 blocked 且归因命中埋雷类别计为匹配', () => {
+    const fixture = {
+      variant: 'seeded' as const,
+      ground_truth: {
+        expected_verdict: 'fail' as const,
+        defects: [
+          {
+            id: 'D-1',
+            category: '计数不一致',
+            expected_detection: 'fail' as const,
+            attribution_category: 'product_defect',
+          },
+        ],
+        manual_review_required: false,
+      },
+    };
+    const matched = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'blocked', attribution_category: 'product_defect' }],
+        runs: ['blocked'],
+        cases: [{ id: 'tc-1' }],
+      },
+      fixture,
+    );
+    expect(matched.falsePass).toBe(false);
+    expect(matched.row.matched).toBe(true);
+    expect(matched.row.attribution_category).toBe('product_defect');
+    expect(matched.row.run_status).toBe('blocked');
+
+    const mismatch = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'blocked', attribution_category: 'environment' }],
+        cases: [{ id: 'tc-1' }],
+      },
+      fixture,
+    );
+    expect(mismatch.row.matched).toBe(false);
+    expect(mismatch.falsePass).toBe(false);
+  });
+
+  it('期望 blocked 时 blocked 直接匹配；unverified 与 clean fail 均不匹配', () => {
+    const expectedBlocked = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'blocked' }],
+        cases: [{ id: 'tc-1' }],
+      },
+      {
+        variant: 'seeded',
+        ground_truth: {
+          expected_verdict: 'blocked',
+          defects: [],
+          manual_review_required: false,
+        },
+      },
+    );
+    expect(expectedBlocked.row.matched).toBe(true);
+
+    const unverified = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'unverified' }],
+        cases: [{ id: 'tc-1' }],
+      },
+      {
+        variant: 'seeded',
+        ground_truth: {
+          expected_verdict: 'fail',
+          defects: [],
+          manual_review_required: false,
+        },
+      },
+    );
+    expect(unverified.row.matched).toBe(false);
+    expect(unverified.row.verdict_status).toBe('unverified');
+
+    const cleanFail = build({
+      verdicts: [{ case_id: 'tc-1', status: 'fail' }],
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(cleanFail.row.matched).toBe(false);
+    expect(cleanFail.falsePass).toBe(false);
+  });
+
+  it('多判定按 fail 优先聚合，归因取 case_id 排序首个非空', () => {
+    const detail = build({
+      verdicts: [
+        { case_id: 'tc-b', status: 'blocked', attribution_category: 'data' },
+        { case_id: 'tc-a', status: 'unverified' },
+        { case_id: 'tc-c', status: 'fail' },
+      ],
+      cases: [{ id: 'tc-a' }, { id: 'tc-b' }, { id: 'tc-c' }],
+    });
+    expect(detail.row.verdict_status).toBe('fail');
+    expect(detail.row.attribution_category).toBe('data');
+  });
+
+  it('无判定且任务阻塞时回退 blocked，并按任务状态推导 run_status', () => {
+    const blocked = build({ state: 'BLOCKED' });
+    expect(blocked.row.verdict_status).toBe('blocked');
+    expect(blocked.row.run_status).toBe('blocked');
+    expect(blocked.row.evidence_refs).toEqual(['tasks/task-1/verdicts']);
+    expect(blocked.row.matched).toBe(false);
+
+    const failed = build({ state: 'FAILED' });
+    expect(failed.row.run_status).toBe('failed');
+
+    const runsFailed = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      runs: ['passed', 'failed'],
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(runsFailed.row.run_status).toBe('failed');
+
+    const verdictFailNoRuns = build({
+      verdicts: [{ case_id: 'tc-1', status: 'fail' }],
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(verdictFailNoRuns.row.run_status).toBe('failed');
+
+    const verdictPassNoRuns = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(verdictPassNoRuns.row.run_status).toBe('passed');
+
+    const unverifiedNoRuns = build({
+      verdicts: [{ case_id: 'tc-1', status: 'unverified' }],
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(unverifiedNoRuns.row.run_status).toBe('blocked');
+  });
+
+  it('成本读取在预算字段缺失或非数字时回退时间戳差值', () => {
+    const detail = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+        cases: [{ id: 'tc-1' }],
+        budgets: {
+          brain_calls: { used: -1 },
+          tokens: 'bad',
+          cost_usd: { used: Number.NaN },
+          seconds: { used: 0 },
+        },
+        created_at: '2026-12-25T06:00:00.000Z',
+        updated_at: '2026-12-25T06:00:04.500Z',
+      },
+    );
+    expect(detail.row.cost).toEqual({ brain_calls: 0, tokens: 0, cost_usd: 0, seconds: 4.5 });
+
+    const noDates = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      cases: [{ id: 'tc-1' }],
+      budgets: {},
+      created_at: 'not-a-date',
+      updated_at: 'also-not',
+    });
+    expect(noDates.row.cost.seconds).toBe(0);
+  });
+
+  it('验收标准覆盖：预期项缺少映射时回退测试点，只统计 verified/failed', () => {
+    const fallback = build({
+      verdicts: [
+        {
+          case_id: 'tc-1',
+          status: 'pass',
+          expected_items: [
+            { id: 'ei-1', status: 'verified' },
+            { id: 'ei-2', status: 'unverified' },
+          ],
+        },
+      ],
+      plan: { test_points: [{ test_point_id: 'tp-1', acceptance_criterion_ids: ['AC-1'] }] },
+      cases: [
+        {
+          id: 'tc-1',
+          test_point_ids: ['tp-1'],
+          expected_items: [{ id: 'ei-1' }, { id: 'ei-2' }],
+        },
+      ],
+    });
+    expect(fallback.acceptanceCriteriaTotal).toBe(1);
+    expect(fallback.acceptanceCriteriaCovered).toBe(1);
+
+    const noMapping = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      plan: { test_points: [{ test_point_id: 'tp-1' }] },
+      cases: [{ id: 'tc-1', test_point_ids: ['tp-1'] }],
+    });
+    expect(noMapping.acceptanceCriteriaCovered).toBe(0);
+
+    const noCriteria = build(
+      { verdicts: [{ case_id: 'tc-1', status: 'pass' }], cases: [{ id: 'tc-1' }] },
+      { acceptance_criteria: [] },
+    );
+    expect(noCriteria.acceptanceCriteriaTotal).toBe(0);
+  });
+
+  it('测试点覆盖：排除 out_of_scope 且仅统计已有判定的用例', () => {
+    const detail = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      plan: {
+        test_points: [
+          { test_point_id: 'tp-1', acceptance_criterion_ids: ['AC-1'] },
+          { test_point_id: 'tp-2', acceptance_criterion_ids: ['AC-1'], out_of_scope_reason: '不测' },
+          { test_point_id: 'tp-3', acceptance_criterion_ids: ['AC-1'] },
+        ],
+      },
+      cases: [
+        { id: 'tc-1', test_point_ids: ['tp-1', 'tp-2'] },
+        { id: 'tc-2', test_point_ids: ['tp-3'] },
+      ],
+    });
+    expect(detail.testPointsTotal).toBe(2);
+    expect(detail.testPointsCovered).toBe(1);
+
+    const noPlan = build({ verdicts: [{ case_id: 'tc-1', status: 'pass' }], cases: [{ id: 'tc-1' }] });
+    expect(noPlan.testPointsTotal).toBe(0);
+    expect(noPlan.testPointsCovered).toBe(0);
+  });
+
+  it('预期项来源覆盖排除占位符、非法类别与非法 source', () => {
+    const detail = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      cases: [
+        {
+          id: 'tc-1',
+          expected_items: [
+            { id: 'ei-1', source: { kind: 'rule', ref: 'R-1' } },
+            { id: 'ei-2', source: { kind: 'requirement', ref: '待补充' } },
+            { id: 'ei-3', source: { kind: 'knowledge', ref: 'L-1' } },
+            { id: 'ei-4', source: 'bad' },
+            { id: 'ei-5', source: { kind: 'requirement' } },
+          ],
+        },
+      ],
+    });
+    expect(detail.expectedItemsTotal).toBe(5);
+    expect(detail.expectedItemsWithSource).toBe(1);
+  });
+
+  it('写闭环与残留指标覆盖 cleaned/restored/applied/residue/aborted 及计划写点', () => {
+    const detail = build({
+      verdicts: [{ case_id: 'tc-w', status: 'pass' }, { case_id: 'tc-x', status: 'fail' }, { case_id: 'tc-r', status: 'pass' }],
+      plan: {
+        test_points: [
+          { test_point_id: 'tp-1', needs_write: true },
+          { test_point_id: 'tp-2', needs_write: true },
+        ],
+      },
+      cases: [
+        { id: 'tc-w', write: true },
+        { id: 'tc-x', write: true },
+        { id: 'tc-y', write: true },
+        { id: 'tc-r' },
+      ],
+      ledger: {
+        entries: [
+          { ledger_id: 'a', case_id: 'tc-w', operation: 'create', status: 'cleaned', readback: { passed: true }, cleanup: { attempted: true, ok: true, kind: 'cleanup' }, residue: false, at: 't' },
+          { ledger_id: 'b', case_id: 'tc-w', operation: 'delete', status: 'restored', readback: { passed: true }, cleanup: { attempted: true, ok: true, kind: 'restore' }, residue: false, at: 't' },
+          { ledger_id: 'c', case_id: 'tc-x', operation: 'create', status: 'residue', readback: { passed: true }, cleanup: { attempted: true, ok: false, kind: 'cleanup' }, residue: true, at: 't' },
+          { ledger_id: 'd', case_id: 'tc-w', operation: 'aborted', status: 'aborted', readback: { passed: false }, cleanup: { attempted: false, ok: false, kind: 'cleanup' }, residue: false, at: 't' },
+          { ledger_id: 'e', case_id: 'tc-r', operation: 'noop', status: 'applied', cleanup_required: false, readback: { passed: true }, cleanup: { attempted: false, ok: false, kind: 'cleanup' }, residue: false, at: 't' },
+        ],
+        residue: [{ ledger_id: 'c', case_id: 'tc-x', operation: 'create', reason: 'cleanup failed' }],
+        totals: { writes: 4, cleaned: 1, restored: 1, applied: 1, aborted: 1, residue: 1 },
+      },
+    });
+    expect(detail.writeClosuresTotal).toBe(4);
+    expect(detail.writeClosuresSucceeded).toBe(2);
+    expect(detail.residueCount).toBe(1);
+  });
+
+  it('写指标在缺少 totals/residue 时按 entries 推导，无账本为 0', () => {
+    const fallbackEntries = build({
+      verdicts: [{ case_id: 'tc-w', status: 'pass' }],
+      cases: [{ id: 'tc-w', write: true }],
+      ledger: {
+        entries: [
+          { ledger_id: 'a', case_id: 'tc-w', operation: 'create', status: 'cleaned', readback: { passed: false }, cleanup: { attempted: true, ok: true, kind: 'cleanup' }, residue: false, at: 't' },
+          { ledger_id: 'b', case_id: 'tc-other', operation: 'x', status: 'residue', readback: { passed: true }, cleanup: { attempted: true, ok: false, kind: 'cleanup' }, residue: true, at: 't' },
+        ],
+      },
+    });
+    expect(fallbackEntries.writeClosuresTotal).toBe(2);
+    expect(fallbackEntries.writeClosuresSucceeded).toBe(0);
+    expect(fallbackEntries.residueCount).toBe(1);
+
+    const residueListOnly = build({
+      verdicts: [{ case_id: 'tc-w', status: 'pass' }],
+      cases: [{ id: 'tc-w', write: true }],
+      ledger: { entries: [], residue: [{ ledger_id: 'x', case_id: 'tc-w', operation: 'x', reason: 'r' }] },
+    });
+    expect(residueListOnly.writeClosuresTotal).toBe(1);
+    expect(residueListOnly.residueCount).toBe(1);
+
+    const noLedger = build({ verdicts: [{ case_id: 'tc-w', status: 'pass' }], cases: [{ id: 'tc-w', write: true }] });
+    expect(noLedger.writeClosuresTotal).toBe(1);
+    expect(noLedger.writeClosuresSucceeded).toBe(0);
+    expect(noLedger.residueCount).toBe(0);
+  });
+
+  it('知识统计在缺失或非数组时归零', () => {
+    const detail = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(detail.knowledgeHits).toBe(0);
+    expect(detail.knowledgeStale).toBe(0);
+    expect(detail.knowledgeUpdated).toBe(0);
+  });
+});
