@@ -463,7 +463,7 @@ describe('buildRowDetail', () => {
     expect(noPlan.testPointsCovered).toBe(0);
   });
 
-  it('预期项来源覆盖排除占位符、非法类别与非法 source', () => {
+  it('预期项来源覆盖：knowledge 合法来源计入，占位符/lessons/非法类别与非法 source 排除', () => {
     const detail = build({
       verdicts: [{ case_id: 'tc-1', status: 'pass' }],
       cases: [
@@ -472,15 +472,148 @@ describe('buildRowDetail', () => {
           expected_items: [
             { id: 'ei-1', source: { kind: 'rule', ref: 'R-1' } },
             { id: 'ei-2', source: { kind: 'requirement', ref: '待补充' } },
-            { id: 'ei-3', source: { kind: 'knowledge', ref: 'L-1' } },
+            { id: 'ei-3', source: { kind: 'knowledge', ref: 'recipe:rcp-login' } },
             { id: 'ei-4', source: 'bad' },
             { id: 'ei-5', source: { kind: 'requirement' } },
+            { id: 'ei-6', source: { kind: 'knowledge', ref: 'lsn-001' } },
+            { id: 'ei-7', source: { kind: 'knowledge', ref: 'knowledge/lessons/l-1' } },
+            { id: 'ei-8', source: { kind: 'other', ref: 'X-1' } },
           ],
         },
       ],
     });
-    expect(detail.expectedItemsTotal).toBe(5);
-    expect(detail.expectedItemsWithSource).toBe(1);
+    expect(detail.expectedItemsTotal).toBe(8);
+    expect(detail.expectedItemsWithSource).toBe(2);
+  });
+
+  it('人工复核判 fail/blocked 且工具判 pass 时计为假通过', () => {
+    const failHuman = build(
+      { verdicts: [{ case_id: 'tc-1', status: 'pass' }], cases: [{ id: 'tc-1' }] },
+      {},
+      { cases: { 'task-1': { verdict: 'fail' } } },
+    );
+    expect(failHuman.falsePass).toBe(true);
+    expect(failHuman.row.verdict_status).toBe('pass');
+
+    const blockedHuman = build(
+      { verdicts: [{ case_id: 'tc-1', status: 'pass' }], cases: [{ id: 'tc-1' }] },
+      {},
+      { cases: { 'task-1': { verdict: 'blocked' } } },
+    );
+    expect(blockedHuman.falsePass).toBe(true);
+
+    const unverifiedHuman = build(
+      { verdicts: [{ case_id: 'tc-1', status: 'pass' }], cases: [{ id: 'tc-1' }] },
+      {},
+      { cases: { 'task-1': { verdict: 'unverified' } } },
+    );
+    expect(unverifiedHuman.falsePass).toBe(false);
+
+    const toolFailHuman = build(
+      { verdicts: [{ case_id: 'tc-1', status: 'fail' }], cases: [{ id: 'tc-1' }] },
+      {},
+      { cases: { 'task-1': { verdict: 'fail' } } },
+    );
+    expect(toolFailHuman.falsePass).toBe(false);
+  });
+
+  it('多判定夹具归因优先取命中埋雷类别的判定', () => {
+    const detail = build(
+      {
+        verdicts: [
+          { case_id: 'tc-a', status: 'blocked', attribution_category: 'data' },
+          { case_id: 'tc-b', status: 'blocked', attribution_category: 'product_defect' },
+        ],
+        cases: [{ id: 'tc-a' }, { id: 'tc-b' }],
+      },
+      {
+        variant: 'seeded',
+        ground_truth: {
+          expected_verdict: 'blocked',
+          defects: [
+            {
+              id: 'D-1',
+              category: '计数不一致',
+              expected_detection: 'blocked',
+              attribution_category: 'product_defect',
+            },
+          ],
+          manual_review_required: false,
+        },
+      },
+    );
+    expect(detail.row.attribution_category).toBe('product_defect');
+    expect(detail.row.matched).toBe(true);
+  });
+
+  it('写用例识别覆盖 phase=2 与 read_only=false，且分母按写用例单一粒度', () => {
+    const phaseTwo = build({
+      verdicts: [{ case_id: 'tc-p', status: 'pass' }],
+      cases: [{ id: 'tc-p', phase: 2 }],
+    });
+    expect(phaseTwo.writeClosuresTotal).toBe(1);
+    expect(phaseTwo.writeClosuresSucceeded).toBe(0);
+
+    const readOnlyFalse = build({
+      verdicts: [{ case_id: 'tc-r', status: 'pass' }],
+      cases: [{ id: 'tc-r', read_only: false }],
+      ledger: {
+        entries: [
+          {
+            ledger_id: 'a',
+            case_id: 'tc-r',
+            operation: 'create',
+            status: 'cleaned',
+            readback: { passed: true },
+            cleanup: { attempted: true, ok: true, kind: 'cleanup' },
+            residue: false,
+            at: 't',
+          },
+        ],
+      },
+    });
+    expect(readOnlyFalse.writeClosuresTotal).toBe(1);
+    expect(readOnlyFalse.writeClosuresSucceeded).toBe(1);
+
+    const singleCaseTwoPoints = build({
+      verdicts: [{ case_id: 'tc-m', status: 'pass' }],
+      plan: {
+        test_points: [
+          { test_point_id: 'tp-1', needs_write: true },
+          { test_point_id: 'tp-2', needs_write: true },
+        ],
+      },
+      cases: [{ id: 'tc-m', write: true, test_point_ids: ['tp-1', 'tp-2'] }],
+      ledger: {
+        entries: [
+          {
+            ledger_id: 'a',
+            case_id: 'tc-m',
+            operation: 'create',
+            status: 'cleaned',
+            readback: { passed: true },
+            cleanup: { attempted: true, ok: true, kind: 'cleanup' },
+            residue: false,
+            at: 't',
+          },
+        ],
+      },
+    });
+    expect(singleCaseTwoPoints.writeClosuresTotal).toBe(1);
+    expect(singleCaseTwoPoints.writeClosuresSucceeded).toBe(1);
+
+    const planOnly = build({
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      plan: {
+        test_points: [
+          { test_point_id: 'tp-1', needs_write: true },
+          { test_point_id: 'tp-2', needs_write: true },
+        ],
+      },
+      cases: [{ id: 'tc-1' }],
+    });
+    expect(planOnly.writeClosuresTotal).toBe(2);
+    expect(planOnly.writeClosuresSucceeded).toBe(0);
   });
 
   it('写闭环与残留指标覆盖 cleaned/restored/applied/residue/aborted 及计划写点', () => {

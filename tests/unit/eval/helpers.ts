@@ -23,6 +23,8 @@ export interface CaseDefSpec {
   id: string;
   test_point_ids?: string[];
   write?: boolean;
+  phase?: 1 | 2;
+  read_only?: boolean;
   expected_items?: Array<{
     id: string;
     source?: unknown;
@@ -172,8 +174,9 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
         schema: 'aitest/case@1',
         id: caseDef.id,
         title: `用例 ${caseDef.id}`,
-        read_only: caseDef.write !== true,
+        read_only: caseDef.read_only ?? caseDef.write !== true,
         ...(caseDef.write === true ? { write: true } : {}),
+        ...(caseDef.phase !== undefined ? { phase: caseDef.phase } : {}),
         plan_id: 'plan-1',
         test_point_ids: caseDef.test_point_ids ?? ['tp-1'],
         source: { kind: 'generated' },

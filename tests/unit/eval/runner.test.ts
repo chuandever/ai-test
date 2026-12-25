@@ -462,6 +462,84 @@ describe('runEvalSuite 报告生成与门禁', () => {
     expect(passedReport.gates.find((item) => item.metric === 'human_agreement_rate')?.passed).toBe(true);
   });
 
+  it('人工复核判 fail 且工具判 pass 计入假通过并硬失败（一致率仍达 0.95）', async () => {
+    const project = newProject();
+    const dir = workspace();
+    const fixtures = Array.from({ length: 20 }, (_, index) => {
+      const fixtureId = `fp-human-${String(index + 1).padStart(2, '0')}`;
+      return { fixture: makeEvalFixture({ fixture_id: fixtureId }) };
+    });
+    const reviewCases: Record<string, { verdict: string }> = {};
+    for (let index = 1; index <= 20; index += 1) {
+      reviewCases[`fp-human-${String(index).padStart(2, '0')}`] = {
+        verdict: index === 20 ? 'fail' : 'pass',
+      };
+    }
+    const suiteDir = writeSuite(dir, {
+      meta: { suite_id: 'suite-human-false-pass' },
+      fixtures,
+      humanReview: { reviewer: 'reviewer', method: 'manual-review', cases: reviewCases },
+    });
+    const outDir = path.join(dir, 'out');
+    const outcome = await runEvalSuite(
+      { projectDir: project.dir, suite: suiteDir, variant: 'clean', repeat: 1, outDir, now: EVAL_NOW },
+      {
+        project,
+        now: () => EVAL_NOW,
+        runTask: makeRunTask(project.dir, (bundle) => {
+          writeTaskOutputs(project.dir, bundle.task.task_id, cleanSpec(bundle.task.task_id));
+        }),
+      },
+    );
+    expect(outcome.exit_code).toBe(3);
+    expect(outcome.summary.failed_gates).toEqual(
+      expect.arrayContaining(['false_pass_count', 'false_pass_rate']),
+    );
+    expect(outcome.summary.failed_gates).not.toContain('human_agreement_rate');
+    const report = readReport(outDir);
+    expect(report.metrics.human_agreement_rate).toBe(0.95);
+    expect(report.metrics.false_pass_count).toBe(1);
+    expect(report.metrics.false_pass_rate).toBe(1);
+    expect(report.gates.find((gate) => gate.metric === 'human_agreement_rate')?.passed).toBe(true);
+    expect(report.gates.find((gate) => gate.metric === 'false_pass_count')?.passed).toBe(false);
+  });
+
+  it('knowledge 合法来源计入预期项来源覆盖并通过门禁', async () => {
+    const project = newProject();
+    const dir = workspace();
+    const suiteDir = writeSuite(dir, { meta: { suite_id: 'suite-knowledge-source' } });
+    const outDir = path.join(dir, 'out');
+    const outcome = await runEvalSuite(
+      { projectDir: project.dir, suite: suiteDir, variant: 'clean', repeat: 1, outDir, now: EVAL_NOW },
+      {
+        project,
+        now: () => EVAL_NOW,
+        runTask: makeRunTask(project.dir, (bundle) => {
+          writeTaskOutputs(project.dir, bundle.task.task_id, {
+            ...cleanSpec(bundle.task.task_id),
+            cases: [
+              {
+                id: 'tc-1',
+                test_point_ids: ['tp-1'],
+                expected_items: [
+                  {
+                    id: 'ei-1',
+                    source: { kind: 'knowledge', ref: 'recipe:rcp-login' },
+                    acceptance_criterion_ids: ['AC-1'],
+                  },
+                ],
+              },
+            ],
+          });
+        }),
+      },
+    );
+    expect(outcome.exit_code).toBe(0);
+    const report = readReport(outDir);
+    expect(report.metrics.expected_source_coverage).toBe(1);
+    expect(report.gates.every((gate) => gate.passed)).toBe(true);
+  });
+
   it('写闭环成功与残留分别影响写门禁和残留门禁', async () => {
     const project = newProject();
     const dir = workspace();

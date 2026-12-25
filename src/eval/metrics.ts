@@ -69,19 +69,36 @@ export function aggregateRunStatus(
   return 'blocked';
 }
 
-export function firstAttributionCategory(
+export function selectAttributionCategory(
   verdicts: ReadonlyArray<{ case_id?: string; attribution?: { category?: string } | null }>,
+  defects: readonly EvaluationDefectTruth[] = [],
 ): string | undefined {
   const ordered = [...verdicts].sort((left, right) =>
     String(left.case_id ?? '').localeCompare(String(right.case_id ?? '')),
   );
+  const expectedCategories = new Set(
+    defects.map((defect) => defect.attribution_category).filter((value) => value.length > 0),
+  );
+  let fallback: string | undefined;
   for (const verdict of ordered) {
     const category = verdict.attribution?.category;
-    if (typeof category === 'string' && category.length > 0) {
+    if (typeof category !== 'string' || category.length === 0) {
+      continue;
+    }
+    if (expectedCategories.size === 0 || expectedCategories.has(category)) {
       return category;
     }
+    if (fallback === undefined) {
+      fallback = category;
+    }
   }
-  return undefined;
+  return fallback;
+}
+
+export function firstAttributionCategory(
+  verdicts: ReadonlyArray<{ case_id?: string; attribution?: { category?: string } | null }>,
+): string | undefined {
+  return selectAttributionCategory(verdicts);
 }
 
 export function attributionMatchesDefects(
@@ -133,16 +150,25 @@ export function computeCaseMatch(input: CaseMatchInput): CaseMatchResult {
   }
   if (input.verdictStatus === 'blocked') {
     const matched =
-      input.expectedVerdict === 'blocked' ||
-      attributionMatchesDefects(input.defects, input.attributionCategory);
+      input.defects.length > 0
+        ? attributionMatchesDefects(input.defects, input.attributionCategory)
+        : input.expectedVerdict === 'blocked' ||
+          attributionMatchesDefects([], input.attributionCategory);
     return { matched, falsePass: false };
   }
   return { matched: false, falsePass: false };
 }
 
+/** 人工复核（独立对照）判定为 fail 或 blocked 即视为应检出缺陷。 */
+export function humanDetectsDefect(humanVerdict: string | undefined): boolean {
+  return humanVerdict === 'fail' || humanVerdict === 'blocked';
+}
+
 export function computeEvaluationMetrics(details: readonly EvaluationRowDetail[]): EvaluationMetrics {
   const falsePassCount = details.filter((detail) => detail.falsePass).length;
-  const expectedDefectCount = details.filter((detail) => detail.expectsDefect).length;
+  const expectedDefectCount = details.filter(
+    (detail) => detail.expectsDefect || humanDetectsDefect(detail.humanVerdict),
+  ).length;
   const sum = (pick: (detail: EvaluationRowDetail) => number): number =>
     details.reduce((total, detail) => total + pick(detail), 0);
 

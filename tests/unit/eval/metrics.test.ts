@@ -11,6 +11,8 @@ import {
   expectsDefect,
   firstAttributionCategory,
   gatePassed,
+  humanDetectsDefect,
+  selectAttributionCategory,
 } from '../../../src/eval/metrics.js';
 import type {
   EvaluationDefectTruth,
@@ -95,6 +97,35 @@ describe('eval metrics aggregation helpers', () => {
         { case_id: 'a', attribution: { category: '' } },
         { case_id: 'b', attribution: null },
       ]),
+    ).toBeUndefined();
+    const defects: EvaluationDefectTruth[] = [
+      {
+        id: 'D-1',
+        category: '计数不一致',
+        expected_detection: 'fail',
+        attribution_category: 'product_defect',
+      },
+    ];
+    expect(
+      selectAttributionCategory(
+        [
+          { case_id: 'a', attribution: { category: 'environment' } },
+          { case_id: 'b', attribution: { category: 'product_defect' } },
+        ],
+        defects,
+      ),
+    ).toBe('product_defect');
+    expect(
+      selectAttributionCategory(
+        [
+          { case_id: 'a', attribution: { category: 'environment' } },
+          { case_id: 'b', attribution: { category: 'data' } },
+        ],
+        defects,
+      ),
+    ).toBe('environment');
+    expect(
+      selectAttributionCategory([{ case_id: 'a', attribution: null }], defects),
     ).toBeUndefined();
   });
 
@@ -182,9 +213,27 @@ describe('eval metrics aggregation helpers', () => {
         expectedVerdict: 'blocked',
         defectExpected: true,
         verdictStatus: 'blocked',
+        defects: [],
+      }),
+    ).toEqual({ matched: true, falsePass: false });
+    expect(
+      computeCaseMatch({
+        expectedVerdict: 'blocked',
+        defectExpected: true,
+        verdictStatus: 'blocked',
+        attributionCategory: 'product_defect',
         defects,
       }),
     ).toEqual({ matched: true, falsePass: false });
+    expect(
+      computeCaseMatch({
+        expectedVerdict: 'blocked',
+        defectExpected: true,
+        verdictStatus: 'blocked',
+        attributionCategory: 'environment',
+        defects,
+      }),
+    ).toEqual({ matched: false, falsePass: false });
     expect(
       computeCaseMatch({
         expectedVerdict: 'fail',
@@ -315,6 +364,22 @@ describe('eval metrics aggregation helpers', () => {
     ]);
     expect(falsePass.false_pass_count).toBe(1);
     expect(falsePass.false_pass_rate).toBe(1);
+
+    const humanFalsePass = computeEvaluationMetrics([
+      makeDetail({
+        row: makeRow({ expected: 'pass', verdict_status: 'pass', matched: true }),
+        expectsDefect: false,
+        falsePass: true,
+        humanVerdict: 'fail',
+      }),
+    ]);
+    expect(humanFalsePass.false_pass_count).toBe(1);
+    expect(humanFalsePass.false_pass_rate).toBe(1);
+    expect(humanFalsePass.false_pass_expected_count).toBe(1);
+    expect(humanDetectsDefect('fail')).toBe(true);
+    expect(humanDetectsDefect('blocked')).toBe(true);
+    expect(humanDetectsDefect('pass')).toBe(false);
+    expect(humanDetectsDefect(undefined)).toBe(false);
   });
 
   it('computeEvaluationMetrics 零分母与空样本回退为 0', () => {

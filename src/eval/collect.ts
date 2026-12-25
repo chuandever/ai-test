@@ -10,7 +10,7 @@ import {
   aggregateRunStatus,
   aggregateVerdictStatus,
   computeCaseMatch,
-  firstAttributionCategory,
+  selectAttributionCategory,
 } from './metrics.js';
 import type {
   EvaluationCaseCost,
@@ -28,8 +28,10 @@ const RESOLVABLE_SOURCE_KINDS = new Set([
   'state',
   'ui_design',
   'legacy_case',
+  'knowledge',
 ]);
 const PLACEHOLDER_SOURCE = /^(todo|tbd|unknown|n\/?a|待补充|未知|无)$/i;
+const KNOWLEDGE_LESSON_PATTERN = /(?:^|[/:_-])lessons?(?:[/:_-]|$)|\blsn-/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -162,10 +164,6 @@ export function collectTaskSnapshot(
   };
 }
 
-function attributionCategoryOf(snapshot: TaskOutputSnapshot): string | undefined {
-  return firstAttributionCategory(snapshot.verdicts);
-}
-
 function readCounter(budgets: Record<string, unknown>, key: string): number {
   const entry = budgets[key];
   if (!isRecord(entry)) {
@@ -217,6 +215,9 @@ function hasResolvableSource(source: unknown): boolean {
     return false;
   }
   if (!RESOLVABLE_SOURCE_KINDS.has(kind) || PLACEHOLDER_SOURCE.test(ref)) {
+    return false;
+  }
+  if (kind === 'knowledge' && KNOWLEDGE_LESSON_PATTERN.test(ref)) {
     return false;
   }
   return true;
@@ -308,15 +309,21 @@ function entrySucceeded(entry: CleanupLedgerEntry): boolean {
   return entry.status === 'applied' && entry.cleanup_required === false && readbackOk;
 }
 
+function isWriteCase(caseDef: TestCaseV1): boolean {
+  return caseDef.write === true || caseDef.phase === 2 || caseDef.read_only === false;
+}
+
 /**
- * 写闭环口径：计划写用例（或计划写测试点）计入分母；有清理账本记录且全部写入均回读通过、
- * 清理/恢复成功（无需清理的直接写入为 applied）才计成功。
+ * 写闭环口径（按写用例单一粒度）：write/phase=2/read_only=false 的写用例或存在清理账本记录的用例
+ * 计入分母；其全部写入均回读通过、清理/恢复成功（无需清理的直接写入为 applied）才计成功。
+ * 仅当没有任何写用例与账本记录、但计划仍声明 needs_write 测试点时，以计划写测试点数作为分母，
+ * 成功数为 0，避免遗漏计划中的写闭环。
  */
 function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; succeeded: number } {
   const entries = (snapshot.ledger?.entries ?? []).filter((entry) => entry.status !== 'aborted');
   const plannedCaseIds = new Set<string>();
   for (const caseDef of snapshot.cases) {
-    if (caseDef.write === true) {
+    if (isWriteCase(caseDef)) {
       plannedCaseIds.add(caseDef.id);
     }
   }
@@ -335,7 +342,7 @@ function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; suc
       succeeded += 1;
     }
   }
-  const total = Math.max(allCaseIds.size, writePoints);
+  const total = allCaseIds.size === 0 && writePoints > 0 ? writePoints : allCaseIds.size;
   return { total, succeeded };
 }
 
@@ -398,8 +405,8 @@ export function buildRowDetail(params: BuildRowDetailParams): EvaluationRowDetai
   const { fixture, repeat, snapshot, humanReview } = params;
   const verdictStatus = aggregateVerdictStatus(snapshot.verdicts);
   const runStatus = aggregateRunStatus(snapshot.runs, verdictStatus, snapshot.taskState);
-  const attributionCategory = attributionCategoryOf(snapshot);
   const groundTruth = fixture.ground_truth;
+  const attributionCategory = selectAttributionCategory(snapshot.verdicts, groundTruth.defects);
   const defectExpected = groundTruth.expected_verdict !== 'pass' || groundTruth.defects.length > 0;
   const match = computeCaseMatch({
     expectedVerdict: groundTruth.expected_verdict,
@@ -436,10 +443,12 @@ export function buildRowDetail(params: BuildRowDetailParams): EvaluationRowDetai
     0,
   );
   const humanVerdict = findHumanVerdict(fixture, snapshot.taskId, humanReview);
+  const humanDetectedFalsePass =
+    verdictStatus === 'pass' && (humanVerdict === 'fail' || humanVerdict === 'blocked');
   return {
     row,
     expectsDefect: defectExpected,
-    falsePass: match.falsePass,
+    falsePass: match.falsePass || humanDetectedFalsePass,
     acceptanceCriteriaTotal: acceptance.total,
     acceptanceCriteriaCovered: acceptance.covered,
     testPointsTotal: testPoints.total,
