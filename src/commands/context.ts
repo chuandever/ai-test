@@ -5,6 +5,7 @@ import { ensureHome, resolveHome } from '../core/config.js';
 import { resolveProject } from '../core/project.js';
 import { redactDeep, redactUrlInText } from '../core/redact.js';
 import type { LoadedProject } from '../types.js';
+import type { OrchestratorDeps } from '../orchestrator/engine.js';
 
 export interface CliContext {
   cwd: string;
@@ -13,6 +14,8 @@ export interface CliContext {
   out: (line?: string) => void;
   err: (line?: string) => void;
   exitCode: number;
+  /** 测试与集成入口：覆盖编排阶段处理器/驱动/Brain 适配器。 */
+  orchestrator?: OrchestratorDeps;
 }
 
 export interface CliContextOverrides {
@@ -21,6 +24,7 @@ export interface CliContextOverrides {
   env?: NodeJS.ProcessEnv;
   out?: (line?: string) => void;
   err?: (line?: string) => void;
+  orchestrator?: OrchestratorDeps;
 }
 
 export function createContext(overrides: CliContextOverrides = {}): CliContext {
@@ -34,6 +38,7 @@ export function createContext(overrides: CliContextOverrides = {}): CliContext {
     out: overrides.out ?? ((line?: string) => console.log(line ?? '')),
     err: overrides.err ?? ((line?: string) => console.error(line ?? '')),
     exitCode: 0,
+    ...(overrides.orchestrator ? { orchestrator: overrides.orchestrator } : {}),
   };
 }
 

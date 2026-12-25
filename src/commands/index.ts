@@ -17,6 +17,9 @@ import { registerCapabilityCommands } from './capabilityCmds.js';
 import { registerWriteCommands } from './writeCmds.js';
 import { registerApplyCommands } from './applyCmds.js';
 import { registerBrainCommands } from './brainCmds.js';
+import { registerTaskCommands } from './taskCmds.js';
+import { registerKnowledgeCommands } from './knowledgeCmds.js';
+import { registerEvalCommands } from './evalCmds.js';
 
 export const VERSION = TOOL_VERSION;
 
@@ -86,6 +89,9 @@ export function buildProgram(context: CliContext, options: BuildProgramOptions =
   registerWriteCommands(program, context);
   registerApplyCommands(program, context);
   registerBrainCommands(program, context);
+  registerTaskCommands(program, context);
+  registerKnowledgeCommands(program, context);
+  registerEvalCommands(program, context);
 
   program.addHelpText('after', HELP_AFTER);
   return program;
