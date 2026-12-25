@@ -411,11 +411,22 @@ describe('task CLI', () => {
     expect(exportedHuman.code).toBe(0);
     expect(exportedHuman.out).toContain('导出完成');
 
-    const exportFailed = await h.run(
+    const exportMissingModule = await h.run(
+      ['task', 'export', 'task-cli-report', '--format', 'json', '--out', 'out', '--json'],
+      { cwd: h.projectDir, deps: { moduleLoader: async () => ({}) } },
+    );
+    expect(exportMissingModule.code).toBe(1);
+    expect(
+      (parseEnvelope(exportMissingModule.out).error as Record<string, unknown>).code,
+    ).toBe('FAILED');
+    const exportIncompleteDelivery = await h.run(
       ['task', 'export', 'task-cli-report', '--format', 'json', '--out', 'out', '--json'],
       { cwd: h.projectDir, deps: {} },
     );
-    expect(exportFailed.code).toBe(1);
+    expect(exportIncompleteDelivery.code).toBe(3);
+    expect(
+      (parseEnvelope(exportIncompleteDelivery.out).error as Record<string, unknown>).code,
+    ).toBe('BLOCKED');
     const exportMissingId = await h.run(['task', 'export', '--json'], {
       cwd: h.projectDir,
       deps: deps(),
