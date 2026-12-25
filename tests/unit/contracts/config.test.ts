@@ -200,6 +200,20 @@ describe('aitest.yaml 配置加载', () => {
     );
   });
 
+  it('同一路径的重复校验错误被去重（backend=http 非法 base_url）', () => {
+    const error = expectV1Error(
+      () =>
+        parseConfigV1({
+          schema: 'aitest/config@1',
+          brain: { backend: 'http', base_url: 'not a url', token_ref: 'env:AITEST_BRAIN_TOKEN' },
+        }),
+      'CONFIG',
+      'schema_invalid',
+    );
+    const errors = (error.details?.errors as Array<{ path: string; code: string }>) ?? [];
+    expect(errors.filter((item) => item.path === '$.brain.base_url' && item.code === 'format_invalid')).toHaveLength(1);
+  });
+
   it('文件级错误：空内容、非对象、非法 YAML、不可读', () => {
     expectV1Error(() => parseConfigV1(null), 'CONFIG', 'validation_failed');
     expectV1Error(() => parseConfigV1(undefined), 'CONFIG', 'validation_failed');

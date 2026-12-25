@@ -402,10 +402,25 @@ function validateNode(
   }
 }
 
+function dedupeErrors(errors: readonly SchemaValidationError[]): SchemaValidationError[] {
+  const seen = new Set<string>();
+  const result: SchemaValidationError[] = [];
+  for (const error of errors) {
+    const key = `${error.path}\u0000${error.code}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push(error);
+  }
+  return result;
+}
+
 export function validateJsonSchema(schema: unknown, data: unknown): SchemaValidationResult {
   const errors: SchemaValidationError[] = [];
   validateNode(schema, data, '$', { root: schema, errors });
-  return { valid: errors.length === 0, errors };
+  const deduped = dedupeErrors(errors);
+  return { valid: deduped.length === 0, errors: deduped };
 }
 
 export function formatValidationErrors(errors: readonly SchemaValidationError[]): string {

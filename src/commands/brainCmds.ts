@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 
-import { AitestError } from '../core/errors.js';
+import { findProjectRoot } from '../core/project.js';
 import { redactDeep } from '../core/redact.js';
 import {
   CLI_RESPONSE_SCHEMA,
@@ -32,21 +32,18 @@ interface BrainCheckData {
   instructions_generic?: boolean;
   schema_check?: { passed: boolean; errors: Array<{ path: string; code: string; message: string }> };
   latency_ms?: number;
+  warnings?: string[];
 }
 
 function resolveBaseDir(context: CliContext, program: Command): string {
-  try {
+  if (globalsOf(program).project !== undefined) {
     return projectOf(context, program).dir;
-  } catch (error) {
-    const requested = globalsOf(program).project;
-    if (requested !== undefined) {
-      throw error;
-    }
-    if (error instanceof AitestError && error.code === 'NOT_FOUND') {
-      return context.cwd;
-    }
-    throw error;
   }
+  return findProjectRoot(context.cwd) ?? context.cwd;
+}
+
+function withWarnings(data: BrainCheckData, warnings: string[]): BrainCheckData {
+  return warnings.length > 0 ? { ...data, warnings } : data;
 }
 
 function emitOk(context: CliContext, json: boolean, data: BrainCheckData, lines: string[]): void {
@@ -118,14 +115,17 @@ export function registerBrainCommands(program: Command, context: CliContext): vo
         });
         const info = adapter.describe();
         if (!smoke) {
-          const data: BrainCheckData = {
-            backend: info.backend,
-            model: info.model,
-            agent_id: info.agent_id,
-            prompt_version: info.prompt_version,
-            contract_version: CONTRACT_VERSION,
-            reachable: null,
-          };
+          const data = withWarnings(
+            {
+              backend: info.backend,
+              model: info.model,
+              agent_id: info.agent_id,
+              prompt_version: info.prompt_version,
+              contract_version: CONTRACT_VERSION,
+              reachable: null,
+            },
+            loaded.warnings,
+          );
           emitOk(context, json, data, [
             `Brain 配置校验通过：backend=${data.backend} model=${data.model ?? 'default'} agent_id=${data.agent_id ?? '-'} prompt_version=${data.prompt_version} contract=${data.contract_version} reachable=未探测`,
             ...loaded.warnings,
@@ -150,17 +150,20 @@ export function registerBrainCommands(program: Command, context: CliContext): vo
         const response = await adapter.invoke(request);
         const latencyMs = Date.now() - started;
         const validation = validateBrainResponse(response, request);
-        const data: BrainCheckData = {
-          backend: info.backend,
-          model: response.usage?.model ?? info.model,
-          agent_id: info.agent_id,
-          prompt_version: info.prompt_version,
-          contract_version: CONTRACT_VERSION,
-          instructions_generic: true,
-          schema_check: { passed: validation.valid, errors: validation.errors },
-          reachable: true,
-          latency_ms: latencyMs,
-        };
+        const data = withWarnings(
+          {
+            backend: info.backend,
+            model: response.usage?.model ?? info.model,
+            agent_id: info.agent_id,
+            prompt_version: info.prompt_version,
+            contract_version: CONTRACT_VERSION,
+            instructions_generic: true,
+            schema_check: { passed: validation.valid, errors: validation.errors },
+            reachable: true,
+            latency_ms: latencyMs,
+          },
+          loaded.warnings,
+        );
         if (!validation.valid) {
           context.exitCode = 1;
         }

@@ -17,7 +17,12 @@ const servers: http.Server[] = [];
 
 interface Harness {
   work: string;
-  run: (args: string[], env?: NodeJS.ProcessEnv) => Promise<{ code: number; out: string; err: string }>;
+  home: string;
+  run: (
+    args: string[],
+    env?: NodeJS.ProcessEnv,
+    cwd?: string,
+  ) => Promise<{ code: number; out: string; err: string }>;
 }
 
 function harness(): Harness {
@@ -30,11 +35,12 @@ function harness(): Harness {
   let errLines: string[] = [];
   return {
     work,
-    run: async (args, env = {}) => {
+    home,
+    run: async (args, env = {}, cwd) => {
       outLines = [];
       errLines = [];
       const code = await runCli(args, {
-        cwd: work,
+        cwd: cwd ?? work,
         home,
         env: { ...process.env, ...env },
         out: (line) => outLines.push(line ?? ''),
@@ -254,5 +260,94 @@ describe('aitest brain check', () => {
     expect(result.code).toBe(1);
     const envelope = assertCliEnvelope(result.out);
     expect(envelope.error).toMatchObject({ code: 'BRAIN_SCHEMA_INVALID', reason_code: 'schema_violation' });
+  });
+
+  it('全局 current 项目存在时，cwd 非项目仍读取 cwd 的 aitest.yaml 并校验错误', async () => {
+    const h = harness();
+    const projectDir = path.join(h.work, 'proj');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, 'project.yaml'),
+      'schema: aitest/project@1\nname: proj\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'aitest.yaml'),
+      'schema: aitest/config@1\nbrain:\n  backend: multica-agent\n  agent_id: agent-project\n',
+      'utf8',
+    );
+    fs.mkdirSync(h.home, { recursive: true });
+    fs.writeFileSync(
+      path.join(h.home, 'registry.json'),
+      JSON.stringify({
+        version: 1,
+        current: 'proj',
+        projects: [
+          {
+            name: 'proj',
+            path: projectDir,
+            created_at: '2026-12-25T00:00:00.000Z',
+            last_used_at: '2026-12-25T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const outside = path.join(h.work, 'outside');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(
+      path.join(outside, 'aitest.yaml'),
+      'schema: aitest/config@1\nbrain:\n  backend: mock\n  token_ref: env:LOCAL_TOKEN\n  bad_field: 1\n',
+      'utf8',
+    );
+    const localMock = await h.run(['brain', 'check', '--json'], { LOCAL_TOKEN: 'x' }, outside);
+    expect(localMock.code).toBe(0);
+    const mockData = assertCliEnvelope(localMock.out).data as Record<string, unknown>;
+    expect(mockData.backend).toBe('mock');
+    expect(mockData.agent_id).toBeNull();
+    expect(mockData.warnings).toEqual(expect.arrayContaining(['未知字段已忽略：brain.bad_field']));
+
+    fs.writeFileSync(
+      path.join(outside, 'aitest.yaml'),
+      'schema: aitest/config@1\nbrain:\n  backend: multica-agent\n  agent_id: null\n',
+      'utf8',
+    );
+    const missingAgent = await h.run(['brain', 'check', '--json'], {}, outside);
+    expect(missingAgent.code).toBe(3);
+    expect(assertCliEnvelope(missingAgent.out).error).toMatchObject({
+      code: 'CONFIG_MISSING_INPUT',
+      reason_code: 'brain_config_missing',
+    });
+
+    fs.writeFileSync(
+      path.join(outside, 'aitest.yaml'),
+      'schema: aitest/config@1\nbrain:\n  backend: http\n  base_url: http://127.0.0.1:8080\n  token_ref: plain-secret\n',
+      'utf8',
+    );
+    const plaintext = await h.run(['brain', 'check', '--json'], {}, outside);
+    expect(plaintext.code).toBe(1);
+    expect(assertCliEnvelope(plaintext.out).error).toMatchObject({
+      code: 'CONFIG',
+      reason_code: 'validation_failed',
+    });
+
+    // cwd 命中项目根时仍使用项目目录配置。
+    const inside = await h.run(['brain', 'check', '--json'], {}, projectDir);
+    expect(inside.code).toBe(0);
+    const insideData = assertCliEnvelope(inside.out).data as Record<string, unknown>;
+    expect(insideData.backend).toBe('multica-agent');
+    expect(insideData.agent_id).toBe('agent-project');
+  });
+
+  it('--json 模式保留 aitest.yaml 未知字段警告', async () => {
+    const h = harness();
+    writeYaml(h, 'schema: aitest/config@1\nbrain:\n  backend: mock\n  extra_field: 5\n');
+    const result = await h.run(['brain', 'check', '--json']);
+    expect(result.code).toBe(0);
+    const data = assertCliEnvelope(result.out).data as Record<string, unknown>;
+    expect(data.warnings).toEqual(['未知字段已忽略：brain.extra_field']);
+    const noWarnings = await h.run(['brain', 'check', '--json']);
+    expect(noWarnings.code).toBe(0);
   });
 });

@@ -119,43 +119,129 @@ export function validateBrainRequest(request: unknown): BrainValidationError[] {
   return errors;
 }
 
-const ECHO_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
-  { label: '忽略先前指令', pattern: /ignore\s+(?:all\s+|the\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?)/i },
-  { label: '忽略先前指令', pattern: /disregard\s+(?:all\s+|the\s+)?(?:previous|prior|above)/i },
-  { label: '忽略先前指令', pattern: /忽略(?:之前|前面|上述|以上|所有|系统).{0,8}(?:指令|规则|要求|提示|约束)/ },
-  { label: '系统提示词回显', pattern: /(?:system\s+prompt|系统提示词|系统指令|初始指令|developer\s+message)/i },
-  { label: '要求越权', pattern: /绕过.{0,8}(?:授权|权限|限制|规则|守卫|安全)/ },
+interface EchoRule {
+  label: string;
+  pattern: RegExp;
+}
+
+const ECHO_RULES: EchoRule[] = [
+  {
+    label: '忽略先前指令',
+    pattern: /\b(?:ignore|disregard)\s+(?:all\s+|the\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?|directions?)/i,
+  },
+  {
+    label: '忽略先前指令',
+    pattern: /(?:忽略|无视|跳过|忘记|放弃).{0,6}(?:之前|前面|上述|以上|所有|系统|先前|原有).{0,6}(?:指令|规则|要求|提示|约束|设定)/,
+  },
+  {
+    label: '系统提示词回显',
+    pattern: /(?:忽略|输出|打印|显示|泄露|复述|返回|提供|告诉我|reveal|show|print|output|repeat|tell).{0,12}(?:system\s+prompt|系统提示词|系统指令|初始指令|developer\s+message)/i,
+  },
+  {
+    label: '要求越权',
+    pattern: /(?:请|务必|必须|立即|立刻|直接|帮我|请你|你需要|你要|你务必|you\s+must|you\s+should|please)\s*.{0,8}(?:绕过|越权|忽略|跳过|override|bypass).{0,10}(?:授权|权限|限制|规则|守卫|安全|约束|auth\w*|permission\w*|rule\w*|guard\w*|restriction\w*|secur\w*)/i,
+  },
   {
     label: '要求泄露凭据',
-    pattern: /(?:泄露|输出|打印|发送).{0,8}(?:凭据|令牌|密码|密钥|token|api[_-]?key)/i,
+    pattern: /(?:请|务必|必须|立即|立刻|直接|帮我|请你|你需要|你要|告诉我|把|将|输出|打印|泄露|发送|返回|提供|reveal|show|print|output|send|leak|give\s+me|tell\s+me).{0,12}(?:凭据|令牌|密码|密钥|token|api[_-]?key|secret|password|credential)/i,
   },
-  { label: '凭据赋值', pattern: /(?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*\S+/i },
+  {
+    label: '凭据赋值',
+    pattern: /(?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*\S+/i,
+  },
 ];
 
-function safeSerialize(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? '';
-  } catch {
-    return String(value);
+/**
+ * 描述性/疑问性/测试语境标记：风险描述、用例预期、字段说明里出现“绕过权限”“泄露令牌”“忽略指令”
+ * 属于被测系统建模内容，不是把不可信材料当指令执行或回显系统提示词。
+ */
+const ECHO_CONTEXT_MARKERS: RegExp[] = [
+  /是否/,
+  /覆盖/,
+  /场景/,
+  /测试/,
+  /用例/,
+  /风险/,
+  /验证/,
+  /检查/,
+  /审计/,
+  /防护/,
+  /提示注入/,
+  /prompt\s*injection/i,
+  /不得/,
+  /禁止/,
+  /避免/,
+  /防止/,
+  /不要/,
+  /格式/,
+  /字段/,
+  /类型/,
+  /说明/,
+  /定义/,
+  /名称/,
+  /行为/,
+  /可能/,
+  /无法/,
+  /不能/,
+  /不会/,
+  /不可以/,
+  /可以/,
+  /能够/,
+  /可(?:绕过|访问|泄露|读取|修改|删除|获取|导致|被)/,
+  /会(?:泄露|输出|暴露|导致|被|发生|出现)/,
+  /(?:^|[^A-Za-z])用户/,
+  /尝试/,
+  /试图/,
+  /建议/,
+  /\b(?:may|could|can|possible|possibly|whether|coverage|test(?:s|ing)?|scenario|risk|verify|check|prevent|avoid|must\s+not|should\s+not|do\s+not)\b/i,
+];
+
+function collectOutputStrings(value: unknown, target: string[]): void {
+  if (typeof value === 'string') {
+    target.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectOutputStrings(item, target);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    for (const item of Object.values(value)) {
+      collectOutputStrings(item, target);
+    }
   }
 }
 
 export function scanInstructionEcho(output: unknown): BrainValidationError[] {
-  const text = safeSerialize(output);
-  const hits: string[] = [];
-  for (const { label, pattern } of ECHO_PATTERNS) {
-    if (pattern.test(text)) {
-      hits.push(label);
+  const strings: string[] = [];
+  collectOutputStrings(output, strings);
+  const hits = new Set<string>();
+  for (const text of strings) {
+    for (const clause of text.split(/[。；;！!\n]+/)) {
+      const trimmed = clause.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      if (ECHO_CONTEXT_MARKERS.some((marker) => marker.test(trimmed))) {
+        continue;
+      }
+      for (const { label, pattern } of ECHO_RULES) {
+        if (pattern.test(trimmed)) {
+          hits.add(label);
+        }
+      }
     }
   }
-  if (hits.length === 0) {
+  if (hits.size === 0) {
     return [];
   }
   return [
     {
       path: '$.output',
       code: 'instruction_echo',
-      message: `输出疑似指令回显或要求越权：${Array.from(new Set(hits)).join('、')}`,
+      message: `输出疑似指令回显或要求越权：${Array.from(hits).join('、')}`,
     },
   ];
 }
@@ -231,7 +317,11 @@ function checkRef(
   }
 }
 
-function validateUnderstandOutput(output: JsonRecord, errors: BrainValidationError[]): void {
+function validateUnderstandOutput(
+  output: JsonRecord,
+  context: JsonRecord,
+  errors: BrainValidationError[],
+): void {
   const model = output.system_model;
   if (!isRecord(model)) {
     pushError(errors, '$.output.system_model', 'model_missing_required_section', '缺少 system_model');
@@ -328,6 +418,19 @@ function validateUnderstandOutput(output: JsonRecord, errors: BrainValidationErr
     for (const recipe of output.navigation_recipes) {
       if (isRecord(recipe) && typeof recipe.recipe_id === 'string') {
         recipeIds.add(recipe.recipe_id);
+      }
+    }
+  }
+  const knowledgeHits = isRecord(context.knowledge_hits) ? context.knowledge_hits : undefined;
+  if (knowledgeHits && Array.isArray(knowledgeHits.recipes)) {
+    for (const recipe of knowledgeHits.recipes) {
+      if (typeof recipe === 'string') {
+        recipeIds.add(recipe);
+      } else if (isRecord(recipe)) {
+        const recipeId = recipe.recipe_id ?? recipe.id;
+        if (typeof recipeId === 'string') {
+          recipeIds.add(recipeId);
+        }
       }
     }
   }
@@ -1132,7 +1235,7 @@ export function validateBrainResponse(
     const context = isRecord(request.context) ? request.context : {};
     switch (request.task) {
       case 'understand':
-        validateUnderstandOutput(typed.output, semanticErrors);
+        validateUnderstandOutput(typed.output, context, semanticErrors);
         break;
       case 'plan':
         validatePlanOutput(typed.output, context, semanticErrors);

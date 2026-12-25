@@ -170,6 +170,11 @@ describe('schemaValidator', () => {
     expect(validateJsonSchema(conditional, { kind: 'b', b: 1 }).valid).toBe(true);
     expect(validateJsonSchema(conditional, { kind: 'b' }).errors[0]?.path).toBe('$.b');
     expect(validateJsonSchema({ if: { required: ['x'] }, then: { required: ['y'] } }, {}).valid).toBe(true);
+    const duplicate = validateJsonSchema(
+      { allOf: [{ type: 'string' }, { type: 'string' }] },
+      1,
+    );
+    expect(duplicate.errors).toHaveLength(1);
   });
 
   it('辅助函数输出稳定结果', () => {
