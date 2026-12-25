@@ -172,6 +172,21 @@ function collectTemplateExpressions(value: unknown, paths: Set<string>): void {
   }
 }
 
+function containsRedactedValue(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value === '***' || ACCOUNT_TOKEN.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsRedactedValue(item));
+  }
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((item) =>
+      containsRedactedValue(item),
+    );
+  }
+  return false;
+}
+
 function isRedactedTemplateValue(
   path: string,
   value: unknown,
@@ -180,10 +195,7 @@ function isRedactedTemplateValue(
   if ((path === 'before' || path.startsWith('before.')) && context?.before?.sensitive === true) {
     return true;
   }
-  if (value === '***') {
-    return true;
-  }
-  return typeof value === 'string' && ACCOUNT_TOKEN.test(value);
+  return containsRedactedValue(value);
 }
 
 function redactedTemplatePaths(

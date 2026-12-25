@@ -724,7 +724,7 @@ describe('写清理执行器', () => {
     });
   });
 
-  it('清理模板引用已脱敏字段时拒绝自动执行并保留残留', async () => {
+  it('清理/恢复模板引用已脱敏字段（含整对象与嵌套值）时拒绝自动执行并保留残留', async () => {
     const project = projectWith();
     const beforeCap = cap({
       id: 'items.cleanup-before',
@@ -739,7 +739,7 @@ describe('写清理执行器', () => {
       cleanup: {
         method: 'DELETE',
         path: '/api/items/${result.id}',
-        body: { original: '${before.value}' },
+        body: { raw: '${before}', nested: { original: '${before.value}' } },
       },
     });
     const inputCap = cap({
@@ -758,10 +758,47 @@ describe('写清理执行器', () => {
         body: { name: '${input.name}' },
       },
     });
+    const resultCap = cap({
+      id: 'items.cleanup-result',
+      title: '按结果清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        body: { raw: '${result}' },
+      },
+    });
+    const restoreCap = cap({
+      id: 'items.restore-all',
+      title: '整对象恢复',
+      effect: 'write',
+      operation: 'data.update',
+      scope: 'data',
+      inputs: {
+        id: { type: 'string', required: true },
+        name: { type: 'string', required: true },
+      },
+      before: { path: '/api/items/${input.id}', json_path: 'name' },
+      request: { method: 'PUT', path: '/api/items/${input.id}', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${input.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'restore',
+      restore: {
+        method: 'PUT',
+        path: '/api/items/${input.id}',
+        body: { name: '${before.value}', payload: '${input}' },
+        readback: { path: '/api/items/${input.id}', json_path: 'name', equals: '${before.value}' },
+      },
+    });
     const driver = new FakeWriteDriver(itemsHandler({ items: new Map() }));
     const handler = createWriteCleanupHandler({
       ...makeContext(project, driver),
-      capabilities: loadedCapabilities(beforeCap, inputCap),
+      capabilities: loadedCapabilities(beforeCap, inputCap, resultCap, restoreCap),
     });
     const sensitiveBefore = await handler.handler(
       entry({
@@ -775,7 +812,7 @@ describe('写清理执行器', () => {
       }),
     );
     expect(sensitiveBefore.ok).toBe(false);
-    expect(sensitiveBefore.message).toContain('before.value');
+    expect(sensitiveBefore.message).toContain('before');
     const redactedInput = await handler.handler(
       entry({
         cleanup_context: {
@@ -788,6 +825,45 @@ describe('写清理执行器', () => {
     );
     expect(redactedInput.ok).toBe(false);
     expect(redactedInput.message).toContain('input.name');
+    const wholeResultMask = await handler.handler(
+      entry({
+        cleanup_context: {
+          capability: 'items.cleanup-result',
+          kind: 'cleanup',
+          input: { name: '新项' },
+          result: { id: 7, tags: ['ok', '***'] },
+        },
+      }),
+    );
+    expect(wholeResultMask.ok).toBe(false);
+    expect(wholeResultMask.message).toContain('result');
+    const wholeResultToken = await handler.handler(
+      entry({
+        cleanup_context: {
+          capability: 'items.cleanup-result',
+          kind: 'cleanup',
+          input: { name: '新项' },
+          result: { id: 7, tags: ['ok', 'u_1a2b3c4d'] },
+        },
+      }),
+    );
+    expect(wholeResultToken.ok).toBe(false);
+    expect(wholeResultToken.message).toContain('result');
+    const wholeRestoreInput = await handler.handler(
+      entry({
+        operation: 'data.update',
+        cleanup: { attempted: false, ok: true, kind: 'restore' },
+        cleanup_context: {
+          capability: 'items.restore-all',
+          kind: 'restore',
+          input: { id: '1', name: '新名', credentials: { password: '***' } },
+          before: { value: '原名', body: null },
+          result: { id: 1 },
+        },
+      }),
+    );
+    expect(wholeRestoreInput.ok).toBe(false);
+    expect(wholeRestoreInput.message).toContain('input');
     expect(driver.requests).toEqual([]);
   });
 
