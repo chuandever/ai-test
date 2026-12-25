@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { V1Error } from '../../../src/contracts/errors.js';
 import { validateWithSchema } from '../../../src/contracts/loader.js';
 import { normalizeIntake } from '../../../src/intake/bundleBuilder.js';
-import type { IntakeRequest } from '../../../src/intake/types.js';
-import type { Gap, InputBundle } from '../../../src/contracts/types.js';
+import type { IntakeEnvironmentInput, IntakeRequest } from '../../../src/intake/types.js';
+import type { Assumption, Gap, InputBundle } from '../../../src/contracts/types.js';
 
 function environmentsOf(bundle: InputBundle): Array<Record<string, unknown>> {
   return bundle.target.environments as Array<Record<string, unknown>>;
@@ -889,5 +889,178 @@ describe('normalizeIntake 适配器异常与材料假设', () => {
     expect(JSON.stringify(result.bundle)).not.toContain('secret9');
     expect(result.bundle.assumptions.some((item) => item.statement === '来自材料的假设')).toBe(true);
     expect(result.bundle.assumptions.every((item) => item.assumption_id.length > 0)).toBe(true);
+  });
+});
+
+describe('normalizeIntake Q16 畸形输入与 Q17 端点字段凭据', () => {
+  it('畸形 gaps/assumptions 返回 INPUT_INVALID 而非 TypeError', async () => {
+    const gapsError = await expectV1(
+      baseRequest({
+        gaps: [{ code: 'x', severity: 'info', area: 'requirement' } as unknown as Gap],
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    expect(Array.isArray(gapsError.details?.errors)).toBe(true);
+
+    const assumptionsError = await expectV1(
+      baseRequest({
+        assumptions: [
+          {
+            assumption_id: 'as-1',
+            statement: 'x',
+            confidence: 'high',
+            status: 'accepted',
+          } as unknown as Assumption,
+        ],
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    expect(Array.isArray(assumptionsError.details?.errors)).toBe(true);
+
+    const nonArrayRefs = await expectV1(
+      baseRequest({
+        assumptions: [
+          {
+            assumption_id: 'as-2',
+            statement: 'x',
+            source_refs: 'bad',
+            confidence: 'high',
+            status: 'accepted',
+          } as unknown as Assumption,
+        ],
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    expect(Array.isArray(nonArrayRefs.details?.errors)).toBe(true);
+
+    const badGapItem = await expectV1(
+      baseRequest({
+        gaps: [{ code: 'x', severity: 'bad', area: 'requirement', message: 'm', impact: 'i' } as unknown as Gap],
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    expect(Array.isArray(badGapItem.details?.errors)).toBe(true);
+  });
+
+  it('自定义适配器返回畸形 gaps 时安全降级并记录缺口', async () => {
+    const dir = workDir();
+    const registry = {
+      resolve: () => ({
+        adapter: {
+          kind: 'custom-malformed',
+          accepts: () => true,
+          normalize: () => ({
+            adapter: 'custom-malformed',
+            title: '畸形输出',
+            extracted: { status: 'ok' as const, summary: '摘要' },
+            content: '内容',
+            gaps: 'oops' as never,
+          }),
+        },
+      }),
+    };
+    const result = await normalizeIntake(
+      baseRequest({
+        materials: [{ material_id: 'mat-bad', kind: 'doc', source: { kind: 'text', locator: 'a.md' } }],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, adapterRegistry: registry },
+    );
+    expect(result.gaps.some((gap) => gap.code === 'adapter_outcome_invalid')).toBe(true);
+    expect(validateWithSchema('input-bundle', result.bundle).valid).toBe(true);
+  });
+
+  it('login_path / success_url_contains / reset.ref 的凭据在请求与环境说明路径均被拒绝', async () => {
+    const cases: IntakeEnvironmentInput[] = [
+      {
+        id: 'local',
+        base_url: 'http://127.0.0.1:4173',
+        allowed_hosts: ['127.0.0.1'],
+        auth: { enabled: true, login_path: '/login?token=secret123' },
+      },
+      {
+        id: 'local',
+        base_url: 'http://127.0.0.1:4173',
+        allowed_hosts: ['127.0.0.1'],
+        auth: { enabled: true, success_url_contains: '/app?token=secret456' },
+      },
+      {
+        id: 'local',
+        base_url: 'http://127.0.0.1:4173',
+        allowed_hosts: ['127.0.0.1'],
+        reset: { mode: 'script', ref: 'scripts/reset.sh?token=secret789' },
+      },
+      {
+        id: 'local',
+        base_url: 'http://127.0.0.1:4173',
+        allowed_hosts: ['127.0.0.1'],
+        auth: { enabled: true, login_path: 'http://user:passtoken@127.0.0.1:4173/login' },
+      },
+    ];
+    for (const env of cases) {
+      let caught: V1Error | undefined;
+      try {
+        await normalizeIntake(
+          baseRequest({ target: { environments: [env] } }),
+          { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+        );
+      } catch (error) {
+        caught = error as V1Error;
+      }
+      expect(caught).toBeInstanceOf(V1Error);
+      expect(caught?.code).toBe('INPUT_INVALID');
+      expect(caught?.reasonCode).toBe('validation_failed');
+      expect(JSON.stringify({ message: caught?.message, details: caught?.details })).not.toMatch(
+        /secret123|secret456|secret789|passtoken|secret999/,
+      );
+    }
+
+    const noteCases = [
+      'base_url: http://127.0.0.1:4173\nlogin_path: /login?token=secret123\n',
+      'base_url: http://127.0.0.1:4173\nsuccess_url_contains: /app?token=secret456\n',
+      'base_url: http://127.0.0.1:4173\nreset:\n  mode: script\n  ref: reset.sh?token=secret789\n',
+      'base_url: http://127.0.0.1:4173\nlogin_path: http://user:passtoken@127.0.0.1:4173/login\n',
+      'base_url: http://127.0.0.1:4173\nsuccess_url_contains: token=secret999\n',
+    ];
+    for (const content of noteCases) {
+      let caught: V1Error | undefined;
+      try {
+        await normalizeIntake(
+          baseRequest({
+            target: undefined,
+            materials: [{ kind: 'env_note', source: { kind: 'text', locator: 'env.yaml' }, content }],
+          }),
+          { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+        );
+      } catch (error) {
+        caught = error as V1Error;
+      }
+      expect(caught).toBeInstanceOf(V1Error);
+      expect(caught?.code).toBe('INPUT_INVALID');
+      expect(caught?.reasonCode).toBe('validation_failed');
+      expect(JSON.stringify({ message: caught?.message, details: caught?.details })).not.toMatch(
+        /secret123|secret456|secret789|passtoken|secret999/,
+      );
+    }
+    const safe = await normalizeIntake(
+      baseRequest({
+        target: {
+          environments: [
+            {
+              id: 'local',
+              base_url: 'http://127.0.0.1:4173',
+              allowed_hosts: ['127.0.0.1'],
+              auth: { enabled: true, login_path: '/login', success_url_contains: '/app' },
+              reset: { mode: 'script', ref: 'scripts/reset.sh' },
+            },
+          ],
+        },
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+    );
+    expect(safe.bundle.target.environments).toHaveLength(1);
   });
 });

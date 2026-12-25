@@ -9,7 +9,13 @@ import { V1Error } from '../contracts/errors.js';
 import { canonicalJson, sha256Hex, shortHash8, validateWithSchema } from '../contracts/loader.js';
 import type { Assumption, InputBundle, Material, TaskSpec } from '../contracts/types.js';
 import { areaForMaterialKind, assignGapIds, dedupeGaps, makeGap } from './gaps.js';
-import { sanitizeLocator, sanitizeText, unsafeUrlReason, validateCredentialRefs } from './credentials.js';
+import {
+  assertSafeEndpointValue,
+  sanitizeLocator,
+  sanitizeText,
+  unsafeUrlReason,
+  validateCredentialRefs,
+} from './credentials.js';
 import { getDefaultAdapterRegistry } from './registry.js';
 import type {
   AdapterOutcome,
@@ -56,37 +62,83 @@ function asStringArray(value: unknown): string[] {
 }
 
 function sanitizeGap(gap: GapLike): GapLike {
-  return {
-    ...gap,
-    message: sanitizeText(gap.message),
-    impact: sanitizeText(gap.impact),
-    ...(gap.needed_from !== undefined ? { needed_from: sanitizeText(gap.needed_from) } : {}),
-  };
+  const result: Record<string, unknown> = { ...(gap as unknown as Record<string, unknown>) };
+  for (const key of ['message', 'impact', 'needed_from'] as const) {
+    if (typeof result[key] === 'string') {
+      result[key] = sanitizeText(result[key] as string);
+    }
+  }
+  return result as unknown as GapLike;
 }
 
 function sanitizeAssumption(assumption: Assumption): Assumption {
-  return {
-    ...assumption,
-    statement: sanitizeText(assumption.statement),
-    source_refs: assumption.source_refs.map((ref) => sanitizeText(ref)),
-  };
+  const result: Record<string, unknown> = { ...(assumption as unknown as Record<string, unknown>) };
+  if (typeof result.statement === 'string') {
+    result.statement = sanitizeText(result.statement);
+  }
+  if (Array.isArray(result.source_refs)) {
+    result.source_refs = result.source_refs.map((ref) =>
+      typeof ref === 'string' ? sanitizeText(ref) : ref,
+    );
+  }
+  return result as unknown as Assumption;
 }
 
 function sanitizeOutcome(outcome: AdapterOutcome): AdapterOutcome {
-  return {
-    ...outcome,
-    ...(outcome.title !== undefined ? { title: sanitizeText(outcome.title) } : {}),
-    extracted: {
-      ...outcome.extracted,
-      ...(outcome.extracted.text !== undefined ? { text: sanitizeText(outcome.extracted.text) } : {}),
-      ...(outcome.extracted.summary !== undefined ? { summary: sanitizeText(outcome.extracted.summary) } : {}),
-    },
-    ...(outcome.content !== undefined ? { content: sanitizeText(outcome.content) } : {}),
-    ...(outcome.notes !== undefined ? { notes: sanitizeText(outcome.notes) } : {}),
-    gaps: outcome.gaps.map(sanitizeGap),
-    ...(outcome.assumptions !== undefined
-      ? { assumptions: outcome.assumptions.map(sanitizeAssumption) }
+  const raw = outcome as unknown as Record<string, unknown>;
+  const extractedRaw: Record<string, unknown> = isPlainObject(raw.extracted)
+    ? (raw.extracted as Record<string, unknown>)
+    : {};
+  const extractedStatus = extractedRaw.status;
+  const extracted: AdapterOutcome['extracted'] = {
+    ...(extractedRaw as AdapterOutcome['extracted']),
+    status:
+      extractedStatus === 'ok' || extractedStatus === 'degraded' || extractedStatus === 'unsupported'
+        ? extractedStatus
+        : 'degraded',
+    ...(typeof extractedRaw.text === 'string' ? { text: sanitizeText(extractedRaw.text) } : {}),
+    ...(typeof extractedRaw.summary === 'string' ? { summary: sanitizeText(extractedRaw.summary) } : {}),
+    ...(typeof extractedRaw.structured_ref === 'string'
+      ? { structured_ref: sanitizeText(extractedRaw.structured_ref) }
       : {}),
+  };
+  const rawGaps = Array.isArray(raw.gaps) ? raw.gaps : [];
+  const gaps = rawGaps
+    .filter((gap): gap is GapLike => isPlainObject(gap))
+    .map((gap) => sanitizeGap(gap));
+  if (raw.gaps !== undefined && !Array.isArray(raw.gaps)) {
+    gaps.push(
+      makeGap(
+        'adapter_outcome_invalid',
+        'degrading',
+        'requirement',
+        '材料适配器未返回 gaps 数组',
+        '适配器输出未按契约返回数组，缺口信息被忽略',
+      ),
+    );
+  }
+  const assumptions = Array.isArray(raw.assumptions)
+    ? raw.assumptions
+        .filter((item): item is Assumption => isPlainObject(item))
+        .map((item) => sanitizeAssumption(item))
+    : undefined;
+  const environment = isPlainObject(raw.environment) ? (raw.environment as NormalizedEnvironment) : undefined;
+  const entryPoints = Array.isArray(raw.entry_points)
+    ? (raw.entry_points as Array<{ role?: string; url: string }>)
+    : undefined;
+  return {
+    adapter: typeof raw.adapter === 'string' && raw.adapter.length > 0 ? raw.adapter : 'unknown',
+    ...(typeof raw.title === 'string' ? { title: sanitizeText(raw.title) } : {}),
+    extracted,
+    ...(typeof raw.content === 'string' ? { content: sanitizeText(raw.content) } : {}),
+    ...(typeof raw.contentExtension === 'string' ? { contentExtension: raw.contentExtension } : {}),
+    ...(typeof raw.sourceFile === 'string' ? { sourceFile: raw.sourceFile } : {}),
+    ...(typeof raw.sha256 === 'string' ? { sha256: raw.sha256 } : {}),
+    gaps,
+    ...(assumptions !== undefined ? { assumptions } : {}),
+    ...(environment !== undefined ? { environment } : {}),
+    ...(entryPoints !== undefined ? { entry_points: entryPoints } : {}),
+    ...(typeof raw.notes === 'string' ? { notes: sanitizeText(raw.notes) } : {}),
   };
 }
 
@@ -243,6 +295,15 @@ function normalizeEnvironments(
         confidence: 'high',
         status: 'accepted',
       });
+    }
+    if (typeof env.auth?.login_path === 'string') {
+      assertSafeEndpointValue(env.auth.login_path, `${field}.auth.login_path`);
+    }
+    if (typeof env.auth?.success_url_contains === 'string') {
+      assertSafeEndpointValue(env.auth.success_url_contains, `${field}.auth.success_url_contains`);
+    }
+    if (typeof env.reset?.ref === 'string') {
+      assertSafeEndpointValue(env.reset.ref, `${field}.reset.ref`);
     }
     validateCredentialRefs(env.auth?.credential_refs, `${field}.auth.credential_refs`);
     let auth: NormalizedEnv['auth'];

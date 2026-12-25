@@ -10,7 +10,7 @@ import type {
   IntakeResetSpec,
 } from '../types.js';
 import { makeGap } from '../gaps.js';
-import { unsafeUrlReason, validateCredentialRefs } from '../credentials.js';
+import { assertSafeEndpointValue, unsafeUrlReason, validateCredentialRefs } from '../credentials.js';
 import { readTextSource, truncateText } from './source.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -285,6 +285,15 @@ export class EnvNoteAdapter implements InputAdapter {
     const hosts = hostsInput !== undefined && hostsInput.length > 0 ? hostsInput : [new URL(baseUrl).hostname];
     const auth = normalizeAuth(rawEnv, 'environment', gaps);
     const reset = normalizeReset(rawEnv, gaps);
+    if (auth?.login_path !== undefined) {
+      assertSafeEndpointValue(auth.login_path, 'environment.auth.login_path');
+    }
+    if (auth?.success_url_contains !== undefined) {
+      assertSafeEndpointValue(auth.success_url_contains, 'environment.auth.success_url_contains');
+    }
+    if (reset?.ref !== undefined) {
+      assertSafeEndpointValue(reset.ref, 'environment.reset.ref');
+    }
     const environment = {
       ...(typeof idRaw === 'string' && idRaw.trim().length > 0 ? { id: idRaw.trim() } : {}),
       base_url: baseUrl,

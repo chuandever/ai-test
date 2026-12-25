@@ -79,6 +79,31 @@ export function sanitizeLocator(locator: string): string {
   return trimmed;
 }
 
+function hasSensitiveKeyValuePattern(text: string): boolean {
+  for (const match of text.matchAll(/(?:^|[?&#\s;,])([^=&#\s;,"']+)=/g)) {
+    const key = match[1];
+    if (key !== undefined && isSensitiveUrlKey(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 校验端点类字段（登录路径、成功标记、重置脚本引用等）不得携带明文凭据。 */
+export function assertSafeEndpointValue(value: unknown, field: string): void {
+  if (typeof value !== 'string') {
+    return;
+  }
+  const reason = unsafeUrlReason(value, 'http://placeholder.local') ??
+    (hasSensitiveKeyValuePattern(value) ? 'query' : undefined);
+  if (reason !== undefined) {
+    throw new V1Error('INPUT_INVALID', `${field} 不得包含凭据（${reason}）`, {
+      reasonCode: 'validation_failed',
+      details: { field },
+    });
+  }
+}
+
 /** 文本字段落盘/入模前脱敏：移除 URL userinfo，并遮蔽查询参数与敏感 JSON 字段。 */
 export function sanitizeText(text: string): string {
   const stripped = text.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s)"'`<>|]+/g, (match) => sanitizeLocator(match));

@@ -19,6 +19,7 @@ import {
   readTextSource,
   resolveLocalPath,
   sanitizeLocator,
+  assertSafeEndpointValue,
   sanitizeText,
   unsafeUrlReason,
   stripExtension,
@@ -82,6 +83,10 @@ describe('intake gaps 与 credentials', () => {
       'secret',
     );
     expect(sanitizeText('访问 https://user:pass@x.test/a?token=secret')).not.toContain('pass');
+    expect(() => assertSafeEndpointValue(123, 'field')).not.toThrow();
+    expect(() => assertSafeEndpointValue('/login?token=x', 'field')).toThrow('不得包含凭据');
+    expect(() => assertSafeEndpointValue('token=x', 'field')).toThrow('不得包含凭据');
+    expect(() => assertSafeEndpointValue('/login', 'field')).not.toThrow();
   });
 });
 
