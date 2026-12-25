@@ -1,5 +1,3 @@
-import { OBSERVATION_ACTIONS } from '../contracts/constants.js';
-import { CASE_ACTIONS } from '../core/caseRunner.js';
 import { V1Error } from '../contracts/errors.js';
 import { validateWithSchema } from '../contracts/loader.js';
 import type {
@@ -13,6 +11,8 @@ import type {
 import { resolveSecretRef } from '../core/secrets.js';
 import { validateCredentialRefs } from '../intake/credentials.js';
 import { validateModelGate } from '../understand/modelValidator.js';
+import { validateCasesStatic, type StaticValidateOptions } from '../design/staticValidate.js';
+import { validateTestPlan } from '../plan/planValidator.js';
 import { categoryCountsMatch } from '../core/blocked.js';
 import type { RunResult } from '../types.js';
 
@@ -158,305 +158,32 @@ export interface PlanGateOptions {
   capabilityTable?: readonly string[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function numberField(record: unknown, key: string): number | undefined {
-  if (!isRecord(record)) {
-    return undefined;
-  }
-  const value = record[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-/** G3 PlanGate：验收标准覆盖、oracle 来源、能力与写阶段约束、预算上限。 */
+/** G3 PlanGate：复用计划校验器的验收标准覆盖、oracle 来源、引用闭合、能力与预算上限。 */
 export function evaluatePlanGate(plan: TestPlan, options: PlanGateOptions = {}): GateResult {
-  const errors: GateIssue[] = [];
-  const schema = validateWithSchema('test-plan', plan);
-  for (const error of schema.errors) {
-    errors.push({ path: error.path, code: 'plan_incomplete', message: error.message });
-  }
-  const points = Array.isArray(plan.test_points) ? plan.test_points : [];
-  const outOfScope = Array.isArray(plan.scope?.out_of_scope) ? plan.scope.out_of_scope : [];
-  const coveredCriteria = new Set<string>();
-  for (const point of points) {
-    for (const id of point.acceptance_criterion_ids ?? []) {
-      coveredCriteria.add(id);
-    }
-  }
-  for (const criterionId of options.acceptanceCriteria ?? []) {
-    const excused = outOfScope.some((item) =>
-      typeof item?.item === 'string' && item.item.includes(criterionId),
-    );
-    if (!coveredCriteria.has(criterionId) && !excused) {
-      errors.push({
-        path: '$.test_points',
-        code: 'plan_uncovered_acceptance_criterion',
-        message: `验收标准未被测试点覆盖：${criterionId}`,
-      });
-    }
-  }
-  const writePointIds = new Set<string>();
-  for (const phase of plan.strategy?.phases ?? []) {
-    if (phase.phase === 'write_sandbox') {
-      for (const id of phase.test_point_ids ?? []) {
-        writePointIds.add(id);
-      }
-    }
-  }
-  const capabilityTable = options.capabilityTable ? new Set(options.capabilityTable) : undefined;
-  for (const point of points) {
-    if (
-      !point.oracle ||
-      !Array.isArray(point.oracle.source_refs) ||
-      point.oracle.source_refs.length === 0
-    ) {
-      errors.push({
-        path: `$.test_points[${point.test_point_id}]`,
-        code: 'plan_missing_oracle',
-        message: `测试点缺少 oracle 来源：${point.test_point_id}`,
-      });
-    }
-    const score = point.risk_score;
-    if (!Number.isInteger(score) || score < 1 || score > 25) {
-      errors.push({
-        path: `$.test_points[${point.test_point_id}]`,
-        code: 'plan_incomplete',
-        message: `测试点风险分必须在 1–25：${point.test_point_id}`,
-      });
-    }
-    if (point.needs_write === true && !writePointIds.has(point.test_point_id)) {
-      errors.push({
-        path: `$.test_points[${point.test_point_id}]`,
-        code: 'plan_write_out_of_phase',
-        message: `写测试点必须出现在 write_sandbox 阶段：${point.test_point_id}`,
-      });
-    }
-    if (capabilityTable) {
-      for (const capability of point.capability_requirements ?? []) {
-        if (!capabilityTable.has(capability)) {
-          errors.push({
-            path: `$.test_points[${point.test_point_id}]`,
-            code: 'plan_invalid_ref',
-            message: `测试点引用了能力表之外的能力：${capability}`,
-          });
-        }
-      }
-    }
-  }
-  if (options.config) {
-    const limits: Array<[string, number | undefined, number | undefined]> = [
-      ['brain_calls', numberField(plan.budgets, 'brain_calls'), options.config.brain.budget.max_calls_per_task],
-      ['tokens', numberField(plan.budgets, 'tokens'), options.config.brain.budget.max_tokens_per_task],
-      ['cost_usd', numberField(plan.budgets, 'cost_usd'), options.config.brain.budget.max_cost_usd_per_task],
-      ['seconds', numberField(plan.budgets, 'seconds'), options.config.orchestrator.budgets.max_seconds_per_task],
-      ['pages', numberField(plan.budgets, 'pages'), options.config.orchestrator.budgets.max_pages],
-      ['cases', numberField(plan.budgets, 'cases'), options.config.orchestrator.budgets.max_cases],
-      ['writes', numberField(plan.budgets, 'writes'), options.config.orchestrator.budgets.max_writes],
-    ];
-    for (const [name, declared, max] of limits) {
-      if (declared !== undefined && max !== undefined && declared > max) {
-        errors.push({
-          path: '$.budgets',
-          code: 'plan_incomplete',
-          message: `计划预算 ${name}=${declared} 超过配置上限 ${max}`,
-        });
-      }
-    }
-  }
-  return { passed: errors.length === 0, errors };
+  const result = validateTestPlan(plan, {
+    acceptanceCriteria: options.acceptanceCriteria,
+    config: options.config,
+    capabilityTable: options.capabilityTable,
+  });
+  return {
+    passed: result.valid,
+    errors: result.errors.map((error) => ({
+      path: error.path,
+      code: error.code,
+      message: error.message,
+    })),
+  };
 }
 
-export interface CaseStaticGateOptions {
-  capabilityTable?: readonly string[];
-}
+export type CaseStaticGateOptions = StaticValidateOptions;
 
-function isWriteCase(candidate: TestCaseV1): boolean {
-  return candidate.write === true || candidate.phase === 2 || candidate.read_only === false;
-}
-
-function isExpectedItemSource(value: unknown): boolean {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    typeof value.kind === 'string' &&
-    value.kind.length > 0 &&
-    typeof value.ref === 'string' &&
-    value.ref.trim().length > 0
-  );
-}
-
-/** G4 CaseStaticGate：Schema、动作白名单、预期来源/覆盖、空断言、写限制与清理声明。 */
+/** G4 CaseStaticGate：Schema、动作白名单、预期来源/覆盖、空断言、证据绑定、能力声明与写限制。 */
 export function evaluateCaseStaticGate(
   cases: readonly TestCaseV1[],
   plan: TestPlan,
   options: CaseStaticGateOptions = {},
 ): GateResult {
-  const errors: GateIssue[] = [];
-  if (cases.length === 0) {
-    errors.push({ path: '$.cases', code: 'case_static_invalid', message: '用例集为空，无法进入执行' });
-    return { passed: false, errors };
-  }
-  const pointIds = new Set((plan.test_points ?? []).map((point) => point.test_point_id));
-  const planAllowsWrite = (plan.strategy?.phases ?? []).some(
-    (phase) => phase.phase === 'write_sandbox',
-  );
-  const capabilityTable = options.capabilityTable ? new Set(options.capabilityTable) : undefined;
-  const seenCaseIds = new Set<string>();
-  cases.forEach((candidate, index) => {
-    const basePath = `$.cases[${index}]`;
-    const schema = validateWithSchema('test-case-v1', candidate);
-    for (const error of schema.errors) {
-      errors.push({
-        path: `${basePath}${error.path.replace(/^\$/, '')}`,
-        code: 'case_schema_invalid',
-        message: error.message,
-      });
-    }
-    const caseId = typeof candidate.id === 'string' ? candidate.id : `<${index}>`;
-    if (seenCaseIds.has(caseId)) {
-      errors.push({
-        path: `${basePath}.id`,
-        code: 'case_static_invalid',
-        message: `用例 ID 重复：${caseId}`,
-      });
-    }
-    seenCaseIds.add(caseId);
-
-    const testPointIds = Array.isArray(candidate.test_point_ids) ? candidate.test_point_ids : [];
-    if (testPointIds.length === 0) {
-      errors.push({
-        path: `${basePath}.test_point_ids`,
-        code: 'case_unknown_test_point',
-        message: `用例未声明测试点：${caseId}`,
-      });
-    }
-    for (const pointId of testPointIds) {
-      if (!pointIds.has(pointId)) {
-        errors.push({
-          path: `${basePath}.test_point_ids`,
-          code: 'case_unknown_test_point',
-          message: `用例引用了计划之外的测试点：${pointId}`,
-        });
-      }
-    }
-
-    const steps = Array.isArray(candidate.steps) ? candidate.steps : [];
-    const seenStepIds = new Set<string>();
-    const observedActions = new Set<string>();
-    for (const step of steps) {
-      const stepId = typeof step.id === 'string' ? step.id : '';
-      if (stepId.length === 0) {
-        errors.push({
-          path: `${basePath}.steps`,
-          code: 'case_static_invalid',
-          message: `用例 ${caseId} 存在缺少 id 的步骤`,
-        });
-      } else if (seenStepIds.has(stepId)) {
-        errors.push({
-          path: `${basePath}.steps`,
-          code: 'case_static_invalid',
-          message: `用例 ${caseId} 步骤 ID 重复：${stepId}`,
-        });
-      }
-      seenStepIds.add(stepId);
-      const action = typeof step.action === 'string' ? step.action : '';
-      if (!(CASE_ACTIONS as readonly string[]).includes(action)) {
-        errors.push({
-          path: `${basePath}.steps`,
-          code: 'case_action_unsupported',
-          message: `用例 ${caseId} 使用了当前阶段不可用动作：${action}`,
-        });
-      }
-      if (OBSERVATION_ACTIONS.has(action)) {
-        observedActions.add(action);
-      }
-    }
-    if (observedActions.size === 0) {
-      errors.push({
-        path: `${basePath}.steps`,
-        code: 'case_empty_assertion',
-        message: `用例 ${caseId} 不含任何断言或观测动作`,
-      });
-    }
-
-    const expectedItems = Array.isArray(candidate.expected_items) ? candidate.expected_items : [];
-    if (expectedItems.length === 0) {
-      errors.push({
-        path: `${basePath}.expected_items`,
-        code: 'case_expected_item_without_source',
-        message: `用例 ${caseId} 缺少 expected_items`,
-      });
-    }
-    for (const item of expectedItems) {
-      if (!isExpectedItemSource(item.source)) {
-        errors.push({
-          path: `${basePath}.expected_items`,
-          code: 'case_expected_item_without_source',
-          message: `预期项缺少 source 或 ref：${String(item.id)}`,
-        });
-      }
-      const evidenceTypes = Array.isArray(item.evidence_type) ? item.evidence_type : [];
-      if (evidenceTypes.length === 0) {
-        errors.push({
-          path: `${basePath}.expected_items`,
-          code: 'case_static_invalid',
-          message: `预期项缺少 evidence_type：${String(item.id)}`,
-        });
-      } else if (item.criterion === 'machine' && !evidenceTypes.some((type) => type !== 'manual')) {
-        errors.push({
-          path: `${basePath}.expected_items`,
-          code: 'case_static_invalid',
-          message: `machine 预期项不能只依赖 manual 证据：${String(item.id)}`,
-        });
-      }
-      if (item.criterion === 'machine') {
-        const coveredBySteps = steps.some(
-          (step) => Array.isArray(step.covers) && step.covers.includes(item.id),
-        );
-        const coveredByItem = Array.isArray(item.step_ids) && item.step_ids.length > 0;
-        if (!coveredBySteps && !coveredByItem) {
-          errors.push({
-            path: `${basePath}.expected_items`,
-            code: 'case_expected_item_uncovered',
-            message: `machine 预期项未被任何断言/回读步骤覆盖：${String(item.id)}`,
-          });
-        }
-      }
-    }
-
-    if (isWriteCase(candidate)) {
-      if (!planAllowsWrite) {
-        errors.push({
-          path: `${basePath}.write`,
-          code: 'case_write_not_allowed',
-          message: `计划不含写阶段，不允许写用例：${caseId}`,
-        });
-      }
-      const cleanupSteps = Array.isArray(candidate.cleanup?.steps) ? candidate.cleanup.steps : [];
-      if (cleanupSteps.length === 0) {
-        errors.push({
-          path: `${basePath}.cleanup`,
-          code: 'case_static_invalid',
-          message: `写用例缺少清理/恢复步骤：${caseId}`,
-        });
-      }
-    }
-    if (capabilityTable) {
-      for (const capability of candidate.requires ?? []) {
-        if (!capabilityTable.has(capability)) {
-          errors.push({
-            path: `${basePath}.requires`,
-            code: 'case_capability_unknown',
-            message: `用例引用了未登记能力：${capability}`,
-          });
-        }
-      }
-    }
-  });
-  return { passed: errors.length === 0, errors };
+  return validateCasesStatic(cases, plan, options);
 }
 
 export interface VerdictGateOptions {

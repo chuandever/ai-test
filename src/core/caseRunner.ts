@@ -37,9 +37,17 @@ import type {
   AssertionResult,
   BlockedCategory,
   CaseCaptureSpec,
+  CaseCleanupV1,
   CaseDefinition,
+  CaseEvidencePlan,
+  CaseEvidenceType,
+  CaseMetadataV1,
   CaseMigrationInfo,
+  CasePreconditionV1,
+  CaseSourceV1,
   CaseStep,
+  CapabilityClaimV1,
+  ExpectedItemSource,
   CaptureInterfaceSpec,
   ConsoleEntry,
   DataPrecondition,
@@ -524,6 +532,105 @@ function parseReadback(value: unknown, errors: string[], stepId: string): Readba
 }
 
 const COVER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const CASE_EVIDENCE_TYPES = new Set(['dom', 'api', 'data', 'screenshot', 'file', 'manual']);
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseExpectedItemSource(
+  value: unknown,
+  errors: string[],
+  scope: string,
+): ExpectedItemSource | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecordValue(value)) {
+    errors.push(`${scope} 的 source 必须是对象`);
+    return undefined;
+  }
+  const kind = asString(value.kind);
+  const ref = asString(value.ref);
+  if (!kind || !ref) {
+    errors.push(`${scope} 的 source 需要非空的 kind 与 ref`);
+    return undefined;
+  }
+  return structuredClone(value) as unknown as ExpectedItemSource;
+}
+
+function parseEvidenceTypes(
+  value: unknown,
+  errors: string[],
+  scope: string,
+): CaseEvidenceType[] | undefined {
+  const list = parseIdList(value, 'evidence_type', errors, scope);
+  if (list === undefined) {
+    return undefined;
+  }
+  for (const item of list) {
+    if (!CASE_EVIDENCE_TYPES.has(item)) {
+      errors.push(`${scope} 的 evidence_type 含不支持的类型：${item}`);
+    }
+  }
+  return list as CaseEvidenceType[];
+}
+
+function parseOptionalObject(
+  value: unknown,
+  field: string,
+  errors: string[],
+  scope: string,
+): Record<string, unknown> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecordValue(value)) {
+    errors.push(`${scope} 的 ${field} 必须是对象`);
+    return undefined;
+  }
+  return structuredClone(value);
+}
+
+function parseOptionalObjectArray(
+  value: unknown,
+  field: string,
+  errors: string[],
+  scope: string,
+): Array<Record<string, unknown>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    errors.push(`${scope} 的 ${field} 必须是对象数组`);
+    return undefined;
+  }
+  const result: Array<Record<string, unknown>> = [];
+  value.forEach((item, index) => {
+    if (!isRecordValue(item)) {
+      errors.push(`${scope} 的 ${field}[${index}] 必须是对象`);
+      return;
+    }
+    result.push(structuredClone(item));
+  });
+  return result;
+}
+
+function parseCaseSource(
+  value: unknown,
+  errors: string[],
+): CaseSourceV1 | undefined {
+  const record = parseOptionalObject(value, 'source', errors, '用例');
+  if (!record) {
+    return undefined;
+  }
+  const kind = asString(record.kind);
+  if (!kind || !['generated', 'legacy_import', 'manual'].includes(kind)) {
+    errors.push('用例的 source.kind 只能是 generated、legacy_import 或 manual');
+    return undefined;
+  }
+  return record as unknown as CaseSourceV1;
+}
 
 function parseExpectedItems(value: unknown, errors: string[]): ExpectedItem[] | undefined {
   if (value === undefined) {
@@ -589,10 +696,23 @@ function parseExpectedItems(value: unknown, errors: string[]): ExpectedItem[] | 
       errors.push(`预期项 ${id} 是 machine，不应提供 manual_evidence`);
     }
     const stepIds = parseIdList(record.step_ids, 'step_ids', errors, `预期项 ${id}`);
+    const source = parseExpectedItemSource(record.source, errors, `预期项 ${id}`);
+    const evidenceType = parseEvidenceTypes(record.evidence_type, errors, `预期项 ${id}`);
+    const acceptanceCriterionIds = parseIdList(
+      record.acceptance_criterion_ids,
+      'acceptance_criterion_ids',
+      errors,
+      `预期项 ${id}`,
+    );
     items.push({
       id,
       description: description ?? '',
       criterion: criterion ?? 'machine',
+      ...(source ? { source } : {}),
+      ...(evidenceType !== undefined ? { evidence_type: evidenceType } : {}),
+      ...(acceptanceCriterionIds !== undefined
+        ? { acceptance_criterion_ids: acceptanceCriterionIds }
+        : {}),
       ...(manualEvidence ? { manual_evidence: manualEvidence } : {}),
       ...(stepIds && stepIds.length > 0 ? { step_ids: stepIds } : {}),
     });
@@ -876,6 +996,46 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
   }
   const requirementIds = parseIdList(record.requirement_ids, 'requirement_ids', errors, '用例');
   const knowledgeRefs = parseIdList(record.knowledge_refs, 'knowledge_refs', errors, '用例');
+  let planId: string | undefined;
+  if (record.plan_id !== undefined) {
+    planId = asString(record.plan_id);
+    if (!planId) {
+      errors.push('用例的 plan_id 必须是非空字符串');
+    }
+  }
+  const testPointIds = parseIdList(record.test_point_ids, 'test_point_ids', errors, '用例');
+  const riskRefs = parseIdList(record.risk_refs, 'risk_refs', errors, '用例');
+  const caseSource = parseCaseSource(record.source, errors);
+  const preconditions = parseOptionalObjectArray(
+    record.preconditions,
+    'preconditions',
+    errors,
+    '用例',
+  ) as unknown as CasePreconditionV1[] | undefined;
+  const capabilityClaims = parseOptionalObjectArray(
+    record.capability_claims,
+    'capability_claims',
+    errors,
+    '用例',
+  ) as unknown as CapabilityClaimV1[] | undefined;
+  const evidencePlan = parseOptionalObject(
+    record.evidence_plan,
+    'evidence_plan',
+    errors,
+    '用例',
+  ) as unknown as CaseEvidencePlan | undefined;
+  const cleanup = parseOptionalObject(
+    record.cleanup,
+    'cleanup',
+    errors,
+    '用例',
+  ) as unknown as CaseCleanupV1 | undefined;
+  const metadata = parseOptionalObject(
+    record.metadata,
+    'metadata',
+    errors,
+    '用例',
+  ) as unknown as CaseMetadataV1 | undefined;
   const readOnly = record.read_only;
   if (readOnly !== undefined && typeof readOnly !== 'boolean') {
     errors.push('read_only 必须是布尔值');
@@ -1404,6 +1564,15 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       ...(requires && requires.length > 0 ? { requires } : {}),
       ...(requirementIds && requirementIds.length > 0 ? { requirement_ids: requirementIds } : {}),
       ...(knowledgeRefs && knowledgeRefs.length > 0 ? { knowledge_refs: knowledgeRefs } : {}),
+      ...(planId ? { plan_id: planId } : {}),
+      ...(testPointIds !== undefined ? { test_point_ids: testPointIds } : {}),
+      ...(riskRefs !== undefined ? { risk_refs: riskRefs } : {}),
+      ...(caseSource ? { source: caseSource } : {}),
+      ...(preconditions !== undefined ? { preconditions } : {}),
+      ...(capabilityClaims !== undefined ? { capability_claims: capabilityClaims } : {}),
+      ...(evidencePlan !== undefined ? { evidence_plan: evidencePlan } : {}),
+      ...(cleanup !== undefined ? { cleanup } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
       ...(expectedItems && expectedItems.length > 0 ? { expected_items: expectedItems } : {}),
       ...(dataPreconditions && dataPreconditions.length > 0
         ? { data_preconditions: dataPreconditions }

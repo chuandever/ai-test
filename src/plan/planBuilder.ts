@@ -1,0 +1,469 @@
+import { buildBrainRequest, type BuildBrainRequestInput } from '../brain/contextBuilder.js';
+import { SCHEMA_IDS } from '../contracts/constants.js';
+import { canonicalJson, loadSchema, sha256Hex, shortHash8 } from '../contracts/loader.js';
+import type {
+  ConfigV1,
+  Gap,
+  InputBundle,
+  QuestionV1,
+  SystemModel,
+  TestPlan,
+  TestPoint,
+} from '../contracts/types.js';
+import { buildCapabilityTable, capabilityAvailability, type CapabilityTableView } from './capability.js';
+import { isExcludedTestPoint } from './coverage.js';
+import {
+  DEFAULT_HIGH_RISK_THRESHOLD,
+  RISK_FORMULA,
+  buildCoverageTargets,
+  collectModelRisks,
+  highRiskPoints,
+  mergeCoverageTargets,
+  normalizeScope,
+  priorityForRisk,
+} from './risk.js';
+
+type JsonRecord = Record<string, unknown>;
+
+const PHASES = ['readonly', 'write_sandbox', 'api_data', 'visual_a11y'] as const;
+type StrategyPhase = (typeof PHASES)[number];
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function isIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value));
+}
+
+function cloneRecord(value: unknown): JsonRecord {
+  return isRecord(value) ? (structuredClone(value) as JsonRecord) : {};
+}
+
+function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const base = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.min(max, Math.max(min, base));
+}
+
+function capNumber(value: unknown, fallback: number, max: number): number {
+  const base = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.min(max, Math.max(0, Math.floor(base)));
+}
+
+function capDecimal(value: unknown, fallback: number, max: number): number {
+  const base = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.min(max, Math.max(0, base));
+}
+
+export interface PlanBuildContext {
+  bundle: InputBundle;
+  model: SystemModel;
+  taskId: string;
+  config: ConfigV1;
+  now: Date;
+  capabilityTable?: CapabilityTableView;
+}
+
+export interface NormalizePlanOptions extends PlanBuildContext {
+  topQuestions?: readonly QuestionV1[];
+  topGaps?: readonly Gap[];
+}
+
+/** 构造 Brain plan 输出 Schema：TestPlan + questions + gaps。 */
+export function buildPlanOutputSchema(): { schema_id: string; json_schema: Record<string, unknown> } {
+  const planSchema = loadSchema('test-plan');
+  const modelSchema = loadSchema('system-model');
+  const planDefs = isRecord(planSchema.$defs) ? planSchema.$defs : {};
+  const modelDefs = isRecord(modelSchema.$defs) ? modelSchema.$defs : {};
+  return {
+    schema_id: `${SCHEMA_IDS.brainResponse}#plan`,
+    json_schema: {
+      type: 'object',
+      required: ['test_plan', 'questions', 'gaps'],
+      properties: {
+        test_plan: {
+          type: 'object',
+          required: Array.isArray(planSchema.required) ? planSchema.required : [],
+          properties: isRecord(planSchema.properties) ? planSchema.properties : {},
+        },
+        questions: { type: 'array', items: { $ref: '#/$defs/question' } },
+        gaps: { type: 'array', items: { $ref: '#/$defs/gap' } },
+      },
+      $defs: {
+        ...planDefs,
+        ...(isRecord(modelDefs.gap) ? { gap: modelDefs.gap } : {}),
+      },
+    },
+  };
+}
+
+/** 组装 Brain plan 上下文：系统模型、任务目标、验收标准、预算上限、能力表与风险摘要。 */
+export function buildPlanContext(context: PlanBuildContext): Record<string, unknown> {
+  const capabilityTable = context.capabilityTable ?? buildCapabilityTable(context.bundle);
+  const risks = collectModelRisks(context.model);
+  const acceptanceCriteria = context.bundle.task?.acceptance_criteria ?? [];
+  const highRisk = highRiskPoints(risks);
+  const budgetMax = context.config.brain.budget;
+  const orchestratorBudget = context.config.orchestrator.budgets;
+  return {
+    objective: '基于系统模型产出风险驱动的测试计划',
+    task_goal: context.bundle.task?.goal ?? '',
+    scope: context.bundle.task?.scope ?? { in_scope: [], out_of_scope: [] },
+    acceptance_criteria: acceptanceCriteria,
+    budgets: {
+      brain_calls: budgetMax.max_calls_per_task,
+      tokens: budgetMax.max_tokens_per_task,
+      cost_usd: budgetMax.max_cost_usd_per_task,
+      seconds: orchestratorBudget.max_seconds_per_task,
+      pages: orchestratorBudget.max_pages,
+      writes: orchestratorBudget.max_writes,
+      cases: orchestratorBudget.max_cases,
+      retries_per_step: context.config.orchestrator.retry.step_retries,
+    },
+    capability_table: capabilityTable.entries,
+    coverage_targets: buildCoverageTargets(acceptanceCriteria),
+    risk_scale: '1..5',
+    risk_formula: RISK_FORMULA,
+    high_risk_threshold: DEFAULT_HIGH_RISK_THRESHOLD,
+    risk_points: risks,
+    high_risk_points: highRisk,
+    system_model: context.model,
+    ...(context.bundle.project?.name ? { system_name: context.bundle.project.name } : {}),
+    task_id: context.taskId,
+    language: context.bundle.task?.delivery?.language ?? context.bundle.project?.language ?? 'zh-CN',
+  };
+}
+
+export function buildPlanRequest(input: NormalizePlanOptions, options: { promptVersion?: string } = {}): ReturnType<typeof buildBrainRequest> {
+  const context = buildPlanContext(input);
+  const output = buildPlanOutputSchema();
+  const requestInput: BuildBrainRequestInput = {
+    task: 'plan',
+    context,
+    output,
+    prompt_version: options.promptVersion ?? input.config.brain.prompt_version ?? 'brain.v1',
+    language: input.bundle.task?.delivery?.language ?? input.bundle.project?.language ?? 'zh-CN',
+    metadata: { correlation_id: input.taskId },
+    now: input.now,
+    seed: `${input.taskId}:plan`,
+  };
+  return buildBrainRequest(requestInput);
+}
+
+function normalizeStrategyPhases(
+  raw: unknown,
+  points: readonly TestPoint[],
+): TestPlan['strategy']['phases'] {
+  const order: StrategyPhase[] = [];
+  const idsByPhase = new Map<StrategyPhase, string[]>();
+  const seen = new Set<string>();
+  const excludedIds = new Set(
+    points.filter((point) => isExcludedTestPoint(point)).map((point) => point.test_point_id),
+  );
+  const add = (phase: StrategyPhase, pointId: string): void => {
+    if (seen.has(pointId) || excludedIds.has(pointId)) {
+      return;
+    }
+    if (!idsByPhase.has(phase)) {
+      order.push(phase);
+      idsByPhase.set(phase, []);
+    }
+    idsByPhase.get(phase)!.push(pointId);
+    seen.add(pointId);
+  };
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (!isRecord(entry) || typeof entry.phase !== 'string') {
+        continue;
+      }
+      if (!(PHASES as readonly string[]).includes(entry.phase)) {
+        continue;
+      }
+      for (const pointId of asStringArray(entry.test_point_ids)) {
+        add(entry.phase as StrategyPhase, pointId);
+      }
+    }
+  }
+  const pointIds = new Set(points.map((point) => point.test_point_id));
+  for (const phase of order) {
+    idsByPhase.set(
+      phase,
+      (idsByPhase.get(phase) ?? []).filter((pointId) => pointIds.has(pointId)),
+    );
+  }
+  for (const point of points) {
+    if (seen.has(point.test_point_id) || isExcludedTestPoint(point)) {
+      continue;
+    }
+    const phase: StrategyPhase = point.needs_write === true ? 'write_sandbox' : 'readonly';
+    if (!idsByPhase.has(phase)) {
+      order.push(phase);
+      idsByPhase.set(phase, []);
+    }
+    idsByPhase.get(phase)!.push(point.test_point_id);
+    seen.add(point.test_point_id);
+  }
+  return order
+    .map((phase) => ({ phase, test_point_ids: idsByPhase.get(phase) ?? [] }))
+    .filter((entry) => entry.test_point_ids.length > 0);
+}
+
+function normalizeCapabilityPlan(
+  raw: unknown,
+  points: readonly TestPoint[],
+): TestPlan['capability_plan'] {
+  const entries = new Map<string, JsonRecord>();
+  const rawRequired = isRecord(raw) && Array.isArray(raw.required) ? raw.required : [];
+  for (const entry of rawRequired) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const capability = asString(entry.capability);
+    if (!capability) {
+      continue;
+    }
+    const pointIds = new Set(asStringArray(entry.test_point_ids));
+    entries.set(capability, {
+      ...entry,
+      capability,
+      test_point_ids: [...pointIds],
+      fallback:
+        entry.fallback === 'blocked' || entry.fallback === 'manual' || entry.fallback === 'skip'
+          ? entry.fallback
+          : 'blocked',
+    });
+  }
+  for (const point of points) {
+    for (const capability of point.capability_requirements ?? []) {
+      if (typeof capability !== 'string' || capability.length === 0) {
+        continue;
+      }
+      if (!entries.has(capability)) {
+        entries.set(capability, {
+          capability,
+          fallback: 'blocked',
+          test_point_ids: [],
+        });
+      }
+      const entry = entries.get(capability)!;
+      const pointIds = new Set(asStringArray(entry.test_point_ids));
+      pointIds.add(point.test_point_id);
+      entry.test_point_ids = [...pointIds];
+    }
+  }
+  const required = [...entries.values()].map((entry) => {
+    const truth = capabilityAvailability(String(entry.capability));
+    return {
+      capability: String(entry.capability),
+      available: truth !== undefined ? truth : entry.available === true,
+      fallback: entry.fallback,
+      test_point_ids: asStringArray(entry.test_point_ids),
+    };
+  });
+  return { required };
+}
+
+function normalizeBudgets(raw: unknown, config: ConfigV1): JsonRecord {
+  const record = isRecord(raw) ? raw : {};
+  const brain = config.brain.budget;
+  const orchestrator = config.orchestrator.budgets;
+  const retryMax = Math.max(0, config.orchestrator.retry.step_retries);
+  return {
+    brain_calls: capNumber(record.brain_calls, brain.max_calls_per_task, brain.max_calls_per_task),
+    tokens: capNumber(record.tokens, brain.max_tokens_per_task, brain.max_tokens_per_task),
+    cost_usd: capDecimal(record.cost_usd, brain.max_cost_usd_per_task, brain.max_cost_usd_per_task),
+    seconds: capNumber(record.seconds, orchestrator.max_seconds_per_task, orchestrator.max_seconds_per_task),
+    pages: capNumber(record.pages, orchestrator.max_pages, orchestrator.max_pages),
+    writes: capNumber(record.writes, 0, orchestrator.max_writes),
+    cases: capNumber(record.cases, orchestrator.max_cases, orchestrator.max_cases),
+    retries_per_step: capNumber(record.retries_per_step, retryMax, retryMax),
+  };
+}
+
+function normalizeGates(
+  raw: unknown,
+  config: ConfigV1,
+  autonomy: 'L1' | 'L2' | 'L3',
+  hasWritePoint: boolean,
+): JsonRecord {
+  const record = isRecord(raw) ? raw : {};
+  const policy = isRecord(record.evidence_policy) ? record.evidence_policy : {};
+  const defaults = config.orchestrator.gates;
+  return {
+    require_human_confirmation:
+      typeof record.require_human_confirmation === 'boolean'
+        ? record.require_human_confirmation
+        : autonomy !== 'L3',
+    require_write_authorization:
+      typeof record.require_write_authorization === 'boolean'
+        ? record.require_write_authorization
+        : autonomy === 'L1' || hasWritePoint || autonomy === 'L2',
+    evidence_policy: {
+      expected_source_coverage: clampNumber(
+        policy.expected_source_coverage,
+        defaults.expected_source_coverage,
+        0,
+        1,
+      ),
+      expected_coverage: clampNumber(policy.expected_coverage, defaults.expected_coverage, 0, 1),
+      evidence_completeness: clampNumber(
+        policy.evidence_completeness,
+        defaults.evidence_completeness,
+        0,
+        1,
+      ),
+      allow_manual_evidence:
+        typeof policy.allow_manual_evidence === 'boolean' ? policy.allow_manual_evidence : false,
+    },
+  };
+}
+
+function mergeSources(raw: unknown, model: SystemModel): TestPlan['sources'] {
+  const merged: TestPlan['sources'] = [];
+  const seen = new Set<string>();
+  const push = (item: unknown): void => {
+    if (!isRecord(item) || typeof item.ref_id !== 'string' || item.ref_id.length === 0) {
+      return;
+    }
+    if (seen.has(item.ref_id)) {
+      return;
+    }
+    seen.add(item.ref_id);
+    merged.push(structuredClone(item) as unknown as TestPlan['sources'][number]);
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      push(item);
+    }
+  }
+  if (Array.isArray(model.sources)) {
+    for (const item of model.sources) {
+      push(item);
+    }
+  }
+  return merged;
+}
+
+function mergeQuestions(
+  planQuestions: unknown,
+  topQuestions: readonly QuestionV1[] | undefined,
+): QuestionV1[] {
+  const merged: QuestionV1[] = [];
+  const seen = new Set<string>();
+  const push = (item: unknown): void => {
+    if (!isRecord(item)) {
+      return;
+    }
+    const key = typeof item.question_id === 'string' ? item.question_id : canonicalJson(item);
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    merged.push(structuredClone(item) as unknown as QuestionV1);
+  };
+  if (Array.isArray(planQuestions)) {
+    for (const item of planQuestions) {
+      push(item);
+    }
+  }
+  for (const item of topQuestions ?? []) {
+    push(item);
+  }
+  return merged;
+}
+
+export function normalizeTestPoints(raw: unknown): TestPoint[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .filter(isRecord)
+    .map((item) => structuredClone(item) as unknown as TestPoint);
+}
+
+/**
+ * 把 Brain 返回的计划补齐为完整 TestPlan：绑定任务/模型、补覆盖目标与阶段归属、
+ * 预算按配置上限收敛、能力计划对齐能力表，保留 Brain 给出的测试点与问题。
+ */
+export function normalizeTestPlan(raw: unknown, options: NormalizePlanOptions): TestPlan {
+  const record = cloneRecord(raw);
+  const { bundle, model, taskId, config, now } = options;
+  const testPoints = normalizeTestPoints(record.test_points);
+  const acceptanceCriteria = bundle.task?.acceptance_criteria ?? [];
+  const autonomy: 'L1' | 'L2' | 'L3' =
+    bundle.task?.autonomy_level === 'L1' ||
+    bundle.task?.autonomy_level === 'L2' ||
+    bundle.task?.autonomy_level === 'L3'
+      ? bundle.task.autonomy_level
+      : 'L1';
+  const hasWritePoint = testPoints.some((point) => point.needs_write === true);
+  const rawPlanId = asString(record.plan_id);
+  const planId =
+    rawPlanId && /^plan-[A-Za-z0-9._-]+$/.test(rawPlanId)
+      ? rawPlanId
+      : `plan-${shortHash8(canonicalJson({ task_id: taskId, test_points: testPoints }))}`;
+  const rawStrategy = isRecord(record.strategy) ? record.strategy : {};
+  const thresholdRaw = rawStrategy.high_risk_threshold;
+  const highRiskThreshold =
+    typeof thresholdRaw === 'number' && Number.isFinite(thresholdRaw)
+      ? Math.min(25, Math.max(1, Math.round(thresholdRaw)))
+      : DEFAULT_HIGH_RISK_THRESHOLD;
+  const rawDataPlan = isRecord(record.data_plan) ? record.data_plan : {};
+  const datasets = Array.isArray(rawDataPlan.datasets)
+    ? rawDataPlan.datasets.filter(isRecord).map((item) => structuredClone(item))
+    : [];
+  const accounts = Array.isArray(rawDataPlan.accounts)
+    ? rawDataPlan.accounts.filter(isRecord).map((item) => structuredClone(item))
+    : [];
+  const unknowns = Array.isArray(record.unknowns)
+    ? record.unknowns.filter(isRecord).map((item) => structuredClone(item))
+    : [];
+  const questions = mergeQuestions(record.questions, options.topQuestions);
+
+  const plan: TestPlan = {
+    schema: 'aitest/test-plan@1',
+    plan_id: planId,
+    task_id: taskId,
+    system_model_id: model.model_id,
+    model_hash: `sha256:${sha256Hex(canonicalJson(model))}`,
+    version:
+      typeof record.version === 'number' && Number.isInteger(record.version) && record.version >= 1
+        ? record.version
+        : 1,
+    created_at: isIsoTimestamp(record.created_at) ? record.created_at : now.toISOString(),
+    objective: asString(record.objective) ?? (bundle.task?.goal || '测试计划'),
+    scope: normalizeScope(record.scope, bundle.task?.scope),
+    strategy: {
+      risk_formula: asString(rawStrategy.risk_formula) ?? RISK_FORMULA,
+      scale: '1-5',
+      high_risk_threshold: highRiskThreshold,
+      autonomy_level: autonomy,
+      phases: normalizeStrategyPhases(rawStrategy.phases, testPoints),
+    },
+    coverage_targets: mergeCoverageTargets(record.coverage_targets, acceptanceCriteria),
+    test_points: testPoints,
+    data_plan: { ...rawDataPlan, datasets, accounts },
+    capability_plan: normalizeCapabilityPlan(record.capability_plan, testPoints),
+    budgets: normalizeBudgets(record.budgets, config),
+    gates: normalizeGates(record.gates, config, autonomy, hasWritePoint),
+    unknowns: unknowns as unknown as TestPlan['unknowns'],
+    questions,
+    sources: mergeSources(record.sources, model),
+  };
+  return plan;
+}
+
+export function severityPriority(score: number): 'P0' | 'P1' | 'P2' {
+  return priorityForRisk(score);
+}

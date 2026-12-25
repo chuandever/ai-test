@@ -382,6 +382,7 @@ describe('orchestrator/gates G4 CaseStaticGate', () => {
     expect(writeGate.errors.some((e) => e.code === 'case_static_invalid')).toBe(true);
 
     const planWithWrite = structuredClone(EXAMPLE_PLAN);
+    planWithWrite.test_points[0]!.needs_write = true;
     planWithWrite.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
     const writeNoCleanup = evaluateCaseStaticGate([writeCase as unknown as TestCaseV1], planWithWrite);
     expect(writeNoCleanup.errors.some((e) => e.code === 'case_write_not_allowed')).toBe(false);

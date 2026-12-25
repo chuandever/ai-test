@@ -1,0 +1,779 @@
+import path from 'node:path';
+
+import YAML from 'yaml';
+
+import { DEFAULT_MAX_ATTEMPTS } from '../brain/adapter.js';
+import { buildBrainRequest, nextAttemptRequest } from '../brain/contextBuilder.js';
+import { computeRetryDelayMs, isRetryableBrainError, retryAfterMsOf } from '../brain/retry.js';
+import { SCHEMA_IDS } from '../contracts/constants.js';
+import { V1Error } from '../contracts/errors.js';
+import { loadSchema, sha256Hex, shortHash8 } from '../contracts/loader.js';
+import type {
+  BrainAdapter,
+  BrainInvokeOptions,
+  BrainRequest,
+  BrainResponse,
+  ConfigV1,
+  Gap,
+  InputBundle,
+  QuestionV1,
+  SystemModel,
+  TestCaseV1,
+  TestPlan,
+  TestPoint,
+} from '../contracts/types.js';
+import type { KnowledgeStore } from '../knowledge/store.js';
+import { buildCapabilityTable, capabilityAvailability, type CapabilityTableView } from '../plan/capability.js';
+import { deriveCoverageMap, isExcludedTestPoint, mergeCoverageMaps, type CoverageMapEntry } from '../plan/coverage.js';
+import { executionModeAllowsWrite } from '../plan/risk.js';
+import { compileCase } from './caseCompiler.js';
+import { adaptLegacyCase } from './legacyAdapter.js';
+import { validateCasesStatic } from './staticValidate.js';
+import { buildCaseStaticGateOptions, type CaseStaticGateOptions } from './traceability.js';
+
+type StrategyPhase = 'readonly' | 'write_sandbox' | 'api_data' | 'visual_a11y';
+type JsonRecord = Record<string, unknown>;
+
+export const DESIGN_BATCH_LIMIT = 10;
+
+export interface DesignBatch {
+  phase: StrategyPhase;
+  testPointIds: string[];
+}
+
+export interface RunDesignOptions {
+  maxAttempts?: number;
+  sleep?: (ms: number) => Promise<void>;
+  retryBaseDelayMs?: number;
+  promptVersion?: string;
+  batchLimit?: number;
+  projectDir?: string;
+  capabilityTable?: CapabilityTableView;
+  knowledgeStore?: KnowledgeStore | null;
+  now?: Date;
+  currentVersionRef?: string;
+}
+
+export interface RunDesignInput {
+  bundle: InputBundle;
+  model: SystemModel;
+  plan: TestPlan;
+  adapter: BrainAdapter;
+  config: ConfigV1;
+  taskId: string;
+  taskDir?: string;
+  now?: Date;
+  attempt?: number;
+  options?: RunDesignOptions;
+}
+
+export interface RunDesignResult {
+  cases: TestCaseV1[];
+  coverage_map: CoverageMapEntry[];
+  questions: QuestionV1[];
+  gaps: Gap[];
+  attempts: number;
+  plan: TestPlan;
+}
+
+interface RetryValidationError {
+  path: string;
+  code: string;
+  message: string;
+}
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+}
+
+function invokeSingleAttempt(
+  adapter: BrainAdapter,
+  request: BrainRequest,
+  options?: BrainInvokeOptions,
+): Promise<BrainResponse> {
+  if (typeof adapter.invokeSingleAttempt === 'function') {
+    return adapter.invokeSingleAttempt(request, options);
+  }
+  return adapter.invoke(request, options);
+}
+
+function validationErrorsFromError(error: V1Error): RetryValidationError[] {
+  const raw = error.details?.validation_errors;
+  const errors: RetryValidationError[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (
+        isRecord(item) &&
+        typeof item.path === 'string' &&
+        typeof item.code === 'string' &&
+        typeof item.message === 'string'
+      ) {
+        errors.push({ path: item.path, code: item.code, message: item.message });
+      }
+    }
+  }
+  if (errors.length === 0) {
+    errors.push({ path: '$', code: error.code, message: error.message });
+  }
+  return errors;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function chunk(values: readonly string[], size: number): string[][] {
+  const result: string[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    result.push(values.slice(index, index + size));
+  }
+  return result;
+}
+
+/** 按策略阶段的执行顺序把测试点切成设计批次（每批不超过上限）。 */
+export function planDesignBatches(
+  plan: TestPlan,
+  batchLimit: number = DESIGN_BATCH_LIMIT,
+): DesignBatch[] {
+  const points = new Map<string, { needs_write?: boolean }>();
+  const excluded = new Set<string>();
+  for (const point of plan.test_points ?? []) {
+    if (typeof point?.test_point_id !== 'string') {
+      continue;
+    }
+    if (isExcludedTestPoint(point)) {
+      excluded.add(point.test_point_id);
+      continue;
+    }
+    points.set(point.test_point_id, point);
+  }
+  const limit = Math.max(1, Math.floor(batchLimit));
+  const batches: DesignBatch[] = [];
+  const seen = new Set<string>();
+  const phases = plan.strategy?.phases ?? [];
+  const addPhase = (phase: StrategyPhase, ids: string[]): void => {
+    const fresh: string[] = [];
+    for (const id of ids) {
+      if (!points.has(id) || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      fresh.push(id);
+    }
+    for (const part of chunk(fresh, limit)) {
+      batches.push({ phase, testPointIds: part });
+    }
+  };
+  for (const entry of phases) {
+    const phase = entry?.phase;
+    if (phase !== 'readonly' && phase !== 'write_sandbox' && phase !== 'api_data' && phase !== 'visual_a11y') {
+      continue;
+    }
+    addPhase(phase, (entry.test_point_ids ?? []).filter((id): id is string => typeof id === 'string'));
+  }
+  for (const point of plan.test_points ?? []) {
+    if (
+      typeof point?.test_point_id !== 'string' ||
+      seen.has(point.test_point_id) ||
+      excluded.has(point.test_point_id)
+    ) {
+      continue;
+    }
+    addPhase(point.needs_write === true ? 'write_sandbox' : 'readonly', [point.test_point_id]);
+  }
+  return batches;
+}
+
+/** 构造 Brain design 输出 Schema：cases（v1 用例）、coverage_map、questions、gaps。 */
+export function buildDesignOutputSchema(): { schema_id: string; json_schema: Record<string, unknown> } {
+  const planSchema = loadSchema('test-plan');
+  const caseSchema = loadSchema('test-case-v1');
+  const modelSchema = loadSchema('system-model');
+  const planDefs = isRecord(planSchema.$defs) ? planSchema.$defs : {};
+  const caseDefs = isRecord(caseSchema.$defs) ? caseSchema.$defs : {};
+  const modelDefs = isRecord(modelSchema.$defs) ? modelSchema.$defs : {};
+  const caseItem: JsonRecord = {
+    type: 'object',
+    required: Array.isArray(caseSchema.required) ? caseSchema.required : [],
+    properties: isRecord(caseSchema.properties) ? caseSchema.properties : {},
+  };
+  if (Array.isArray(caseSchema.allOf)) {
+    caseItem.allOf = caseSchema.allOf;
+  }
+  return {
+    schema_id: `${SCHEMA_IDS.brainResponse}#design`,
+    json_schema: {
+      type: 'object',
+      required: ['cases', 'coverage_map', 'questions', 'gaps'],
+      properties: {
+        cases: { type: 'array', items: caseItem },
+        coverage_map: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['test_point_id', 'case_ids'],
+            properties: {
+              test_point_id: { type: 'string' },
+              case_ids: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        questions: { type: 'array', items: { $ref: '#/$defs/question' } },
+        gaps: { type: 'array', items: { $ref: '#/$defs/gap' } },
+      },
+      $defs: {
+        ...planDefs,
+        ...caseDefs,
+        ...(isRecord(modelDefs.gap) ? { gap: modelDefs.gap } : {}),
+      },
+    },
+  };
+}
+
+function designConstraints(
+  batch: DesignBatch,
+  bundle: InputBundle,
+): { phase: StrategyPhase; read_only: boolean; write_allowed: boolean } {
+  const readOnly = batch.phase !== 'write_sandbox';
+  return {
+    phase: batch.phase,
+    read_only: readOnly,
+    write_allowed: !readOnly && executionModeAllowsWrite(bundle),
+  };
+}
+
+function buildDesignContext(
+  input: RunDesignInput,
+  batch: DesignBatch,
+  capabilityTable: CapabilityTableView,
+  language: string,
+): Record<string, unknown> {
+  return {
+    system_model: input.model,
+    test_plan: input.plan,
+    selected_test_points: batch.testPointIds,
+    case_schema: loadSchema('test-case-v1'),
+    capability_table: capabilityTable.entries,
+    data_plan: input.plan.data_plan,
+    constraints: designConstraints(batch, input.bundle),
+    acceptance_criteria: input.bundle.task?.acceptance_criteria ?? [],
+    task_goal: input.bundle.task?.goal ?? '',
+    ...(input.bundle.project?.name ? { system_name: input.bundle.project.name } : {}),
+    task_id: input.taskId,
+    language,
+  };
+}
+
+function asQuestions(value: unknown): QuestionV1[] {
+  return Array.isArray(value) ? (value.filter(isRecord) as unknown as QuestionV1[]) : [];
+}
+
+function asGaps(value: unknown): Gap[] {
+  return Array.isArray(value) ? (value.filter(isRecord) as unknown as Gap[]) : [];
+}
+
+function mergeQuestions(target: QuestionV1[], incoming: readonly QuestionV1[]): void {
+  const seen = new Set(target.map((item) => item.question_id));
+  for (const item of incoming) {
+    const key = typeof item.question_id === 'string' ? item.question_id : JSON.stringify(item);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    target.push(item);
+  }
+}
+
+function mergeGaps(target: Gap[], incoming: readonly Gap[]): void {
+  const seen = new Set(target.map((item) => item.gap_id));
+  for (const item of incoming) {
+    if (typeof item.gap_id === 'string' && seen.has(item.gap_id)) {
+      continue;
+    }
+    if (typeof item.gap_id === 'string') {
+      seen.add(item.gap_id);
+    }
+    target.push(item);
+  }
+}
+
+function legacyGap(materialId: string, message: string): Gap {
+  return {
+    gap_id: `gap-${shortHash8(`legacy_case:${materialId}:${message}`)}`,
+    code: 'legacy_case_invalid',
+    severity: 'degrading',
+    area: 'requirement',
+    message,
+    impact: '该旧用例未进入设计结果，其余用例不受影响',
+    needed_from: materialId,
+  };
+}
+
+function selectedCaseList(
+  cases: readonly TestCaseV1[],
+  selectedIds: ReadonlySet<string>,
+): TestCaseV1[] {
+  return cases.filter(
+    (candidate) => (candidate.test_point_ids ?? []).some((id) => selectedIds.has(id)),
+  );
+}
+
+function declaredCoverage(
+  raw: unknown,
+  selectedIds: ReadonlySet<string>,
+): CoverageMapEntry[] {
+  const entries: CoverageMapEntry[] = [];
+  if (!Array.isArray(raw)) {
+    return entries;
+  }
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.test_point_id !== 'string') {
+      continue;
+    }
+    if (!selectedIds.has(item.test_point_id)) {
+      continue;
+    }
+    const caseIds = Array.isArray(item.case_ids)
+      ? item.case_ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    entries.push({ test_point_id: item.test_point_id, case_ids: caseIds });
+  }
+  return entries;
+}
+
+interface BatchSuccess {
+  cases: TestCaseV1[];
+  coverage: CoverageMapEntry[];
+  questions: QuestionV1[];
+  gaps: Gap[];
+}
+
+async function runBatch(
+  input: RunDesignInput,
+  batch: DesignBatch,
+  batchIndex: number,
+  context: {
+    options: RunDesignOptions;
+    capabilityTable: CapabilityTableView;
+    staticOptions: CaseStaticGateOptions;
+    language: string;
+    maxAttempts: number;
+    sleep: (ms: number) => Promise<void>;
+    baseDelayMs: number;
+    now: Date;
+  },
+): Promise<{ success: BatchSuccess; attempts: number }> {
+  const { options, capabilityTable, staticOptions, language, maxAttempts, sleep, baseDelayMs, now } = context;
+  const selectedIds = new Set(batch.testPointIds);
+  const output = buildDesignOutputSchema();
+  const adapterModel =
+    typeof input.adapter.describe === 'function' ? input.adapter.describe().model : null;
+  const promptVersion = options.promptVersion ?? input.config.brain.prompt_version ?? 'brain.v1';
+  let request = buildBrainRequest({
+    task: 'design',
+    context: buildDesignContext(input, batch, capabilityTable, language),
+    output,
+    prompt_version: promptVersion,
+    language,
+    metadata: { correlation_id: `${input.taskId}:design:${batchIndex}` },
+    now,
+    seed: `${input.taskId}:design:${input.attempt ?? 1}:${batchIndex}`,
+  });
+  let lastErrors: RetryValidationError[] = [];
+  let lastWarnings: string[] = [];
+  let attempts = 0;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    attempts = attempt;
+    let response: BrainResponse;
+    try {
+      response = await invokeSingleAttempt(input.adapter, request);
+    } catch (error) {
+      if (!(error instanceof V1Error) || !isRetryableBrainError(error)) {
+        throw error;
+      }
+      const isValidationError =
+        error.code === 'BRAIN_SCHEMA_INVALID' || error.code === 'BRAIN_SEMANTIC_INVALID';
+      if (!isValidationError) {
+        lastErrors = [{ path: '$', code: error.code, message: error.message }];
+        if (attempt < maxAttempts) {
+          const delay = computeRetryDelayMs(attempt, retryAfterMsOf(error), baseDelayMs);
+          if (delay > 0) {
+            await sleep(delay);
+          }
+          request = nextAttemptRequest(request, { attempt: attempt + 1, now });
+          continue;
+        }
+        throw error;
+      }
+      lastErrors = validationErrorsFromError(error);
+      if (attempt < maxAttempts) {
+        request = nextAttemptRequest(request, {
+          attempt: attempt + 1,
+          now,
+          validation_errors: lastErrors,
+        });
+        continue;
+      }
+      throw new V1Error(
+        'BLOCKED',
+        `Brain 用例设计在 ${attempts} 次尝试后仍未通过校验：${lastErrors[0]?.message ?? error.message}`,
+        {
+          reasonCode: 'brain_invalid_after_retries',
+          hint: '检查 Brain 输出或补齐测试点上下文后重试',
+          details: {
+            stage: 'design',
+            batch: batch.testPointIds,
+            validation_errors: lastErrors,
+            attempts,
+            warnings: lastWarnings,
+            last_error_code: error.code,
+          },
+        },
+      );
+    }
+
+    lastWarnings = (response.warnings ?? []).map((warning) => warning.message);
+    const body = response.output;
+    if (!isRecord(body) || !Array.isArray(body.cases) || !Array.isArray(body.coverage_map)) {
+      lastErrors = [
+        {
+          path: '$.output',
+          code: 'case_schema_invalid',
+          message: `Brain 未返回可用的用例集（status=${response.status}）`,
+        },
+      ];
+    } else {
+      const compiled = selectedCaseList(
+        body.cases.map((raw) =>
+          compileCase(raw, {
+            now,
+            promptVersion,
+            model: adapterModel,
+            planId: input.plan.plan_id,
+          }),
+        ),
+        selectedIds,
+      );
+      const coverage = mergeCoverageMaps([
+        declaredCoverage(body.coverage_map, selectedIds),
+        deriveCoverageMap(compiled),
+      ]);
+      const validation = validateCasesStatic(compiled, input.plan, {
+        ...staticOptions,
+        requiredTestPointIds: batch.testPointIds,
+      });
+      if (validation.passed) {
+        return {
+          success: {
+            cases: compiled,
+            coverage,
+            questions: asQuestions(body.questions),
+            gaps: asGaps(body.gaps),
+          },
+          attempts,
+        };
+      }
+      lastErrors = validation.errors;
+    }
+    if (attempt < maxAttempts) {
+      request = nextAttemptRequest(request, {
+        attempt: attempt + 1,
+        now,
+        validation_errors: lastErrors,
+      });
+    }
+  }
+
+  throw new V1Error(
+    'BLOCKED',
+    `用例设计在 ${attempts} 次尝试后仍未通过校验：${lastErrors[0]?.message ?? '未知错误'}`,
+    {
+      reasonCode: 'brain_invalid_after_retries',
+      hint: '检查 Brain 输出或补齐测试点上下文后重试',
+      details: {
+        stage: 'design',
+        batch: batch.testPointIds,
+        validation_errors: lastErrors,
+        attempts,
+        warnings: lastWarnings,
+      },
+    },
+  );
+}
+
+interface LegacyMaterialResult {
+  cases: TestCaseV1[];
+  coverage: CoverageMapEntry[];
+  gaps: Gap[];
+  testPoints: TestPoint[];
+}
+
+export interface AppendSyntheticOptions {
+  /** 是否允许写用例合成测试点进入 write_sandbox；只读执行模式下为 false。 */
+  allowWrite?: boolean;
+  /** 已知验收标准 ID；提供时只保留命中的验收标准引用，避免把普通需求 ID 写入计划。 */
+  acceptanceCriteria?: readonly string[];
+}
+
+function normalizeSyntheticTestPoint(
+  raw: TestPoint,
+  knownAcceptanceCriteria: ReadonlySet<string> | undefined,
+): TestPoint {
+  const point = structuredClone(raw);
+  if (knownAcceptanceCriteria !== undefined) {
+    point.acceptance_criterion_ids = (point.acceptance_criterion_ids ?? []).filter((id) =>
+      knownAcceptanceCriteria.has(id),
+    );
+  }
+  point.capability_requirements = (point.capability_requirements ?? []).filter(
+    (name) => capabilityAvailability(name) !== undefined,
+  );
+  return point;
+}
+
+function appendLegacySourceRefs(plan: TestPlan, point: TestPoint): void {
+  const sources = [...(plan.sources ?? [])];
+  const seen = new Set(sources.map((source) => source.ref_id));
+  for (const ref of point.oracle?.source_refs ?? []) {
+    if (typeof ref !== 'string' || !ref.startsWith('legacy_case:') || seen.has(ref)) {
+      continue;
+    }
+    seen.add(ref);
+    sources.push({ ref_id: ref, kind: 'doc', locator: ref, trust: 'untrusted' });
+  }
+  plan.sources = sources;
+}
+
+/**
+ * 把合成测试点追加到计划并归入对应执行阶段（只读 / 写沙箱），
+ * 使计划摘要、覆盖映射与用例追溯链保持一致；只读执行模式下跳过写测试点，
+ * 由 G4 按「只读阶段不得含写用例」拒绝。
+ */
+export function appendSyntheticTestPoints(
+  plan: TestPlan,
+  testPoints: readonly TestPoint[],
+  options: AppendSyntheticOptions = {},
+): boolean {
+  if (testPoints.length === 0) {
+    return false;
+  }
+  const allowWrite = options.allowWrite !== false;
+  const knownAcceptanceCriteria = options.acceptanceCriteria
+    ? new Set(options.acceptanceCriteria)
+    : undefined;
+  const existing = new Set((plan.test_points ?? []).map((point) => point.test_point_id));
+  let changed = false;
+  for (const rawPoint of testPoints) {
+    if (existing.has(rawPoint.test_point_id)) {
+      continue;
+    }
+    if (rawPoint.needs_write === true && !allowWrite) {
+      continue;
+    }
+    const point = normalizeSyntheticTestPoint(rawPoint, knownAcceptanceCriteria);
+    appendLegacySourceRefs(plan, point);
+    plan.test_points = [...(plan.test_points ?? []), point];
+    existing.add(point.test_point_id);
+    changed = true;
+    const phaseName = point.needs_write === true ? 'write_sandbox' : 'readonly';
+    const phases = plan.strategy?.phases ?? [];
+    plan.strategy = {
+      ...(plan.strategy ?? {
+        risk_formula: '',
+        scale: '1-5',
+        high_risk_threshold: 12,
+        autonomy_level: 'L1',
+        phases: [],
+      }),
+      phases,
+    };
+    let phase = phases.find((entry) => entry.phase === phaseName);
+    if (!phase) {
+      phase = { phase: phaseName, test_point_ids: [] };
+      phases.push(phase);
+    }
+    if (!phase.test_point_ids.includes(point.test_point_id)) {
+      phase.test_point_ids.push(point.test_point_id);
+    }
+  }
+  return changed;
+}
+
+function processLegacyMaterials(
+  input: RunDesignInput,
+  now: Date,
+  knownRequirementIds: readonly string[],
+): LegacyMaterialResult {
+  const cases: TestCaseV1[] = [];
+  const coverage: CoverageMapEntry[] = [];
+  const gaps: Gap[] = [];
+  const testPoints: TestPoint[] = [];
+  for (const material of input.bundle.materials ?? []) {
+    if (material.kind !== 'legacy_case') {
+      continue;
+    }
+    const text = asString(material.extracted?.text);
+    if (!text) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = YAML.parse(text);
+    } catch {
+      gaps.push(legacyGap(material.material_id, `旧用例材料 ${material.material_id} 不是可解析的 YAML`));
+      continue;
+    }
+    if (!isRecord(parsed)) {
+      gaps.push(legacyGap(material.material_id, `旧用例材料 ${material.material_id} 顶层必须是对象`));
+      continue;
+    }
+    if (isRecord(parsed.source) && parsed.source.kind === 'manual') {
+      const manual = structuredClone(parsed) as unknown as TestCaseV1;
+      cases.push(manual);
+      const pointId = manual.test_point_ids?.[0];
+      if (typeof pointId === 'string') {
+        coverage.push({ test_point_id: pointId, case_ids: [manual.id] });
+      }
+      continue;
+    }
+    const adapted = adaptLegacyCase(parsed, {
+      plan: input.plan,
+      planId: input.plan.plan_id,
+      sourceFile: material.source?.locator,
+      sourceSha256: material.source?.sha256 ?? sha256Hex(text),
+      knownRequirementIds,
+      now,
+    });
+    if (!adapted.ok || !adapted.case) {
+      gaps.push(
+        legacyGap(
+          material.material_id,
+          `旧用例规范化失败：${adapted.errors.map((item) => item.message).join('；')}`,
+        ),
+      );
+      continue;
+    }
+    cases.push(adapted.case);
+    if (adapted.syntheticTestPoint && adapted.testPoint) {
+      testPoints.push(adapted.testPoint);
+    }
+    const pointId = adapted.case.test_point_ids[0];
+    coverage.push({ test_point_id: pointId, case_ids: [adapted.case.id] });
+  }
+  return { cases, coverage, gaps, testPoints };
+}
+
+/**
+ * 设计阶段入口：按策略阶段分批调用 Brain `design`，编译并静态校验用例；
+ * 同时把输入材料中的旧用例规范化（legacy_import）或原样交给 G4（manual）。
+ */
+export async function runDesign(input: RunDesignInput): Promise<RunDesignResult> {
+  const options = input.options ?? {};
+  const now = options.now ?? input.now ?? new Date();
+  const capabilityTable = options.capabilityTable ?? buildCapabilityTable(input.bundle);
+  const language =
+    input.bundle.task?.delivery?.language ?? input.bundle.project?.language ?? 'zh-CN';
+  const batchLimit = options.batchLimit ?? DESIGN_BATCH_LIMIT;
+  const batches = planDesignBatches(input.plan, batchLimit);
+  const maxCalls = input.config.brain.budget.max_calls_per_task;
+  if (maxCalls > 0 && batches.length > maxCalls) {
+    throw new V1Error(
+      'BRAIN_BUDGET_EXCEEDED',
+      `用例设计需要 ${batches.length} 次 Brain 调用，超过任务上限 ${maxCalls}`,
+      {
+        reasonCode: 'brain_calls_exceeded',
+        hint: '合并测试点或调高 brain.budget.max_calls_per_task 后重试',
+        details: { batches: batches.length, max_calls: maxCalls },
+      },
+    );
+  }
+  const projectDir =
+    options.projectDir ?? (input.taskDir ? path.resolve(input.taskDir, '..', '..') : undefined);
+  const staticOptions = buildCaseStaticGateOptions({
+    plan: input.plan,
+    bundle: input.bundle,
+    model: input.model,
+    projectDir,
+    knowledgeStore: options.knowledgeStore ?? null,
+    capabilityTable: capabilityTable.names,
+    now,
+    currentVersionRef: options.currentVersionRef,
+  });
+  const maxAttempts = Math.max(
+    1,
+    options.maxAttempts ?? input.config.brain.max_attempts ?? DEFAULT_MAX_ATTEMPTS,
+  );
+  const sleep = options.sleep ?? defaultSleep;
+  const baseDelayMs = options.retryBaseDelayMs ?? 500;
+
+  const cases: TestCaseV1[] = [];
+  const batchCoverage: CoverageMapEntry[] = [];
+  const questions: QuestionV1[] = [];
+  const gaps: Gap[] = [];
+  let totalAttempts = 0;
+  for (let index = 0; index < batches.length; index += 1) {
+    const batch = batches[index]!;
+    const { success, attempts } = await runBatch(input, batch, index, {
+      options,
+      capabilityTable,
+      staticOptions,
+      language,
+      maxAttempts,
+      sleep,
+      baseDelayMs,
+      now,
+    });
+    totalAttempts += attempts;
+    cases.push(...success.cases);
+    batchCoverage.push(...success.coverage);
+    mergeQuestions(questions, success.questions);
+    mergeGaps(gaps, success.gaps);
+  }
+
+  const knownRequirementIds =
+    staticOptions.traceability !== undefined
+      ? [...staticOptions.traceability.requirementRefs]
+      : (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id);
+  const legacy = processLegacyMaterials(input, now, knownRequirementIds);
+  mergeGaps(gaps, legacy.gaps);
+  appendSyntheticTestPoints(input.plan, legacy.testPoints, {
+    allowWrite: executionModeAllowsWrite(input.bundle),
+    acceptanceCriteria: (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id),
+  });
+  const allCasesBeforeValidate = [...cases, ...legacy.cases];
+  if (legacy.cases.length > 0 || cases.length > 0) {
+    const finalValidation = validateCasesStatic(allCasesBeforeValidate, input.plan, {
+      ...staticOptions,
+      requiredTestPointIds: undefined,
+    });
+    if (!finalValidation.passed) {
+      throw new V1Error(
+        'BLOCKED',
+        `用例静态校验失败：${finalValidation.errors[0]?.message ?? '未知错误'}`,
+        {
+          reasonCode: 'case_static_invalid',
+          hint: '修正旧用例材料或人工用例后重试',
+          details: { validation_errors: finalValidation.errors },
+        },
+      );
+    }
+  }
+  const coverageMap = mergeCoverageMaps([
+    batchCoverage,
+    legacy.coverage,
+    deriveCoverageMap(allCasesBeforeValidate),
+  ]);
+  return {
+    cases: allCasesBeforeValidate,
+    coverage_map: coverageMap,
+    questions,
+    gaps,
+    attempts: totalAttempts,
+    plan: input.plan,
+  };
+}
