@@ -146,7 +146,7 @@ node scripts/brain-smoke.mjs --out logs/brain-smoke/evidence.json
 - 指令扫描：内置规则（issue 编号、内网 IP、凭据形态、邮箱、URL）+ 14 个工作区产品/团队/通用性标记，命中 0 类；指令只含通用规则与输出协议，不含项目/团队/环境信息。
 - `understand`：通过；attempts=1；耗时 34773ms；usage input 30 / output 6694；输出顶层字段 `roles/pages/flows/fields/rules/risks/conflicts/unknowns`，schema 校验 0 错误。
 - `design`：通过；attempts=1；耗时 47220ms；usage input 22 / output 9460；输出 `test_cases`，schema 校验 0 错误。
-- 同一提交另跑一次冒烟（输出到独立文件）同样通过：understand 53786ms、design 68805ms，退出码 0；说明思考模型耗时波动明显，冒烟默认 180000ms 超时仍有裕量。两次成功只证明可重复跑通，不构成稳定性结论。
+- 另一轮冒烟（提交 `d68bc12`，输出到独立文件）同样通过：understand 53786ms、design 68805ms，退出码 0；说明思考模型耗时波动明显，冒烟默认 180000ms 超时仍有裕量，并据此将默认超时对齐为 120000ms。两次成功只证明可重复跑通，不构成稳定性结论。
 - 每次请求的 `messages` 只有一条用户消息，内容仅含当次 `task/schema/context`；第二次调用不携带第一次的上下文（单测与证据同时覆盖）。
 - 证据文件 `logs/brain-smoke/evidence.json`：包含请求（task/schema/context）、响应原始文本、模型名、usage、尝试次数、耗时、校验结果与指令扫描；不记录端点主机与凭据，已检查不含 apiKey。
 - 过程发现：初次使用 `max_tokens=4096` 时，模型思考块耗尽预算，`understand` 输出被截断、`design` 只剩思考块无文本；适配器分别报 `INVALID_JSON` / `EMPTY_RESPONSE` 并按策略重试后失败。据此增加 `TRUNCATED`（检测 `stop_reason=max_tokens`）并把默认 `maxTokens` 提升到 16384，再跑通过。该路径已有单测保护。
