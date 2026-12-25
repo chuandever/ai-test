@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/knowledge-map.schema.json",
+  "title": "aitest Knowledge Map v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "map_id",
+    "verified_at",
+    "updated_at",
+    "pages",
+    "nav_graph",
+    "recipe_ids",
+    "stale",
+    "sources"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "aitest/knowledge-map@1"
+    },
+    "map_id": {
+      "type": "string"
+    },
+    "version_ref": {
+      "type": "string"
+    },
+    "verified_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source_task_id": {
+      "type": "string"
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "page_id",
+          "url_pattern",
+          "title",
+          "key_selectors",
+          "fields_summary",
+          "state"
+        ],
+        "properties": {
+          "page_id": {
+            "type": "string"
+          },
+          "url_pattern": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "menu_path": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "breadcrumbs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "key_selectors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "selector",
+                "role"
+              ],
+              "properties": {
+                "selector": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "fields_summary": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "field_id",
+                "label",
+                "selector",
+                "control"
+              ],
+              "properties": {
+                "field_id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "selector": {
+                  "type": "string"
+                },
+                "control": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "state": {
+            "enum": [
+              "view",
+              "edit",
+              "unknown"
+            ]
+          },
+          "disambiguator": {
+            "type": "string"
+          },
+          "legacy_ref": {
+            "type": "string"
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          }
+        }
+      }
+    },
+    "nav_graph": {
+      "type": "object",
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "node_id",
+              "page_id",
+              "label",
+              "menu_path",
+              "selectors",
+              "reachable_by",
+              "verified"
+            ],
+            "properties": {
+              "node_id": {
+                "type": "string"
+              },
+              "page_id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "parent_node_id": {
+                "type": "string"
+              },
+              "menu_path": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "selectors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hover_parent": {
+                "type": "boolean"
+              },
+              "reachable_by": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "url",
+                      "menu_click",
+                      "recipe"
+                    ]
+                  },
+                  "recipe_id": {
+                    "type": "string"
+                  }
+                }
+              },
+              "requires_role_id": {
+                "type": "string"
+              },
+              "state_before": {
+                "type": "string"
+              },
+              "verified": {
+                "type": "boolean"
+              },
+              "last_verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "edge_id",
+              "from_node_id",
+              "to_node_id",
+              "action",
+              "verified"
+            ],
+            "properties": {
+              "edge_id": {
+                "type": "string"
+              },
+              "from_node_id": {
+                "type": "string"
+              },
+              "to_node_id": {
+                "type": "string"
+              },
+              "action": {
+                "enum": [
+                  "click",
+                  "hover",
+                  "goto",
+                  "recipe"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "selector": {
+                "type": "string"
+              },
+              "recipe_id": {
+                "type": "string"
+              },
+              "verified": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "recipe_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "stale": {
+      "type": "object",
+      "required": [
+        "is_stale",
+        "reasons"
+      ],
+      "properties": {
+        "is_stale": {
+          "type": "boolean"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "marked_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

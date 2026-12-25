@@ -1,0 +1,146 @@
+schema: aitest/test-plan@1
+plan_id: plan-1a2b3c4d
+task_id: task-20261225-1a2b3c4d
+system_model_id: model-1a2b3c4d
+model_hash: sha256:3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b
+version: 1
+created_at: '2026-12-25T05:46:00.000Z'
+objective: 覆盖注册登录与文章创建只读闭环的核心风险点
+scope:
+  in_scope:
+    - 登录
+    - 未登录访问受限页面
+    - 文章列表展示与标题长度边界
+  out_of_scope:
+    - item: 评论与收藏
+      reason: 父任务范围明确不做（out_of_scope）
+strategy:
+  risk_formula: likelihood(1..5) * impact(1..5)
+  scale: '1-5'
+  high_risk_threshold: 12
+  autonomy_level: L1
+  phases:
+    - phase: readonly
+      test_point_ids: [tp-auth-guard, tp-login-ok, tp-title-boundary]
+data_plan:
+  datasets:
+    - dataset_id: ds-articles
+      description: 重置后的示例文章数据（含至少 2 篇文章用于列表展示）
+      reset_ref: scripts/reset-data.sh
+  accounts:
+    - role: user
+      credential_ref: env:AITEST_USER
+      source: InputBundle.target.environments[local].auth.credential_refs
+capability_plan:
+  required:
+    - capability: cell_series_read
+      available: true
+      fallback: blocked
+      test_point_ids: []
+budgets:
+  brain_calls: 12
+  tokens: 200000
+  cost_usd: 5
+  seconds: 3600
+  pages: 50
+  writes: 0
+  cases: 20
+  retries_per_step: 1
+gates:
+  require_human_confirmation: true
+  require_write_authorization: false
+  evidence_policy:
+    expected_source_coverage: 1.0
+    expected_coverage: 1.0
+    evidence_completeness: 0.95
+    allow_manual_evidence: false
+coverage_targets:
+  - target_id: cov-ac-1
+    dimension: acceptance_criterion
+    target_ref: AC-1
+    target: 1.0
+    rationale: 登录闭环为验收标准
+  - target_id: cov-ac-2
+    dimension: acceptance_criterion
+    target_ref: AC-2
+    target: 1.0
+    rationale: 文章列表展示为验收标准
+test_points:
+  - test_point_id: tp-auth-guard
+    title: 未登录访问受限页面被拦截
+    description: 未登录直接访问 /articles 应跳转登录页，且不展示文章列表数据
+    kind: permission
+    method: permission_matrix
+    priority: P0
+    risk_score: 15
+    acceptance_criterion_ids: [AC-1]
+    page_ids: [pg-articles-a1b2c3d4]
+    rule_ids: [rule-login-required, rule-auth-redirect]
+    oracle:
+      expected_summary: 访问 /articles 后 URL 包含 /login，且文章列表容器不可见
+      evidence_types: [dom, screenshot]
+      source_refs: [src-req-1, src-page-articles]
+    preconditions: []
+    needs_write: false
+    capability_requirements: []
+    estimated_cases: 1
+  - test_point_id: tp-login-ok
+    title: 已注册用户登录进入应用主页
+    description: 使用有效账号登录，进入 /app 并可见导航菜单
+    kind: functional
+    method: equivalence_class
+    priority: P0
+    risk_score: 12
+    acceptance_criterion_ids: [AC-1]
+    page_ids: [pg-login-a1b2c3d4]
+    field_ids: [fld-login-username, fld-login-password]
+    interface_ids: [if-login]
+    oracle:
+      expected_summary: 登录成功后跳转到 /app，导航菜单可见
+      evidence_types: [dom, api]
+      source_refs: [src-req-1, src-page-login]
+    preconditions:
+      - id: pre-1
+        description: 已存在可登录账号
+        data_ref: ds-articles
+    needs_write: false
+    capability_requirements: []
+    estimated_cases: 1
+  - test_point_id: tp-title-boundary
+    title: 文章标题长度边界（100/101 字符）
+    description: 标题为空、100 字符、101 字符时的页面校验与保存行为（当前只读轮仅验证校验提示与只读边界）
+    kind: boundary
+    method: boundary_value
+    priority: P1
+    risk_score: 9
+    acceptance_criterion_ids: [AC-2]
+    page_ids: [pg-articles-a1b2c3d4]
+    field_ids: [fld-article-title]
+    rule_ids: [rule-title-length]
+    oracle:
+      expected_summary: 超过 100 字符时页面给出标题长度校验提示且不展示保存成功
+      evidence_types: [dom]
+      source_refs: [src-req-1]
+    preconditions:
+      - id: pre-2
+        description: 已登录用户处于文章创建表单
+    needs_write: false
+    capability_requirements: []
+    estimated_cases: 2
+unknowns:
+  - unknown_id: unk-001
+    topic: 编辑他人文章的拦截层级
+    question: 越权编辑他人文章时是前端隐藏入口还是接口返回 403？
+    blocking: false
+    impact: 影响权限用例的预期证据类型
+    suggested_action: 同时在 DOM 与 API 证据上断言，证据不足记 blocked
+questions: []
+sources:
+  - ref_id: src-req-1
+    kind: requirement
+    locator: req:REQ-001#L1-L12
+    trust: untrusted
+  - ref_id: src-page-articles
+    kind: runtime
+    locator: page:http://127.0.0.1:4173/articles
+    trust: verified

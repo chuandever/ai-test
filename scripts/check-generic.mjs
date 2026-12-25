@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 通用性自检：内核与面向用户的文档不得出现具体项目或业务名词。
+// 通用性自检：内核、契约与面向用户的文档不得出现具体项目或业务名词。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,7 @@ function walk(dir, pattern) {
     }
   };
   visit(dir);
-  return files;
+  return files.sort();
 }
 
 function scan(files, checkIp = false) {
@@ -64,16 +64,23 @@ if (coreDirs.length === 0) {
   console.error('找不到 src/ 或 dist/，无法执行通用性检查。');
   process.exit(1);
 }
-const coreFiles = coreDirs.flatMap((target) => walk(path.join(root, target), /\.(ts|js)$/));
-const docFiles = ['README.md', 'QUICKSTART.md', 'PROJECT_LAYOUT.md', 'CHANGELOG.md']
-  .map((name) => path.join(root, name))
-  .filter((file) => fs.existsSync(file));
+const coreFiles = coreDirs.flatMap((target) =>
+  walk(path.join(root, target), /\.(ts|js|md|json)$/),
+);
+const schemaFiles = walk(path.join(root, 'schemas', 'v1'), /\.json$/);
+const docFiles = [
+  ...['README.md', 'QUICKSTART.md', 'PROJECT_LAYOUT.md', 'CHANGELOG.md']
+    .map((name) => path.join(root, name))
+    .filter((file) => fs.existsSync(file)),
+  ...walk(path.join(root, 'docs', 'contracts'), /\.md$/),
+];
 const sampleFiles = [
   ...walk(path.join(root, 'examples'), /\.(ts|js|mjs|yaml|yml|json|md)$/),
   ...walk(path.join(root, 'tests'), /\.(ts|js|mjs|yaml|yml|json)$/),
 ];
 
 const coreHits = scan(coreFiles);
+const schemaHits = scan(schemaFiles, true);
 const docHits = scan(docFiles, true);
 const sampleHits = scan(sampleFiles, true);
 const scannedAll = coreDirs.length === 2;
@@ -93,19 +100,20 @@ function printGroup(label, files, hits, failOnHit) {
   }
 }
 
-printGroup(`内核（${coreDirs.join('/')}，TS/JS）`, coreFiles, coreHits, true);
-printGroup('文档（README/QUICKSTART/PROJECT_LAYOUT/CHANGELOG）', docFiles, docHits, true);
+printGroup(`内核（${coreDirs.join('/')}，TS/JS/MD/JSON）`, coreFiles, coreHits, true);
+printGroup('契约 Schema（schemas/v1，JSON）', schemaFiles, schemaHits, true);
+printGroup('文档（根文档与 docs/contracts）', docFiles, docHits, true);
 printGroup('示例与测试（examples/tests）', sampleFiles, sampleHits, false);
 
-if (coreHits.length > 0 || docHits.length > 0) {
+if (coreHits.length > 0 || schemaHits.length > 0 || docHits.length > 0) {
   console.error(
-    `通用性检查失败：内核 ${coreHits.length} 处、文档 ${docHits.length} 处命中；示例与测试 ${sampleHits.length} 处（允许）。`,
+    `通用性检查失败：内核 ${coreHits.length} 处、契约 Schema ${schemaHits.length} 处、文档 ${docHits.length} 处命中；示例与测试 ${sampleHits.length} 处（允许）。`,
   );
   process.exit(1);
 }
 
 console.log(
-  `通用性检查通过：扫描 ${coreFiles.length} 个核心/构建文件、${docFiles.length} 个文档、${sampleFiles.length} 个示例/测试文件；内核与文档 0 命中。${
+  `通用性检查通过：扫描 ${coreFiles.length} 个内核/构建文件、${schemaFiles.length} 个契约 Schema、${docFiles.length} 个文档、${sampleFiles.length} 个示例/测试文件；内核、Schema 与文档 0 命中。${
     scannedAll ? '' : '（dist/ 不存在，仅扫描 src）'
   }`,
 );

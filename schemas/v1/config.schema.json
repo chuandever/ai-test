@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/config.schema.json",
+  "title": "aitest config v1 (aitest.yaml)",
+  "type": "object",
+  "required": ["schema", "brain", "orchestrator", "knowledge", "delivery"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/config@1" },
+    "brain": {
+      "type": "object",
+      "required": ["backend", "prompt_version"],
+      "additionalProperties": true,
+      "properties": {
+        "backend": { "enum": ["multica-agent", "http", "mock"], "default": "mock" },
+        "agent_id": { "type": ["string", "null"], "default": null, "minLength": 1 },
+        "base_url": { "type": ["string", "null"], "format": "uri", "default": null },
+        "token_ref": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$" }
+          ],
+          "default": null
+        },
+        "model": { "type": ["string", "null"], "default": null },
+        "prompt_version": { "type": "string", "default": "brain.v1" },
+        "timeout_ms": { "type": "integer", "minimum": 1, "default": 120000 },
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
+        "budget": {
+          "type": "object",
+          "properties": {
+            "max_calls_per_task": { "type": "integer", "minimum": 0, "default": 12 },
+            "max_tokens_per_task": { "type": "integer", "minimum": 0, "default": 200000 },
+            "max_cost_usd_per_task": { "type": "number", "minimum": 0, "default": 5 },
+            "cost_per_1k_tokens_usd": { "type": ["number", "null"], "minimum": 0, "default": null }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "backend": { "const": "multica-agent" } }, "required": ["backend"] },
+          "then": { "required": ["agent_id"], "properties": { "agent_id": { "type": "string", "minLength": 1 } } }
+        },
+        {
+          "if": { "properties": { "backend": { "const": "http" } }, "required": ["backend"] },
+          "then": {
+            "required": ["base_url", "token_ref"],
+            "properties": {
+              "base_url": { "type": "string", "format": "uri" },
+              "token_ref": { "type": "string", "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$" }
+            }
+          }
+        }
+      ]
+    },
+    "orchestrator": {
+      "type": "object",
+      "properties": {
+        "autonomy_default": { "enum": ["L1", "L2", "L3"], "default": "L1" },
+        "retry": {
+          "type": "object",
+          "properties": {
+            "brain_attempts": { "type": "integer", "minimum": 1, "default": 3 },
+            "step_retries": { "type": "integer", "minimum": 0, "default": 1 },
+            "case_retries": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        },
+        "budgets": {
+          "type": "object",
+          "properties": {
+            "max_seconds_per_task": { "type": "integer", "minimum": 1, "default": 3600 },
+            "max_cases": { "type": "integer", "minimum": 1, "default": 50 },
+            "max_pages": { "type": "integer", "minimum": 1, "default": 50 },
+            "max_writes": { "type": "integer", "minimum": 0, "default": 10 }
+          }
+        },
+        "gates": {
+          "type": "object",
+          "properties": {
+            "expected_source_coverage": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 },
+            "expected_coverage": { "type": "number", "minimum": 0, "maximum": 1, "default": 1.0 },
+            "evidence_completeness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.95 }
+          }
+        }
+      }
+    },
+    "knowledge": {
+      "type": "object",
+      "properties": {
+        "dir": { "type": "string", "default": "knowledge/v1" },
+        "verify_on_use": { "type": "boolean", "default": true },
+        "stale_after_days": { "type": "integer", "minimum": 1, "default": 30 }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "formats": { "type": "array", "items": { "type": "string" }, "default": ["json", "markdown"] },
+        "language": { "type": "string", "default": "zh-CN" }
+      }
+    }
+  }
+}

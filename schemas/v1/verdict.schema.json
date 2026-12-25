@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/verdict.schema.json",
+  "title": "aitest Verdict v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "verdict_id",
+    "task_id",
+    "case_id",
+    "run_id",
+    "decided_at",
+    "decided_by",
+    "status",
+    "reason_code",
+    "expected_items",
+    "evidence_gate",
+    "summary",
+    "attribution",
+    "triage_source"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "aitest/verdict@1"
+    },
+    "verdict_id": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "case_id": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "decided_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "decided_by": {
+      "enum": [
+        "deterministic_judge",
+        "human",
+        "hybrid"
+      ]
+    },
+    "status": {
+      "enum": [
+        "pass",
+        "fail",
+        "blocked",
+        "unverified"
+      ]
+    },
+    "reason_code": {
+      "enum": [
+        "all_expected_items_verified",
+        "assertion_failed",
+        "step_failed",
+        "expected_item_uncovered",
+        "expected_item_manual_missing",
+        "evidence_insufficient",
+        "capability_missing",
+        "blocked_environment",
+        "blocked_data",
+        "blocked_tool",
+        "blocked_irreversible",
+        "write_not_authorized",
+        "dual_channel_conflict",
+        "manual_review_required",
+        "human_override"
+      ]
+    },
+    "expected_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "expected_item_id",
+          "status",
+          "criterion",
+          "step_ids",
+          "assertions",
+          "evidence_refs"
+        ],
+        "properties": {
+          "expected_item_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "verified",
+              "failed",
+              "unverified"
+            ]
+          },
+          "criterion": {
+            "enum": [
+              "machine",
+              "manual"
+            ]
+          },
+          "step_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "assertions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "evidence_gate": {
+      "type": "object",
+      "required": [
+        "formula_version",
+        "required",
+        "present",
+        "completeness",
+        "passed",
+        "gaps"
+      ],
+      "properties": {
+        "formula_version": {
+          "const": "evidence_gate@1"
+        },
+        "required": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "present": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completeness": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "total",
+        "verified",
+        "failed",
+        "unverified"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "attribution": {
+      "description": "与 BrainResponse attribution 同一形状（api-contract §4.4.4/§5.5）；仅 status=fail/blocked 可非空，pass/unverified 必须 null。",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "attribution_id",
+            "case_id",
+            "category",
+            "hypothesis",
+            "evidence_refs",
+            "confidence",
+            "suggested_next_action"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "attribution_id": {
+              "type": "string"
+            },
+            "case_id": {
+              "type": "string"
+            },
+            "category": {
+              "enum": [
+                "product_defect",
+                "environment",
+                "data",
+                "test_defect",
+                "tool_capability",
+                "flaky",
+                "unknown"
+              ]
+            },
+            "hypothesis": {
+              "type": "string"
+            },
+            "evidence_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "confidence": {
+              "enum": [
+                "high",
+                "medium",
+                "low"
+              ]
+            },
+            "supporting_expected_item_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "suggested_next_action": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "triage_source": {
+      "enum": [
+        "brain",
+        "heuristic",
+        "human",
+        "none"
+      ]
+    },
+    "contradictions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "channel_a",
+          "channel_b",
+          "detail"
+        ],
+        "properties": {
+          "channel_a": {
+            "type": "string"
+          },
+          "channel_b": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "overridden_by": {
+      "type": "object",
+      "required": [
+        "by",
+        "at",
+        "reason"
+      ],
+      "properties": {
+        "by": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

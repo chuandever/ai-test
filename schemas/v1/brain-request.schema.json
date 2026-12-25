@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/brain-request.schema.json",
+  "title": "aitest BrainRequest v1",
+  "type": "object",
+  "required": ["schema", "request_id", "task", "prompt_version", "output", "context", "untrusted_materials", "constraints", "metadata"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/brain-request@1" },
+    "request_id": { "type": "string", "pattern": "^br-[0-9]{8}-[0-9a-f]{8}$" },
+    "task": { "enum": ["understand", "plan", "design", "triage"] },
+    "prompt_version": { "type": "string", "minLength": 1, "default": "brain.v1" },
+    "output": {
+      "type": "object",
+      "required": ["schema_id", "json_schema"],
+      "properties": {
+        "schema_id": { "type": "string" },
+        "json_schema": { "type": "object" }
+      }
+    },
+    "context": { "type": "object" },
+    "untrusted_materials": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/untrustedMaterial" },
+      "default": []
+    },
+    "constraints": {
+      "type": "object",
+      "required": ["language", "output_only_json", "no_external_knowledge"],
+      "properties": {
+        "language": { "type": "string", "default": "zh-CN" },
+        "max_items": { "type": "integer", "minimum": 1, "default": 200 },
+        "max_output_tokens": { "type": "integer", "minimum": 1, "default": 16000 },
+        "timeout_ms": { "type": "integer", "minimum": 1, "default": 120000 },
+        "output_only_json": { "const": true, "default": true },
+        "no_external_knowledge": { "const": true, "default": true }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["tool_version", "created_at", "context_hash"],
+      "properties": {
+        "tool_version": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "context_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "retry_of": { "type": "string" },
+        "validation_errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "code", "message"],
+            "properties": {
+              "path": { "type": "string" },
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "budget_remaining": {
+          "type": "object",
+          "properties": {
+            "brain_calls": { "type": "integer", "minimum": 0 },
+            "tokens": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "correlation_id": { "type": "string" }
+      }
+    }
+  },
+  "$defs": {
+    "untrustedMaterial": {
+      "type": "object",
+      "required": ["material_id", "kind", "source_ref", "content", "sha256", "truncated"],
+      "properties": {
+        "material_id": { "type": "string" },
+        "kind": {
+          "enum": ["requirement", "doc", "ui_design", "code", "runtime", "legacy_case", "note", "api_response"]
+        },
+        "source_ref": { "type": "string" },
+        "content": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "truncated": { "type": "boolean" },
+        "original_length": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

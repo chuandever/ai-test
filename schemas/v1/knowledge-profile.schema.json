@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/knowledge-profile.schema.json",
+  "title": "aitest Knowledge Profile v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "profile_id",
+    "name",
+    "language",
+    "version",
+    "created_at",
+    "updated_at",
+    "scope",
+    "environments",
+    "roles",
+    "conventions",
+    "sources",
+    "validity"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "aitest/knowledge-profile@1"
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "in_scope",
+        "out_of_scope"
+      ],
+      "properties": {
+        "in_scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "out_of_scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "environments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "base_url",
+          "allowed_hosts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "allowed_hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "auth_refs": {
+            "type": "object",
+            "properties": {
+              "username": {
+                "type": "string",
+                "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$"
+              },
+              "password": {
+                "type": "string",
+                "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$"
+              }
+            }
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "role_id",
+          "name"
+        ],
+        "properties": {
+          "role_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "credential_refs": {
+            "type": "object",
+            "properties": {
+              "username": {
+                "type": "string",
+                "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$"
+              },
+              "password": {
+                "type": "string",
+                "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "conventions": {
+      "type": "object",
+      "required": [
+        "delivery_formats"
+      ],
+      "properties": {
+        "delivery_formats": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_autonomy": {
+          "enum": [
+            "L1",
+            "L2",
+            "L3"
+          ]
+        },
+        "naming": {
+          "type": "string"
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "validity": {
+      "type": "object",
+      "required": [
+        "verified_at",
+        "verify_on_use"
+      ],
+      "properties": {
+        "version_ref": {
+          "type": "string"
+        },
+        "verified_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verify_on_use": {
+          "const": true
+        }
+      }
+    }
+  }
+}

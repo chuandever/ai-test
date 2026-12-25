@@ -1,0 +1,69 @@
+{
+  "schema": "aitest/evaluation-report@1",
+  "suite_id": "suite-open-source-demo",
+  "variant": "seeded",
+  "repeats": 2,
+  "started_at": "2026-12-25T06:00:00.000Z",
+  "finished_at": "2026-12-25T06:20:00.000Z",
+  "cases": [
+    {
+      "fixture_id": "fp-article-crud",
+      "function_point_ids": ["fp-1", "fp-2"],
+      "variant": "seeded",
+      "repeat": 1,
+      "task_id": "task-20261225-060000-1a2b3c4d",
+      "expected": "fail",
+      "verdict_status": "fail",
+      "run_status": "failed",
+      "attribution_category": "product_defect",
+      "matched": true,
+      "evidence_refs": ["tasks/task-20261225-060000-1a2b3c4d/delivery/04-evidence-pack.zip"],
+      "cost": { "brain_calls": 10, "tokens": 18000, "cost_usd": 0.05, "seconds": 120 }
+    },
+    {
+      "fixture_id": "fp-article-crud",
+      "function_point_ids": ["fp-1", "fp-2"],
+      "variant": "seeded",
+      "repeat": 2,
+      "task_id": "task-20261225-061000-5e6f7a8b",
+      "expected": "fail",
+      "verdict_status": "fail",
+      "run_status": "failed",
+      "attribution_category": "product_defect",
+      "matched": true,
+      "evidence_refs": ["tasks/task-20261225-061000-5e6f7a8b/delivery/04-evidence-pack.zip"],
+      "cost": { "brain_calls": 9, "tokens": 17500, "cost_usd": 0.05, "seconds": 110 }
+    }
+  ],
+  "metrics": {
+    "false_pass_count": 0,
+    "false_pass_rate": 0,
+    "acceptance_criteria_coverage": 1.0,
+    "test_point_coverage": 1.0,
+    "expected_source_coverage": 1.0,
+    "evidence_completeness": 0.97,
+    "human_agreement_rate": 1.0,
+    "flaky_rate": 0,
+    "write_success_rate": 0,
+    "residue_count": 0,
+    "knowledge_hit_rate": 0.8,
+    "stale_detection_rate": 1.0,
+    "total_brain_calls": 19,
+    "total_tokens": 35500,
+    "estimated_cost_usd": 0.1,
+    "average_task_seconds": 115
+  },
+  "gates": [
+    { "metric": "false_pass_count", "operator": "==", "threshold": 0, "actual": 0, "passed": true },
+    { "metric": "acceptance_criteria_coverage", "operator": ">=", "threshold": 0.9, "actual": 1.0, "passed": true },
+    { "metric": "test_point_coverage", "operator": ">=", "threshold": 0.9, "actual": 1.0, "passed": true },
+    { "metric": "expected_source_coverage", "operator": "==", "threshold": 1.0, "actual": 1.0, "passed": true },
+    { "metric": "evidence_completeness", "operator": ">=", "threshold": 0.95, "actual": 0.97, "passed": true },
+    { "metric": "human_agreement_rate", "operator": ">=", "threshold": 0.95, "actual": 1.0, "passed": true }
+  ],
+  "environment": {
+    "base_url": "http://127.0.0.1:3000",
+    "commit": "abc1234",
+    "reset_ref": "scripts/reset.sh"
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "schema": "aitest/task@1",
+  "task_id": "task-20261225-1a2b3c4d",
+  "project_id": "project-1a2b3c4d",
+  "created_at": "2026-12-25T05:45:25.123Z",
+  "updated_at": "2026-12-25T05:46:35.000Z",
+  "state": "AWAITING_CONFIRMATION",
+  "status_reason": "L1 自主级别：用例待人工确认",
+  "goal": "验证注册、登录、文章创建与编辑的只读闭环",
+  "autonomy": "L1",
+  "input": {
+    "bundle_id": "bundle-1a2b3c4d",
+    "bundle_path": "inputs/bundle-1a2b3c4d/bundle.yaml",
+    "bundle_sha256": "5f0a4d3c2b1e9a8f7c6d5e4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+    "gaps_count": 1,
+    "degraded": true
+  },
+  "stages": {
+    "intake": { "status": "done", "started_at": "2026-12-25T05:45:25.200Z", "finished_at": "2026-12-25T05:45:26.000Z", "attempts": 1, "artifact_refs": ["tasks/task-20261225-1a2b3c4d/input-bundle.yaml"] },
+    "understand": { "status": "done", "started_at": "2026-12-25T05:45:26.100Z", "finished_at": "2026-12-25T05:45:40.000Z", "attempts": 1, "artifact_refs": ["tasks/task-20261225-1a2b3c4d/system-model.json"] },
+    "plan": { "status": "done", "started_at": "2026-12-25T05:45:41.000Z", "finished_at": "2026-12-25T05:46:00.000Z", "attempts": 1, "artifact_refs": ["tasks/task-20261225-1a2b3c4d/test-plan.yaml"] },
+    "design": { "status": "done", "started_at": "2026-12-25T05:46:01.000Z", "finished_at": "2026-12-25T05:46:20.000Z", "attempts": 1, "artifact_refs": ["tasks/task-20261225-1a2b3c4d/cases/draft"] },
+    "validate": { "status": "done", "started_at": "2026-12-25T05:46:20.100Z", "finished_at": "2026-12-25T05:46:25.000Z", "attempts": 1, "artifact_refs": ["tasks/task-20261225-1a2b3c4d/validation/report.json"] },
+    "confirm": { "status": "pending", "attempts": 0, "artifact_refs": [] },
+    "execute": { "status": "pending", "attempts": 0, "artifact_refs": [] },
+    "judge": { "status": "pending", "attempts": 0, "artifact_refs": [] },
+    "deliver": { "status": "pending", "attempts": 0, "artifact_refs": [] }
+  },
+  "gates": [
+    { "gate_id": "G1", "name": "InputReady", "status": "passed", "checked_at": "2026-12-25T05:45:25.500Z", "details": { "blocking_gaps": 0 } },
+    { "gate_id": "G2", "name": "ModelGate", "status": "passed", "checked_at": "2026-12-25T05:45:40.000Z", "details": { "pages": 2, "rules": 3 } },
+    { "gate_id": "G3", "name": "PlanGate", "status": "passed", "checked_at": "2026-12-25T05:46:00.000Z", "details": { "test_points": 3, "coverage": 1.0 } },
+    { "gate_id": "G4", "name": "CaseStaticGate", "status": "passed", "checked_at": "2026-12-25T05:46:25.000Z", "details": { "cases": 3, "errors": 0 } },
+    { "gate_id": "G5", "name": "ApprovalGate", "status": "pending" },
+    { "gate_id": "G6", "name": "VerdictGate", "status": "pending" }
+  ],
+  "approvals": [],
+  "budgets": {
+    "brain_calls": { "used": 2, "max": 12 },
+    "tokens": { "used": 4100, "max": 200000 },
+    "cost_usd": { "used": 0.01, "max": 5 },
+    "seconds": { "used": 60, "max": 3600 },
+    "writes": { "used": 0, "max": 0 },
+    "pages": { "used": 2, "max": 50 },
+    "cases": { "used": 3, "max": 20 }
+  },
+  "retries": {
+    "brain": { "used": 0, "max": 3 },
+    "step": { "used": 0, "max": 1 },
+    "case": { "used": 0, "max": 0 }
+  },
+  "artifacts": {
+    "input_bundle": "tasks/task-20261225-1a2b3c4d/input-bundle.yaml",
+    "system_model": "tasks/task-20261225-1a2b3c4d/system-model.json",
+    "test_plan": "tasks/task-20261225-1a2b3c4d/test-plan.yaml",
+    "cases_dir": "tasks/task-20261225-1a2b3c4d/cases/draft"
+  },
+  "blockers": [],
+  "checkpoint": {
+    "last_safe_state": "AWAITING_CONFIRMATION",
+    "checkpoint_path": "tasks/task-20261225-1a2b3c4d/checkpoint.json",
+    "artifact_hashes": [
+      { "path": "tasks/task-20261225-1a2b3c4d/input-bundle.yaml", "sha256": "5f0a4d3c2b1e9a8f7c6d5e4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f" },
+      { "path": "tasks/task-20261225-1a2b3c4d/system-model.json", "sha256": "3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b" }
+    ]
+  },
+  "knowledge": {
+    "hits": [],
+    "stale": [],
+    "updated": []
+  },
+  "version": {
+    "tool_version": "1.0.0",
+    "contract_version": "contract-v1",
+    "prompt_version": "brain.v1",
+    "model": "deepseek-v4.1-flash-1214",
+    "backend": "multica-agent"
+  }
+}
