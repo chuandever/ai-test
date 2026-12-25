@@ -44,7 +44,7 @@ afterEach(() => {
   }
 });
 
-function project(options: { writeApproved?: boolean } = {}) {
+function project(options: { writeApproved?: boolean; capabilities?: boolean } = {}) {
   const created = createTestProject({ baseUrl: 'http://127.0.0.1:4173' });
   roots.push(path.dirname(path.dirname(created.dir)));
   if (options.writeApproved) {
@@ -60,6 +60,8 @@ function project(options: { writeApproved?: boolean } = {}) {
       allow_irreversible: false,
     };
     saveProject(created);
+  }
+  if (options.writeApproved || options.capabilities) {
     const capDir = path.join(created.dir, 'capabilities');
     fs.mkdirSync(capDir, { recursive: true });
     fs.writeFileSync(
@@ -468,7 +470,7 @@ describe('orchestrator/engine full pipeline', () => {
     expect(verdict.status).toBe('blocked');
 
     // 写策略未授权：confirm --scope write 返回 BLOCKED/no_write_auth
-    const deniedProj = project();
+    const deniedProj = project({ capabilities: true });
     const deniedBundle = writeBundleFile(
       deniedProj.dir,
       bundle({}, { task_id: 'task-l3-denied', autonomy_level: 'L3', execution_mode: 'readonly_then_write' }),

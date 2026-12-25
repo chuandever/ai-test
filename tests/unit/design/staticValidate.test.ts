@@ -98,6 +98,11 @@ describe('design/staticValidate G4', () => {
     });
     expect(codes([schemaBad])).toContain('case_schema_invalid');
 
+    const mismatchedPlan = caseWith((item) => {
+      item.plan_id = 'plan-other';
+    });
+    expect(codes([mismatchedPlan])).toContain('case_static_invalid');
+
     const duplicate = caseWith(() => {});
     expect(codes([duplicate, structuredClone(duplicate)])).toContain('case_static_invalid');
 
@@ -368,6 +373,45 @@ describe('design/staticValidate G4', () => {
     const mismatch = structuredClone(adapted);
     mismatch.expected_items[0]!.source = { kind: 'legacy_case', ref: 'legacy_case:other#ei-1' };
     expect(codes([mismatch])).toContain('case_expected_item_without_source');
+
+    const generatedUnknownLegacy = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'legacy_case', ref: 'legacy_case:not-exist#ei-1' };
+    });
+    expect(codes([generatedUnknownLegacy])).toContain('case_expected_item_without_source');
+
+    const legacyBundle = exampleBundle();
+    legacyBundle.materials = [
+      ...legacyBundle.materials,
+      {
+        material_id: 'mat-legacy',
+        kind: 'legacy_case',
+        adapter: 'legacy-case',
+        source: { kind: 'file', locator: 'legacy/legacy-1.yaml' },
+        content_ref: 'inputs/materials/mat-legacy.yaml',
+        extracted: {
+          status: 'ok',
+          text: YAML.stringify({
+            id: 'legacy-1',
+            title: '旧用例',
+            read_only: true,
+            expected_items: [{ id: 'ei-1', description: '可见', criterion: 'machine' }],
+            steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+          }),
+        },
+        trust: 'untrusted',
+        captured_at: T0,
+      },
+    ];
+    const legacyIndex = buildTraceabilityIndex({
+      bundle: legacyBundle,
+      model: exampleModel(),
+      plan: examplePlan(),
+      now: new Date(T0),
+    });
+    const knownLegacy = caseWith((item) => {
+      item.expected_items[0]!.source = { kind: 'legacy_case', ref: 'legacy_case:legacy-1#ei-1' };
+    });
+    expect(codes([knownLegacy], options({ traceability: legacyIndex }))).toEqual([]);
   });
 
   it('校验证据计划结构、绑定完整性与必需证据覆盖', () => {
@@ -393,6 +437,17 @@ describe('design/staticValidate G4', () => {
     const bindingCodes = codes([noBinding]);
     expect(bindingCodes).toContain('case_static_invalid');
     expect(bindingCodes).not.toContain('case_expected_item_uncovered');
+
+    const optionalOrphan = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-optional',
+        type: 'screenshot',
+        step_id: 'open-articles',
+        purpose: '失败截图',
+        required: false,
+      });
+    });
+    expect(codes([optionalOrphan])).toContain('case_static_invalid');
 
     const noRequiredEvidence = caseWith((item) => {
       item.evidence_plan.items = [
@@ -446,7 +501,7 @@ describe('design/staticValidate G4', () => {
     const noTable = caseWith((item) => {
       item.requires = ['anything'];
     });
-    expect(codes([noTable], options({ capabilityTable: undefined }))).toEqual([]);
+    expect(codes([noTable], options({ capabilityTable: undefined }))).toContain('case_capability_unknown');
   });
 
   it('校验写用例阶段限制、来源测试点与清理声明', () => {
@@ -499,7 +554,10 @@ describe('design/staticValidate G4', () => {
     ).case!;
     expect(validateCasesStatic([legacyWrite], examplePlan(), options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
     const legacyPlan = structuredClone(examplePlan());
-    legacyPlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
+    legacyPlan.strategy.phases.push({
+      phase: 'write_sandbox',
+      test_point_ids: ['tp-auth-guard', 'tp-legacy-legacy-w'],
+    });
     expect(validateCasesStatic([legacyWrite], legacyPlan, options()).passed).toBe(true);
   });
 });

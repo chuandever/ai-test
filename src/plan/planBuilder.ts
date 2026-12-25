@@ -11,6 +11,7 @@ import type {
   TestPoint,
 } from '../contracts/types.js';
 import { buildCapabilityTable, capabilityAvailability, type CapabilityTableView } from './capability.js';
+import { isExcludedTestPoint } from './coverage.js';
 import {
   DEFAULT_HIGH_RISK_THRESHOLD,
   RISK_FORMULA,
@@ -167,8 +168,11 @@ function normalizeStrategyPhases(
   const order: StrategyPhase[] = [];
   const idsByPhase = new Map<StrategyPhase, string[]>();
   const seen = new Set<string>();
+  const excludedIds = new Set(
+    points.filter((point) => isExcludedTestPoint(point)).map((point) => point.test_point_id),
+  );
   const add = (phase: StrategyPhase, pointId: string): void => {
-    if (seen.has(pointId)) {
+    if (seen.has(pointId) || excludedIds.has(pointId)) {
       return;
     }
     if (!idsByPhase.has(phase)) {
@@ -199,7 +203,7 @@ function normalizeStrategyPhases(
     );
   }
   for (const point of points) {
-    if (seen.has(point.test_point_id)) {
+    if (seen.has(point.test_point_id) || isExcludedTestPoint(point)) {
       continue;
     }
     const phase: StrategyPhase = point.needs_write === true ? 'write_sandbox' : 'readonly';

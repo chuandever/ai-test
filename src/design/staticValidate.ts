@@ -11,7 +11,7 @@ import { CASE_ACTIONS } from '../core/caseRunner.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import { checkExpectedItemKnowledgeSource } from '../knowledge/sourceGuard.js';
 import type { KnowledgeStore } from '../knowledge/store.js';
-import { capabilityAvailability } from '../plan/capability.js';
+import { capabilityAvailability, registeredCapabilityNames } from '../plan/capability.js';
 import type { CaseStaticGateOptions, TraceabilityIndex } from './traceability.js';
 
 export type CaseStaticIssueCode =
@@ -241,8 +241,10 @@ export function validateCasesStatic(
   }
   const planAllowsWrite = writePhaseIds.size > 0 ||
     (plan.strategy?.phases ?? []).some((phase) => phase?.phase === 'write_sandbox');
-  const capabilityKnown = new Set(options.capabilityTable ?? []);
-  const capabilityTableProvided = options.capabilityTable !== undefined;
+  const capabilityKnown = new Set([
+    ...registeredCapabilityNames(),
+    ...(options.capabilityTable ?? []),
+  ]);
   const knowledgeIds = store ? collectKnowledgeIds(store) : null;
 
   const seenCaseIds = new Set<string>();
@@ -292,6 +294,14 @@ export function validateCasesStatic(
       push(errors, `${basePath}.id`, 'case_static_invalid', `用例 ID 重复：${caseId}`);
     }
     seenCaseIds.add(caseId);
+    if (typeof candidate.plan_id === 'string' && candidate.plan_id !== plan.plan_id) {
+      push(
+        errors,
+        `${basePath}.plan_id`,
+        'case_static_invalid',
+        `用例 plan_id 与当前计划不一致：${candidate.plan_id}`,
+      );
+    }
 
     const testPointIds = asStringArray(candidate.test_point_ids);
     if (testPointIds.length === 0) {
@@ -437,13 +447,29 @@ export function validateCasesStatic(
               'case_expected_item_without_source',
               `legacy_case 来源格式不合法：${source.ref}`,
             );
-          } else if (candidate.source?.kind === 'legacy_import' && match[1] !== caseId) {
-            push(
-              errors,
-              `${itemPath}.source`,
-              'case_expected_item_without_source',
-              `legacy_case 来源与当前用例不一致：${source.ref}`,
-            );
+          } else {
+            const legacyId = match[1];
+            const ownLegacy = candidate.source?.kind === 'legacy_import' && legacyId === caseId;
+            if (candidate.source?.kind === 'legacy_import' && !ownLegacy) {
+              push(
+                errors,
+                `${itemPath}.source`,
+                'case_expected_item_without_source',
+                `legacy_case 来源与当前用例不一致：${source.ref}`,
+              );
+            } else if (traceability && !ownLegacy) {
+              const known =
+                traceability.legacyCaseRefs.has(legacyId) ||
+                traceability.legacyCaseRefs.has(`legacy_case:${legacyId}`);
+              if (!known) {
+                push(
+                  errors,
+                  `${itemPath}.source`,
+                  'case_expected_item_without_source',
+                  `legacy_case 来源无法在输入材料中找到：${source.ref}`,
+                );
+              }
+            }
           }
         } else if (traceability) {
           const allowed = refSetForKind(source.kind, traceability);
@@ -622,15 +648,15 @@ export function validateCasesStatic(
         for (const covered of asStringArray(boundStep?.covers)) {
           boundIds.add(covered);
         }
+        if (boundIds.size === 0) {
+          push(
+            errors,
+            evidencePath,
+            'case_static_invalid',
+            `binding:${evidenceId}:no_expected_item`,
+          );
+        }
         if (rawEvidence.required === true) {
-          if (boundIds.size === 0) {
-            push(
-              errors,
-              evidencePath,
-              'case_static_invalid',
-              `binding:${evidenceId}:no_expected_item`,
-            );
-          }
           for (const bound of boundIds) {
             if (!requiredBindings.has(bound)) {
               requiredBindings.set(bound, new Set());
@@ -655,7 +681,7 @@ export function validateCasesStatic(
     }
 
     (candidate.requires ?? []).forEach((capability, capabilityIndex) => {
-      if (capabilityTableProvided && !capabilityKnown.has(capability)) {
+      if (!capabilityKnown.has(capability)) {
         push(
           errors,
           `${basePath}.requires[${capabilityIndex}]`,
@@ -670,7 +696,7 @@ export function validateCasesStatic(
         push(errors, `${basePath}.capability_claims`, 'case_static_invalid', '能力声明缺 capability');
         return;
       }
-      if (capabilityTableProvided && !capabilityKnown.has(claim.capability)) {
+      if (!capabilityKnown.has(claim.capability)) {
         push(
           errors,
           `${basePath}.capability_claims[${claimIndex}]`,
@@ -722,12 +748,12 @@ export function validateCasesStatic(
           pointId === syntheticTestPointId(caseId) &&
           !planPoints.has(pointId);
         if (synthetic) {
-          if (!planAllowsWrite) {
+          if (!planAllowsWrite || !writePhaseIds.has(pointId)) {
             push(
               errors,
-              `${basePath}.write`,
+              `${basePath}.test_point_ids`,
               'case_write_not_allowed',
-              `计划不含写阶段，不允许写用例：${caseId}`,
+              `写用例测试点必须位于 write_sandbox 阶段：${pointId}`,
             );
           }
           continue;

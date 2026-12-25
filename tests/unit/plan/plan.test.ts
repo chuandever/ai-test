@@ -422,6 +422,60 @@ describe('planBuilder normalizeTestPlan', () => {
     }).errors.filter((error) => error.code === 'plan_write_out_of_phase')).toHaveLength(2);
   });
 
+  it('被排除测试点不进入执行阶段，也不计入验收标准覆盖', () => {
+    const raw = basePlanRaw({
+      test_points: [
+        ...(basePlanRaw().test_points as unknown[]),
+        {
+          test_point_id: 'tp-excluded',
+          title: '被排除',
+          description: '不在本次执行范围',
+          kind: 'exploratory',
+          method: 'scenario',
+          priority: 'P2',
+          risk_score: 5,
+          acceptance_criterion_ids: ['AC-2'],
+          oracle: { expected_summary: '排除', evidence_types: ['dom'], source_refs: ['src-req-1'] },
+          preconditions: [],
+          needs_write: true,
+          capability_requirements: [],
+          out_of_scope_reason: '本轮不做评论流程',
+        },
+      ],
+      strategy: {
+        risk_formula: RISK_FORMULA,
+        scale: '1-5',
+        high_risk_threshold: 12,
+        autonomy_level: 'L1',
+        phases: [],
+      },
+    });
+    const plan = normalizeTestPlan(raw, ctx());
+    expect(plan.strategy.phases).toEqual([{ phase: 'readonly', test_point_ids: ['tp-1'] }]);
+    expect(plan.test_points.map((point) => point.test_point_id)).toEqual(['tp-1', 'tp-excluded']);
+
+    const validation = validateTestPlan(plan, {
+      taskId: 'task-1',
+      bundle: ctx().bundle,
+      model: ctx().model,
+      config: defaultConfigV1(),
+    });
+    expect(validation.errors.some((error) => error.code === 'plan_uncovered_acceptance_criterion')).toBe(true);
+    expect(validation.errors.some((error) => error.code === 'plan_write_out_of_phase')).toBe(false);
+    expect(validation.errors.some((error) => error.code === 'plan_incomplete' && error.message.includes('tp-excluded'))).toBe(false);
+
+    const inPhase = structuredClone(plan);
+    inPhase.strategy.phases[0]!.test_point_ids.push('tp-excluded');
+    expect(
+      validateTestPlan(inPhase, {
+        taskId: 'task-1',
+        bundle: ctx().bundle,
+        model: ctx().model,
+        config: defaultConfigV1(),
+      }).errors.some((error) => error.code === 'plan_invalid_ref'),
+    ).toBe(true);
+  });
+
   it('保留 Brain 给出的合法 plan_id/预算/门禁/来源/问题，且输出 schema 可校验', () => {
     const raw = basePlanRaw({
       plan_id: 'plan-keep',
@@ -657,6 +711,18 @@ describe('planValidator validateTestPlan', () => {
     expect(codes(badTargets)).toEqual(
       expect.arrayContaining(['plan_invalid_ref', 'plan_incomplete']),
     );
+
+    const lowTarget = structuredClone(base());
+    lowTarget.coverage_targets[0]!.target = 0.1;
+    expect(codes(lowTarget)).toContain('plan_incomplete');
+
+    const defaultCapUnknown = structuredClone(base());
+    defaultCapUnknown.test_points[0]!.capability_requirements = ['totally-unknown-cap'];
+    expect(
+      validateTestPlan(defaultCapUnknown, { ...context(), config: defaultConfigV1() }).errors.map(
+        (error) => error.code,
+      ),
+    ).toContain('plan_invalid_ref');
 
     const overBudget = structuredClone(base());
     (overBudget.budgets as Record<string, unknown>).cases = 999;

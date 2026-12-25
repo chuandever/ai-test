@@ -1,6 +1,7 @@
 import { canonicalJson, sha256Hex, validateWithSchema } from '../contracts/loader.js';
 import type { ConfigV1, InputBundle, SystemModel, TestPlan } from '../contracts/types.js';
-import { capabilityAvailability } from './capability.js';
+import { capabilityAvailability, registeredCapabilityNames } from './capability.js';
+import { isExcludedTestPoint } from './coverage.js';
 import { executionModeAllowsWrite } from './risk.js';
 
 export type PlanErrorCode =
@@ -203,6 +204,7 @@ export function validateTestPlan(
       });
     }
 
+    const excludedPoint = isExcludedTestPoint(point);
     const acIdsOfPoint = Array.isArray(point.acceptance_criterion_ids)
       ? point.acceptance_criterion_ids
       : [];
@@ -214,7 +216,9 @@ export function validateTestPlan(
           message: `验收标准不存在：${acId}`,
         });
       }
-      coveredCriteria.add(acId);
+      if (!excludedPoint) {
+        coveredCriteria.add(acId);
+      }
     }
 
     const oracle = point.oracle;
@@ -249,7 +253,7 @@ export function validateTestPlan(
       }
     }
 
-    if (point.needs_write === true) {
+    if (point.needs_write === true && !excludedPoint) {
       if (!writePointIds.has(pointId) || nonWritePointIds.has(pointId)) {
         errors.push({
           path: `${base}.needs_write`,
@@ -266,7 +270,14 @@ export function validateTestPlan(
       }
     }
 
-    if (!phasePointIds.has(pointId) && !point.out_of_scope_reason) {
+    if (excludedPoint && phasePointIds.has(pointId)) {
+      errors.push({
+        path: `${base}.test_point_id`,
+        code: 'plan_invalid_ref',
+        message: `被排除的测试点不能出现在执行阶段：${pointId}`,
+      });
+    }
+    if (!phasePointIds.has(pointId) && !excludedPoint) {
       errors.push({
         path: `${base}.test_point_id`,
         code: 'plan_incomplete',
@@ -324,7 +335,7 @@ export function validateTestPlan(
     }
   }
 
-  const capabilityTable = options.capabilityTable ? new Set(options.capabilityTable) : undefined;
+  const capabilityTable = new Set([...registeredCapabilityNames(), ...(options.capabilityTable ?? [])]);
   const capabilityPlanRaw = isRecord(plan.capability_plan) ? plan.capability_plan.required : undefined;
   if (Array.isArray(capabilityPlanRaw)) {
     capabilityPlanRaw.forEach((entry, index) => {
@@ -334,7 +345,7 @@ export function validateTestPlan(
         return;
       }
       const capability = entry.capability;
-      if (capabilityTable && !capabilityTable.has(capability)) {
+      if (!capabilityTable.has(capability)) {
         errors.push({
           path: `${base}.capability`,
           code: 'plan_invalid_ref',
@@ -363,7 +374,7 @@ export function validateTestPlan(
 
   for (const point of points) {
     for (const capability of asStringArray(point.capability_requirements)) {
-      if (capabilityTable && !capabilityTable.has(capability)) {
+      if (!capabilityTable.has(capability)) {
         errors.push({
           path: `$.test_points[${point.test_point_id}].capability_requirements`,
           code: 'plan_invalid_ref',
@@ -373,8 +384,8 @@ export function validateTestPlan(
     }
   }
 
-  // 覆盖目标闭包：提供输入验收标准时，范围内的验收标准必须有覆盖目标。
-  if (options.bundle && Array.isArray(plan.coverage_targets)) {
+  // 覆盖目标：验收标准目标不低于 0.9；提供输入验收标准时，范围内标准必须有覆盖目标。
+  if (Array.isArray(plan.coverage_targets)) {
     const targetRefs = new Set<string>();
     plan.coverage_targets.forEach((target, index) => {
       if (!isRecord(target)) {
@@ -382,22 +393,31 @@ export function validateTestPlan(
       }
       if (target.dimension === 'acceptance_criterion' && typeof target.target_ref === 'string') {
         targetRefs.add(target.target_ref);
-        if (acIds.size > 0 && !acIds.has(target.target_ref)) {
+        if (options.bundle && acIds.size > 0 && !acIds.has(target.target_ref)) {
           errors.push({
             path: `$.coverage_targets[${index}].target_ref`,
             code: 'plan_invalid_ref',
             message: `覆盖目标引用了不存在的验收标准：${target.target_ref}`,
           });
         }
+        if (typeof target.target === 'number' && target.target < 0.9) {
+          errors.push({
+            path: `$.coverage_targets[${index}].target`,
+            code: 'plan_incomplete',
+            message: `验收标准覆盖目标必须不小于 0.9：${target.target_ref}`,
+          });
+        }
       }
     });
-    for (const criterionId of acceptanceCriteria) {
-      if (!isExcused(criterionId) && !targetRefs.has(criterionId)) {
-        errors.push({
-          path: '$.coverage_targets',
-          code: 'plan_incomplete',
-          message: `缺少验收标准的覆盖目标：${criterionId}`,
-        });
+    if (options.bundle) {
+      for (const criterionId of acceptanceCriteria) {
+        if (!isExcused(criterionId) && !targetRefs.has(criterionId)) {
+          errors.push({
+            path: '$.coverage_targets',
+            code: 'plan_incomplete',
+            message: `缺少验收标准的覆盖目标：${criterionId}`,
+          });
+        }
       }
     }
   }

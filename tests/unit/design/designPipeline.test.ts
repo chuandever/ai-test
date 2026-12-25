@@ -28,6 +28,7 @@ import {
   type RunDesignInput,
 } from '../../../src/design/designPipeline.js';
 import { validateCasesStatic } from '../../../src/design/staticValidate.js';
+import { buildCapabilityTable } from '../../../src/plan/capability.js';
 import { buildCaseStaticGateOptions } from '../../../src/design/traceability.js';
 
 const NOW = new Date('2026-12-25T05:00:00.000Z');
@@ -126,6 +127,15 @@ function oldCaseYaml(id = 'legacy-1'): string {
 }
 
 describe('design/designPipeline batches', () => {
+  it('被排除测试点不进入设计批次', () => {
+    const plan = singlePointPlan(3);
+    plan.test_points[1]!.out_of_scope_reason = '本轮不做';
+    plan.strategy.phases = [{ phase: 'readonly', test_point_ids: ['tp-1', 'tp-2', 'tp-3'] }];
+    expect(planDesignBatches(plan)).toEqual([
+      { phase: 'readonly', testPointIds: ['tp-1', 'tp-3'] },
+    ]);
+  });
+
   it('按阶段顺序和批次上限切分，并归拢未入阶段测试点', () => {
     const base = loadPlan();
     const plan = structuredClone(base);
@@ -524,6 +534,20 @@ describe('design/runDesign legacy & manual materials', () => {
     expect(result.coverage_map).toEqual([
       { test_point_id: 'tp-legacy-legacy-1', case_ids: ['legacy-1'] },
     ]);
+    expect(result.plan).toBe(plan);
+    expect(plan.test_points).toHaveLength(1);
+    expect(plan.test_points[0]).toMatchObject({
+      test_point_id: 'tp-legacy-legacy-1',
+      kind: 'exploratory',
+      method: 'scenario',
+      needs_write: false,
+    });
+    expect(plan.strategy.phases).toEqual([
+      { phase: 'readonly', test_point_ids: ['tp-legacy-legacy-1'] },
+    ]);
+    expect(validateCasesStatic(result.cases, plan, {
+      capabilityTable: buildCapabilityTable(bundle).names,
+    }).passed).toBe(true);
   });
 
   it('旧用例材料格式或规范化错误时记录缺口而不阻断其余用例', async () => {

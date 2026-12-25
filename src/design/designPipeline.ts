@@ -20,10 +20,11 @@ import type {
   SystemModel,
   TestCaseV1,
   TestPlan,
+  TestPoint,
 } from '../contracts/types.js';
 import type { KnowledgeStore } from '../knowledge/store.js';
 import { buildCapabilityTable, type CapabilityTableView } from '../plan/capability.js';
-import { deriveCoverageMap, mergeCoverageMaps, type CoverageMapEntry } from '../plan/coverage.js';
+import { deriveCoverageMap, isExcludedTestPoint, mergeCoverageMaps, type CoverageMapEntry } from '../plan/coverage.js';
 import { executionModeAllowsWrite } from '../plan/risk.js';
 import { compileCase } from './caseCompiler.js';
 import { adaptLegacyCase } from './legacyAdapter.js';
@@ -72,6 +73,7 @@ export interface RunDesignResult {
   questions: QuestionV1[];
   gaps: Gap[];
   attempts: number;
+  plan: TestPlan;
 }
 
 interface RetryValidationError {
@@ -138,10 +140,16 @@ export function planDesignBatches(
   batchLimit: number = DESIGN_BATCH_LIMIT,
 ): DesignBatch[] {
   const points = new Map<string, { needs_write?: boolean }>();
+  const excluded = new Set<string>();
   for (const point of plan.test_points ?? []) {
-    if (typeof point?.test_point_id === 'string') {
-      points.set(point.test_point_id, point);
+    if (typeof point?.test_point_id !== 'string') {
+      continue;
     }
+    if (isExcludedTestPoint(point)) {
+      excluded.add(point.test_point_id);
+      continue;
+    }
+    points.set(point.test_point_id, point);
   }
   const limit = Math.max(1, Math.floor(batchLimit));
   const batches: DesignBatch[] = [];
@@ -168,7 +176,11 @@ export function planDesignBatches(
     addPhase(phase, (entry.test_point_ids ?? []).filter((id): id is string => typeof id === 'string'));
   }
   for (const point of plan.test_points ?? []) {
-    if (typeof point?.test_point_id !== 'string' || seen.has(point.test_point_id)) {
+    if (
+      typeof point?.test_point_id !== 'string' ||
+      seen.has(point.test_point_id) ||
+      excluded.has(point.test_point_id)
+    ) {
       continue;
     }
     addPhase(point.needs_write === true ? 'write_sandbox' : 'readonly', [point.test_point_id]);
@@ -494,13 +506,62 @@ async function runBatch(
   );
 }
 
-function processLegacyMaterials(
-  input: RunDesignInput,
-  now: Date,
-): { cases: TestCaseV1[]; coverage: CoverageMapEntry[]; gaps: Gap[] } {
+interface LegacyMaterialResult {
+  cases: TestCaseV1[];
+  coverage: CoverageMapEntry[];
+  gaps: Gap[];
+  testPoints: TestPoint[];
+}
+
+/**
+ * 把合成测试点追加到计划并归入对应执行阶段（只读 / 写沙箱），
+ * 使计划摘要、覆盖映射与用例追溯链保持一致。
+ */
+export function appendSyntheticTestPoints(
+  plan: TestPlan,
+  testPoints: readonly TestPoint[],
+): boolean {
+  if (testPoints.length === 0) {
+    return false;
+  }
+  const existing = new Set((plan.test_points ?? []).map((point) => point.test_point_id));
+  let changed = false;
+  for (const point of testPoints) {
+    if (existing.has(point.test_point_id)) {
+      continue;
+    }
+    plan.test_points = [...(plan.test_points ?? []), structuredClone(point)];
+    existing.add(point.test_point_id);
+    changed = true;
+    const phaseName = point.needs_write === true ? 'write_sandbox' : 'readonly';
+    const phases = plan.strategy?.phases ?? [];
+    plan.strategy = {
+      ...(plan.strategy ?? {
+        risk_formula: '',
+        scale: '1-5',
+        high_risk_threshold: 12,
+        autonomy_level: 'L1',
+        phases: [],
+      }),
+      phases,
+    };
+    let phase = phases.find((entry) => entry.phase === phaseName);
+    if (!phase) {
+      phase = { phase: phaseName, test_point_ids: [] };
+      phases.push(phase);
+    }
+    if (!phase.test_point_ids.includes(point.test_point_id)) {
+      phase.test_point_ids.push(point.test_point_id);
+    }
+  }
+  return changed;
+}
+
+function processLegacyMaterials(input: RunDesignInput, now: Date): LegacyMaterialResult {
   const cases: TestCaseV1[] = [];
   const coverage: CoverageMapEntry[] = [];
   const gaps: Gap[] = [];
+  const testPoints: TestPoint[] = [];
   for (const material of input.bundle.materials ?? []) {
     if (material.kind !== 'legacy_case') {
       continue;
@@ -546,10 +607,13 @@ function processLegacyMaterials(
       continue;
     }
     cases.push(adapted.case);
+    if (adapted.syntheticTestPoint && adapted.testPoint) {
+      testPoints.push(adapted.testPoint);
+    }
     const pointId = adapted.case.test_point_ids[0];
     coverage.push({ test_point_id: pointId, case_ids: [adapted.case.id] });
   }
-  return { cases, coverage, gaps };
+  return { cases, coverage, gaps, testPoints };
 }
 
 /**
@@ -621,6 +685,7 @@ export async function runDesign(input: RunDesignInput): Promise<RunDesignResult>
 
   const legacy = processLegacyMaterials(input, now);
   mergeGaps(gaps, legacy.gaps);
+  appendSyntheticTestPoints(input.plan, legacy.testPoints);
   const allCasesBeforeValidate = [...cases, ...legacy.cases];
   if (legacy.cases.length > 0 || cases.length > 0) {
     const finalValidation = validateCasesStatic(allCasesBeforeValidate, input.plan, {
@@ -650,5 +715,6 @@ export async function runDesign(input: RunDesignInput): Promise<RunDesignResult>
     questions,
     gaps,
     attempts: totalAttempts,
+    plan: input.plan,
   };
 }

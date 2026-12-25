@@ -49,6 +49,11 @@ export function buildCapabilityTable(bundle?: InputBundle): CapabilityTableView 
   return { entries, names: entries.map((entry) => entry.capability) };
 }
 
+/** 能力注册表中的全部能力名，独立调用校验时作为默认能力表。 */
+export function registeredCapabilityNames(): string[] {
+  return Object.keys(CAPABILITY_TABLE_V1);
+}
+
 /** 查询能力在注册表中的真实可用性；未登记名称返回 undefined。 */
 export function capabilityAvailability(name: string): boolean | undefined {
   return CAPABILITY_TABLE_V1[name]?.available;

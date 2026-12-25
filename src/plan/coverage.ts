@@ -1,5 +1,10 @@
 import type { TestCaseV1, TestPlan, TestPoint } from '../contracts/types.js';
 
+/** 带 out_of_scope_reason 的测试点视为被排除，不参与阶段编排与执行覆盖。 */
+export function isExcludedTestPoint(point: { out_of_scope_reason?: unknown }): boolean {
+  return typeof point.out_of_scope_reason === 'string' && point.out_of_scope_reason.trim().length > 0;
+}
+
 export interface AcceptanceCoverage {
   total: number;
   covered: string[];
@@ -37,11 +42,14 @@ function uniqueStrings(values: readonly string[]): string[] {
 }
 
 export function computeAcceptanceCoverage(
-  testPoints: readonly Pick<TestPoint, 'acceptance_criterion_ids'>[],
+  testPoints: readonly (Pick<TestPoint, 'acceptance_criterion_ids'> & { out_of_scope_reason?: string })[],
   acceptanceCriteria: ReadonlyArray<{ id: string }> | undefined,
 ): AcceptanceCoverage {
   const covered = new Set<string>();
   for (const point of testPoints) {
+    if (isExcludedTestPoint(point)) {
+      continue;
+    }
     for (const id of point.acceptance_criterion_ids ?? []) {
       if (typeof id === 'string') {
         covered.add(id);

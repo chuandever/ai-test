@@ -1620,3 +1620,34 @@ describe('orchestrator/engine 确认阶段门禁与迁移接受', () => {
     expect(result).toEqual({ attempted: false, ok: true, residue: [] });
   });
 });
+
+describe('orchestrator/engine design plan mutation', () => {
+  it('设计阶段向计划追加合成测试点时持久化计划并续签自动审批', async () => {
+    const proj = project();
+    const handlers = stageHandlers({ cases: [caseDef('tc-1')] });
+    const baseDesign = handlers.design!;
+    handlers.design = async (context) => {
+      const result = await baseDesign(context);
+      context.plan.test_points.push({
+        ...context.plan.test_points[0]!,
+        test_point_id: 'tp-legacy-added',
+        title: '合成测试点',
+        kind: 'exploratory',
+        method: 'scenario',
+        risk_score: 5,
+        needs_write: false,
+        capability_requirements: [],
+      });
+      context.plan.strategy.phases[0]!.test_point_ids.push('tp-legacy-added');
+      return result;
+    };
+    const outcome = await l2Start(proj, 'task-plan-mutate', {}, handlers);
+    expect(outcome.state).toBe('COMPLETED');
+    const { paths } = readTaskWithPaths(proj.dir, 'task-plan-mutate');
+    const planText = fs.readFileSync(path.join(paths.dir, 'test-plan.yaml'), 'utf8');
+    expect(planText).toContain('tp-legacy-added');
+    const doc = readTaskStatus(proj.dir, 'task-plan-mutate').doc;
+    expect(doc.approvals.some((item) => item.approval_type === 'plan')).toBe(true);
+
+  });
+});

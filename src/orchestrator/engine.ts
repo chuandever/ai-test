@@ -64,6 +64,7 @@ import {
   caseApprovalRecord,
   createPlanApproval,
   createTaskCaseConfirmation,
+  isAutoPlanApprovalRef,
   createWriteApproval,
   planApprovalRecord,
   planHashOf,
@@ -1187,13 +1188,48 @@ async function runPlanStage(
   return 'complete';
 }
 
-function loadCapabilityTable(context: RunContext): string[] | undefined {
+function loadCapabilityTable(context: RunContext): string[] {
   const loaded = loadCapabilities(context.project);
-  const ids = [...loaded.capabilities.keys()];
-  if (ids.length === 0) {
-    return undefined;
+  return Array.from(
+    new Set([...loaded.capabilities.keys(), ...Object.keys(CAPABILITY_TABLE_V1)]),
+  );
+}
+
+/**
+ * 设计阶段若向计划追加了合成测试点，持久化更新后的计划并处理计划审批：
+ * 自动审批按新产物哈希续签；人工审批失效，等待重新确认。
+ */
+function syncDesignPlanMutation(
+  context: RunContext,
+  plan: TestPlan,
+  beforeHash: string,
+): void {
+  const afterHash = planHashOf(plan);
+  if (afterHash === beforeHash) {
+    return;
   }
-  return Array.from(new Set([...ids, ...Object.keys(CAPABILITY_TABLE_V1)]));
+  writeTextAtomic(context.paths.testPlan, YAML.stringify(plan, { lineWidth: 0 }));
+  const planRecords = context.doc.approvals.filter((record) => record.approval_type === 'plan');
+  if (planRecords.length === 0) {
+    return;
+  }
+  context.doc.approvals = context.doc.approvals.filter((record) => record.approval_type !== 'plan');
+  const human = planRecords.find((record) => !isAutoPlanApprovalRef(record.approval_ref));
+  if (human) {
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+    return;
+  }
+  const auto = planRecords.find((record) => isAutoPlanApprovalRef(record.approval_ref));
+  if (auto) {
+    upsertApprovalRecord(context.doc, {
+      ...auto,
+      approval_ref: `auto:plan:${afterHash.slice(0, 8)}`,
+      artifact_hash: afterHash,
+    });
+  }
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
 }
 
 async function runDesignStageOnce(
@@ -1204,6 +1240,7 @@ async function runDesignStageOnce(
   const plan = requirePlan(context);
   startStage(context, 'design');
   saveTaskDocument(context.projectDir, context.doc);
+  const planHashBefore = planHashOf(plan);
   const handler =
     context.deps.stages?.design ?? ((input) => defaultDesignStage(input, context.moduleLoader));
   let design: DesignStageOutcome;
@@ -1226,6 +1263,7 @@ async function runDesignStageOnce(
     blockFromError(context, error);
   }
   syncBrainUsage(context);
+  syncDesignPlanMutation(context, plan, planHashBefore);
   const cases = Array.isArray(design.cases) ? design.cases : [];
   context.cases = cases;
   try {

@@ -1,3 +1,5 @@
+import YAML from 'yaml';
+
 import type { InputBundle, SystemModel, TestCaseV1, TestPlan } from '../contracts/types.js';
 import { KnowledgeStore } from '../knowledge/store.js';
 
@@ -12,6 +14,7 @@ export interface TraceabilityIndex {
   interfaceRefs: Set<string>;
   pageRefs: Set<string>;
   sourceRefs: Set<string>;
+  legacyCaseRefs: Set<string>;
   knowledgeStore: KnowledgeStore | null;
   now: Date;
   currentVersionRef?: string;
@@ -85,6 +88,7 @@ export function buildTraceabilityIndex(options: BuildTraceabilityOptions = {}): 
 
   const requirementRefs = new Set<string>();
   const acceptanceCriteria = new Set<string>();
+  const legacyCaseRefs = new Set<string>();
   if (bundle) {
     for (const criterion of bundle.task?.acceptance_criteria ?? []) {
       if (typeof criterion.id === 'string' && criterion.id.length > 0) {
@@ -94,6 +98,23 @@ export function buildTraceabilityIndex(options: BuildTraceabilityOptions = {}): 
       addStrings(requirementRefs, criterion.source_ref);
     }
     for (const material of bundle.materials ?? []) {
+      if (material.kind === 'legacy_case') {
+        addStrings(legacyCaseRefs, material.material_id);
+        addStrings(legacyCaseRefs, material.extracted?.structured_ref);
+        const text = material.extracted?.text;
+        if (typeof text === 'string' && text.trim().length > 0) {
+          try {
+            const parsed = YAML.parse(text) as unknown;
+            if (isRecord(parsed) && typeof parsed.id === 'string' && parsed.id.length > 0) {
+              legacyCaseRefs.add(parsed.id);
+              legacyCaseRefs.add(`legacy_case:${parsed.id}`);
+            }
+          } catch {
+            // 旧用例材料无法解析时仅保留 material_id，由设计阶段记录缺口。
+          }
+        }
+        continue;
+      }
       if (material.kind !== 'requirement') {
         continue;
       }
@@ -145,6 +166,7 @@ export function buildTraceabilityIndex(options: BuildTraceabilityOptions = {}): 
     interfaceRefs,
     pageRefs,
     sourceRefs,
+    legacyCaseRefs,
     knowledgeStore: options.knowledgeStore ?? null,
     now: options.now ?? new Date(),
     currentVersionRef: options.currentVersionRef,

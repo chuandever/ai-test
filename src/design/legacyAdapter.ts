@@ -118,10 +118,13 @@ function synthesizeEvidencePlan(expectedItems: readonly ExpectedItemV1[], steps:
       required: true,
     });
   }
+  const screenshotTargetId =
+    expectedItems.find((item) => item.criterion === 'machine')?.id ?? expectedItems[0]?.id;
   items.push({
     evidence_id: 'ev-screenshot',
     type: 'screenshot',
     step_id: steps[0]?.id ?? '',
+    ...(screenshotTargetId !== undefined ? { expected_item_ids: [screenshotTargetId] } : {}),
     purpose: '失败/阻塞时页面截图取证',
     required: false,
   });
