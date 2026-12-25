@@ -32,6 +32,12 @@ export function createBudgetFromConfig(budget: BrainConfigV1['budget']): BrainBu
   return new BrainBudget(budgetLimitsFromConfig(budget));
 }
 
+export interface BrainBudgetInitial {
+  calls?: number;
+  tokens?: number;
+  cost_usd?: number;
+}
+
 export class BrainBudget {
   readonly limits: BrainBudgetLimits;
   private calls = 0;
@@ -39,13 +45,16 @@ export class BrainBudget {
   private costUsd = 0;
   private estimated = false;
 
-  constructor(limits: Partial<BrainBudgetLimits> = {}) {
+  constructor(limits: Partial<BrainBudgetLimits> = {}, initial: BrainBudgetInitial = {}) {
     this.limits = {
       maxCalls: limits.maxCalls ?? 12,
       maxTokens: limits.maxTokens ?? 200000,
       maxCostUsd: limits.maxCostUsd ?? 5,
       costPer1kTokensUsd: limits.costPer1kTokensUsd ?? null,
     };
+    this.calls = Math.max(0, initial.calls ?? 0);
+    this.tokens = Math.max(0, initial.tokens ?? 0);
+    this.costUsd = Math.max(0, initial.cost_usd ?? 0);
   }
 
   snapshot(): BrainBudgetSnapshot {

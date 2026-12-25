@@ -409,7 +409,21 @@ export interface GuardViolation {
 export interface AuditEvent {
   ts: string;
   run_id: string;
-  kind: 'login' | 'explore' | 'case' | 'apply' | 'source' | 'kb' | 'profile' | 'auth' | 'policy';
+  kind:
+    | 'login'
+    | 'explore'
+    | 'case'
+    | 'apply'
+    | 'source'
+    | 'kb'
+    | 'profile'
+    | 'auth'
+    | 'policy'
+    | 'task'
+    | 'brain'
+    | 'knowledge'
+    | 'confirm'
+    | 'verdict';
   action: string;
   effect: 'read' | 'write' | 'session' | 'metadata';
   decision: 'allow' | 'deny';

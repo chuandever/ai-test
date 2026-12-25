@@ -1016,3 +1016,65 @@ describe('预算、重试与辅助分支', () => {
     }
   });
 });
+
+describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账）', () => {
+  it('记录用例级与任务级只读步骤重试次数，未重试时为 0', async () => {
+    const project = createTestProject();
+    const plain = await executeTask({
+      taskId: 'task-step-count-zero',
+      project,
+      cases: [{ definition: passCase('tc-zero'), caseFile: 'cases/tc-zero.yaml' }],
+      driver: passingDriver(),
+      now: FIXED_NOW,
+    });
+    expect(plain.cases[0]?.step_retries_used).toBe(0);
+    expect(plain.step_retries_used).toBe(0);
+
+    class FlakyGotoDriver extends FakeCaseDriver {
+      gotoCount = 0;
+      constructor(private readonly failures: number) {
+        super({ queries: { '#ok': { visible: true, text: 'ok', count: 1 } } });
+      }
+      override async goto(url: string): Promise<string> {
+        this.gotoCount += 1;
+        if (this.gotoCount <= this.failures) {
+          throw blockedEnvironmentError('navigation_timeout', '导航超时');
+        }
+        return super.goto(url);
+      }
+    }
+
+    const flakyDefinition = passCase('tc-step-count');
+    flakyDefinition.steps = [{ id: 'open', action: 'goto', path: '/app' }, ...flakyDefinition.steps];
+    let flakyDriver: FlakyGotoDriver | undefined;
+    const retried = await executeTask({
+      taskId: 'task-step-count',
+      project,
+      cases: [{ definition: flakyDefinition, caseFile: 'cases/tc-step-count.yaml' }],
+      retry: { step_retries: 2, case_retries: 0 },
+      now: FIXED_NOW,
+      createDriver: () => {
+        flakyDriver = new FlakyGotoDriver(1);
+        return flakyDriver;
+      },
+    });
+    expect(flakyDriver?.gotoCount).toBe(2);
+    expect(retried.cases[0]?.run.status).toBe('passed');
+    expect(retried.cases[0]?.step_retries_used).toBe(1);
+    expect(retried.step_retries_used).toBe(1);
+
+    const exhaustedDefinition = passCase('tc-step-count-exhausted');
+    exhaustedDefinition.steps = [{ id: 'open', action: 'goto', path: '/app' }, ...exhaustedDefinition.steps];
+    const exhausted = await executeTask({
+      taskId: 'task-step-count-exhausted',
+      project,
+      cases: [{ definition: exhaustedDefinition, caseFile: 'cases/tc-exhausted.yaml' }],
+      retry: { step_retries: 2, case_retries: 0 },
+      now: FIXED_NOW,
+      createDriver: () => new FlakyGotoDriver(99),
+    });
+    expect(exhausted.cases[0]?.run.status).toBe('blocked');
+    expect(exhausted.cases[0]?.step_retries_used).toBe(2);
+    expect(exhausted.step_retries_used).toBe(2);
+  });
+});

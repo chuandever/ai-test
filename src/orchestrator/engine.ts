@@ -1,0 +1,2575 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import YAML from 'yaml';
+
+import { createBrainAdapter } from '../brain/index.js';
+import { BrainBudget, budgetLimitsFromConfig } from '../brain/budget.js';
+import {
+  FileBrainCallRecorder,
+  type BrainCallRecorder,
+  type BrainCallRecord,
+} from '../brain/recorder.js';
+import {
+  defaultConfigV1,
+  parseConfigV1,
+  loadConfigV1,
+  type LoadedConfigV1,
+} from '../contracts/config.js';
+import type { ErrorCodeV1 } from '../contracts/errorRegistry.js';
+import { loadCapabilities } from '../core/capability.js';
+import { V1Error, toV1Error } from '../contracts/errors.js';
+import { validateWithSchema } from '../contracts/loader.js';
+import type {
+  BrainAdapter,
+  ConfigV1,
+  Gap,
+  InputBundle,
+  SystemModel as ContractSystemModel,
+  TestCaseV1,
+  TestPlan,
+  Verdict,
+} from '../contracts/types.js';
+import { AuditLog } from '../core/audit.js';
+import { openSession, type BrowserSession } from '../core/browser.js';
+import { normalizeBlocker } from '../core/blocked.js';
+import { PlaywrightCaseDriver } from '../core/caseDriver.js';
+import { errorMessage } from '../core/errors.js';
+import {
+  ensureDir,
+  exists,
+  nowIso,
+  readJsonFileOptional,
+  relativePosix,
+  sha256File,
+  writeJsonFile,
+} from '../core/fsx.js';
+import { requireEnvironment } from '../core/project.js';
+import { normalizeIntake, type IntakeRequest, type IntakeResult } from '../intake/index.js';
+import {
+  CleanupLedger,
+  executeTask,
+  type DriverFactoryContext,
+  type ExecutedCaseRecord,
+  type TaskCaseDefinition,
+  type TaskExecutionMode,
+  type TaskExecutionResult,
+  type WritePlanExecution,
+  type CleanupLedgerEntry,
+} from '../execute/index.js';
+import { effectiveCaseCapture, type CaseDriver } from '../core/caseRunner.js';
+import { judgeCaseWithTriage } from '../judge/triage.js';
+import type { Blocker, CaseDefinition, LoadedProject, RunResult } from '../types.js';
+import {
+  caseApprovalRecord,
+  createPlanApproval,
+  createTaskCaseConfirmation,
+  createWriteApproval,
+  planApprovalRecord,
+  planHashOf,
+  upsertApprovalRecord,
+  verifyCaseConfirmation,
+  verifyPlanApproval,
+  verifyWriteApproval,
+  writeApprovalRecord,
+  writeAutoCaseConfirmation,
+} from './approvals.js';
+import {
+  blockingQuestions,
+  decideCaseConfirmation,
+  decidePlanApproval,
+  isAutonomyLevel,
+  isWriteCase,
+  resolveAutonomyLevel,
+  type AutonomyLevel,
+} from './autonomy.js';
+import {
+  applyCheckpointRef,
+  readCheckpointDocument,
+  verifyCheckpoint,
+  writeCheckpoint,
+  type CheckpointCaseRecord,
+} from './checkpoint.js';
+import {
+  GATE_DEFS,
+  evaluateCaseStaticGate,
+  evaluateModelGate,
+  evaluatePlanGate,
+  evaluateVerdictGate,
+  gateFailureError,
+  validateInputReady,
+} from './gates.js';
+import { acquireTaskLock } from './lock.js';
+import {
+  defaultDeliverStage,
+  defaultDesignStage,
+  defaultOptionalModuleLoader,
+  defaultPlanStage,
+  defaultUnderstandStage,
+  type DeliverStageOutcome,
+  type DesignStageOutcome,
+  type OptionalModuleLoader,
+  type OrchestratorStageHandlers,
+  type PlanStageOutcome,
+  type UnderstandStageOutcome,
+} from './stages.js';
+import {
+  RESUMABLE_STATES,
+  assertTransition,
+  exitCodeForTaskState,
+  isTerminalState,
+  nextActionForTaskState,
+  type TaskNextAction,
+  type TaskState,
+} from './stateMachine.js';
+import {
+  STAGE_NAMES,
+  createTaskDocument,
+  ensureTaskDirs,
+  generateTaskId,
+  listTaskDocuments,
+  loadTaskDocument,
+  portableTaskPath,
+  recordGate,
+  resolveTaskStoredPath,
+  registerTaskLocation,
+  saveTaskDocument,
+  taskDirOf,
+  taskExists,
+  taskPaths,
+  taskStatusData,
+  updateStage,
+  type StageName,
+  type TaskDocument,
+  type TaskListItem,
+  type TaskListResult,
+  type TaskPaths,
+  type TaskStatusData,
+} from './taskStore.js';
+import { budgetFromSnapshot } from './budgets.js';
+
+const TASK_CASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const FAIL_ON_VALUES: readonly Verdict['status'][] = ['fail', 'blocked', 'unverified'];
+const TERMINAL_FAIL_STATES = new Set<TaskState>(['CANCELLED', 'FAILED']);
+
+export interface OrchestratorDeps {
+  adapter?: BrainAdapter;
+  stages?: Partial<OrchestratorStageHandlers>;
+  moduleLoader?: OptionalModuleLoader;
+  driver?: CaseDriver;
+  createDriver?: (context: DriverFactoryContext) => CaseDriver | Promise<CaseDriver>;
+  disposeDriver?: (driver: CaseDriver, context: DriverFactoryContext) => void | Promise<void>;
+  writePlanFor?: (definition: TaskCaseDefinition, caseIndex: number) => WritePlanExecution | undefined;
+  env?: NodeJS.ProcessEnv;
+  now?: () => Date;
+  timeoutMs?: number;
+  headed?: boolean;
+  sleep?: (ms: number) => Promise<void>;
+  /** 取消/恢复时对未清理写条目的清理执行器；未提供时如实记为残留。 */
+  cleanupPendingWrite?: (
+    entry: CleanupLedgerEntry,
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
+}
+
+export interface TaskStartOptions {
+  project: LoadedProject;
+  bundlePath: string;
+  configPath?: string;
+  autonomy?: AutonomyLevel;
+  outDir?: string;
+  dryRun?: boolean;
+  failOn?: Verdict['status'][];
+}
+
+export interface TaskResumeOptions {
+  project: LoadedProject;
+  taskId: string;
+  failOn?: Verdict['status'][];
+}
+
+export interface TaskConfirmOptions {
+  project: LoadedProject;
+  taskId: string;
+  scope: 'plan' | 'cases' | 'write';
+  caseIds?: string[];
+  all?: boolean;
+  approvalRef?: string;
+  by: string;
+  note?: string;
+  acceptMigration?: boolean;
+}
+
+export interface TaskCancelOptions {
+  project: LoadedProject;
+  taskId: string;
+  reason?: string;
+}
+
+export interface TaskRunOutcome {
+  task_id: string;
+  task_dir: string;
+  state: TaskState;
+  gaps: Gap[];
+  blockers: Blocker[];
+  artifacts: Record<string, string | undefined>;
+  next_action: TaskNextAction;
+  pending_approvals?: string[];
+  warnings?: string[];
+  verdicts?: Verdict[];
+}
+
+export interface TaskConfirmOutcome {
+  task_id: string;
+  approval_type: 'plan' | 'cases' | 'write';
+  confirmation_refs: string[];
+  approval: unknown;
+  state: TaskState;
+  next_action: TaskNextAction;
+}
+
+export interface TaskCancelOutcome {
+  task_id: string;
+  state: 'CANCELLED';
+  cleanup: {
+    attempted: boolean;
+    ok: boolean;
+    residue: Array<{ ledger_id: string; case_id: string; operation: string; target?: string; reason: string }>;
+  };
+}
+
+interface RunContext {
+  project: LoadedProject;
+  projectDir: string;
+  taskDir: string;
+  paths: TaskPaths;
+  doc: TaskDocument;
+  config: ConfigV1;
+  bundle: InputBundle;
+  adapter: BrainAdapter;
+  autonomy: AutonomyLevel;
+  deps: OrchestratorDeps;
+  nowFn: () => Date;
+  moduleLoader: OptionalModuleLoader;
+  brainBudget?: BrainBudget;
+  brainRecorder?: CountingBrainCallRecorder;
+  warnings: string[];
+  model?: ContractSystemModel;
+  plan?: TestPlan;
+  cases?: TestCaseV1[];
+  caseFiles?: Record<string, string>;
+  records?: ExecutedCaseRecord[];
+  verdicts?: Verdict[];
+}
+
+function stamp(context: RunContext): string {
+  return nowIso(context.nowFn());
+}
+
+function relOf(context: RunContext, absolute: string): string {
+  return portableTaskPath(context.projectDir, context.paths.dir, path.resolve(absolute));
+}
+
+class CountingBrainCallRecorder implements BrainCallRecorder {
+  readonly delegate: BrainCallRecorder;
+  retries: number;
+
+  constructor(delegate: BrainCallRecorder, initialRetries = 0) {
+    this.delegate = delegate;
+    this.retries = initialRetries;
+  }
+
+  record(entry: BrainCallRecord): void {
+    if (entry.meta.attempt > 1 || entry.request.metadata.retry_of !== undefined) {
+      this.retries += 1;
+    }
+    this.delegate.record(entry);
+  }
+}
+
+function displayTaskDir(projectDir: string, taskDir: string): string {
+  const relative = relativePosix(projectDir, taskDir);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    return taskDir;
+  }
+  return relative;
+}
+
+function writeTextAtomic(file: string, content: string): void {
+  ensureDir(path.dirname(file));
+  const temporary = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(temporary, content, 'utf8');
+  fs.renameSync(temporary, file);
+}
+
+function loadBundleFile(file: string): InputBundle {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new V1Error('INPUT_INVALID', `无法读取 InputBundle：${file}`, {
+      reasonCode: 'material_unreadable',
+      details: { cause: errorMessage(error) },
+    });
+  }
+  let parsed: unknown;
+  try {
+    parsed = file.toLowerCase().endsWith('.json') ? JSON.parse(text) : YAML.parse(text);
+  } catch (error) {
+    throw new V1Error('INPUT_INVALID', `InputBundle 解析失败：${file}`, {
+      reasonCode: 'validation_failed',
+      details: { cause: errorMessage(error) },
+    });
+  }
+  const validation = validateWithSchema('input-bundle', parsed);
+  if (!validation.valid) {
+    throw new V1Error('INPUT_INVALID', 'InputBundle 不符合契约 Schema', {
+      reasonCode: 'validation_failed',
+      details: { errors: validation.errors },
+    });
+  }
+  return parsed as InputBundle;
+}
+
+function loadConfigForStart(projectDir: string, configPath?: string): LoadedConfigV1 {
+  if (!configPath) {
+    return loadConfigV1(projectDir);
+  }
+  const file = path.resolve(configPath);
+  if (!exists(file)) {
+    throw new V1Error('CONFIG', `配置文件不存在：${file}`, {
+      reasonCode: 'validation_failed',
+    });
+  }
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(fs.readFileSync(file, 'utf8')) as unknown;
+  } catch (error) {
+    throw new V1Error('CONFIG', `配置文件解析失败：${file}`, {
+      reasonCode: 'validation_failed',
+      details: { cause: errorMessage(error) },
+    });
+  }
+  const { config, warnings } = parseConfigV1(parsed);
+  return { config, warnings, path: file, defaultsApplied: false };
+}
+
+export function parseFailOn(raw?: string): Verdict['status'][] {
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  const result = new Set<Verdict['status']>();
+  for (const token of raw.split(',')) {
+    const value = token.trim();
+    if (value === '') {
+      continue;
+    }
+    if (!(FAIL_ON_VALUES as readonly string[]).includes(value)) {
+      throw new V1Error('USAGE', `--fail-on 取值不合法：${value}`, {
+        reasonCode: 'invalid_argument',
+        hint: '可选值：fail、blocked、unverified（逗号分隔可组合）',
+      });
+    }
+    result.add(value as Verdict['status']);
+  }
+  if (result.size === 0) {
+    throw new V1Error('USAGE', '--fail-on 至少需要一个取值', {
+      reasonCode: 'invalid_argument',
+    });
+  }
+  return [...result];
+}
+
+function blockerOfError(error: V1Error): Blocker {
+  const category = error.details?.category;
+  const validCategory =
+    category === 'tool' ||
+    category === 'environment' ||
+    category === 'data' ||
+    category === 'irreversible'
+      ? category
+      : undefined;
+  const blockerCategory = validCategory ?? 'tool';
+  return normalizeBlocker({
+    code: `blocked:${blockerCategory}`,
+    category: blockerCategory,
+    ...(error.reasonCode ? { reason_code: error.reasonCode } : {}),
+    message: error.message,
+    ...(error.hint ? { hint: error.hint } : {}),
+  });
+}
+
+type BlockableContext = Pick<RunContext, 'doc' | 'projectDir' | 'nowFn' | 'paths'>;
+
+function blockFromError(context: BlockableContext, error: unknown): never {
+  const v1 = toV1Error(error);
+  const next: TaskState = v1.code === ('FAILED' satisfies ErrorCodeV1) ? 'FAILED' : 'BLOCKED';
+  const from = context.doc.state;
+  if (from !== next) {
+    assertTransition(from, next);
+    context.doc.state = next;
+  }
+  context.doc.blockers.push(blockerOfError(v1));
+  delete context.doc.pending_approvals;
+  context.doc.status_reason = v1.message;
+  context.doc.updated_at = nowIso(context.nowFn());
+  saveTaskDocument(context.projectDir, context.doc);
+  throw v1;
+}
+
+function startStage(context: RunContext, stage: StageName): void {
+  const current = context.doc.stages[stage];
+  updateStage(context.doc, stage, {
+    status: 'running',
+    started_at: stamp(context),
+    attempts: (current?.attempts ?? 0) + 1,
+  });
+  context.doc.updated_at = stamp(context);
+}
+
+function finishStage(
+  context: RunContext,
+  stage: StageName,
+  status: 'done' | 'failed' | 'blocked' | 'skipped',
+  artifactRefs: string[] = [],
+): void {
+  updateStage(context.doc, stage, {
+    status,
+    finished_at: stamp(context),
+    ...(artifactRefs.length > 0 ? { artifact_refs: artifactRefs } : {}),
+  });
+  context.doc.updated_at = stamp(context);
+}
+
+function gateRecord(
+  context: RunContext,
+  gateId: keyof typeof GATE_DEFS,
+  status: 'passed' | 'failed',
+  details?: unknown,
+): void {
+  const def = GATE_DEFS[gateId];
+  recordGate(context.doc, {
+    gate_id: def.gate_id,
+    name: def.name,
+    status,
+    checked_at: stamp(context),
+    ...(details !== undefined ? { details } : {}),
+  });
+}
+
+function markGatePending(
+  context: RunContext,
+  gateId: keyof typeof GATE_DEFS,
+  details?: unknown,
+): void {
+  const def = GATE_DEFS[gateId];
+  recordGate(context.doc, {
+    gate_id: def.gate_id,
+    name: def.name,
+    status: 'pending',
+    checked_at: stamp(context),
+    ...(details !== undefined ? { details } : {}),
+  });
+  context.doc.updated_at = stamp(context);
+}
+
+function setState(
+  context: RunContext,
+  next: TaskState,
+  statusReason?: string,
+): void {
+  if (context.doc.state !== next) {
+    assertTransition(context.doc.state, next);
+    context.doc.state = next;
+  }
+  if (statusReason !== undefined) {
+    context.doc.status_reason = statusReason;
+  } else {
+    delete context.doc.status_reason;
+  }
+  if (next !== 'AWAITING_CONFIRMATION') {
+    delete context.doc.pending_approvals;
+  }
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+}
+
+function rememberPending(context: RunContext, pending: readonly string[]): void {
+  context.doc.pending_approvals = [...pending];
+}
+
+function syncBrainUsage(context: RunContext): void {
+  if (context.brainBudget) {
+    const snapshot = context.brainBudget.snapshot();
+    context.doc.budgets.brain_calls.used = snapshot.calls;
+    context.doc.budgets.tokens.used = snapshot.tokens;
+    context.doc.budgets.cost_usd.used = snapshot.cost_usd;
+  }
+  if (context.brainRecorder) {
+    context.doc.retries.brain.used = context.brainRecorder.retries;
+  }
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+}
+
+function listYamlFiles(dir: string): string[] {
+  if (!exists(dir)) {
+    return [];
+  }
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.yaml'))
+      .map((entry) => path.join(dir, entry.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function listJsonFiles(dir: string): string[] {
+  if (!exists(dir)) {
+    return [];
+  }
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+      .map((entry) => path.join(dir, entry.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function collectTreeFiles(dir: string): string[] {
+  if (!exists(dir)) {
+    return [];
+  }
+  const files: string[] = [];
+  const visit = (current: string): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const absolute = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(absolute);
+      } else if (entry.isFile()) {
+        files.push(absolute);
+      }
+    }
+  };
+  try {
+    visit(dir);
+  } catch {
+    return files;
+  }
+  return files.sort();
+}
+
+function runResultFiles(context: RunContext): string[] {
+  if (!exists(context.paths.runs)) {
+    return [];
+  }
+  const files: string[] = [];
+  try {
+    for (const entry of fs.readdirSync(context.paths.runs, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const file = path.join(context.paths.runs, entry.name, 'result.json');
+      if (exists(file)) {
+        files.push(file);
+      }
+    }
+  } catch {
+    return files;
+  }
+  return files.sort();
+}
+
+function taskArtifactPaths(context: RunContext, extra: string[] = []): string[] {
+  const paths: string[] = [
+    context.paths.inputBundle,
+    context.paths.systemModel,
+    context.paths.testPlan,
+  ];
+  paths.push(...runResultFiles(context));
+  paths.push(...listYamlFiles(context.paths.casesDraft));
+  paths.push(...listJsonFiles(context.paths.verdicts));
+  paths.push(...collectTreeFiles(context.paths.delivery));
+  paths.push(...extra);
+  return paths.filter((file) => exists(file));
+}
+
+function currentLedgerCursor(context: RunContext): number {
+  const snapshot = readJsonFileOptional<{ entries?: unknown[] }>(context.paths.cleanupLedger);
+  return Array.isArray(snapshot?.entries) ? snapshot.entries.length : 0;
+}
+
+function writeTaskCheckpoint(
+  context: RunContext,
+  lastSafeState: TaskState,
+  extras: {
+    artifactPaths?: string[];
+    completedCaseIds?: string[];
+    executedCases?: CheckpointCaseRecord[];
+    writeLedgerCursor?: number;
+  } = {},
+): void {
+  const checkpoint = writeCheckpoint({
+    projectDir: context.projectDir,
+    taskDir: context.paths.dir,
+    taskId: context.doc.task_id,
+    lastSafeState,
+    artifactPaths: taskArtifactPaths(context, extras.artifactPaths ?? []),
+    ...(extras.completedCaseIds ? { completedCaseIds: extras.completedCaseIds } : {}),
+    ...(extras.executedCases ? { executedCases: extras.executedCases } : {}),
+    writeLedgerCursor: extras.writeLedgerCursor ?? currentLedgerCursor(context),
+    budget: context.doc.budgets,
+    now: context.nowFn(),
+  });
+  applyCheckpointRef(context.doc, context.projectDir, checkpoint, context.paths.dir);
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+}
+
+function parseTaskPlan(context: RunContext): TestPlan | undefined {
+  if (!exists(context.paths.testPlan)) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(fs.readFileSync(context.paths.testPlan, 'utf8')) as unknown;
+  } catch (error) {
+    throw new V1Error('CONFIG', '测试计划文件解析失败', {
+      reasonCode: 'schema_invalid',
+      details: { cause: errorMessage(error) },
+    });
+  }
+  const validation = validateWithSchema('test-plan', parsed);
+  if (!validation.valid) {
+    throw new V1Error('CONFIG', '测试计划文件不符合 Schema', {
+      reasonCode: 'schema_invalid',
+      details: { errors: validation.errors },
+    });
+  }
+  return parsed as TestPlan;
+}
+
+function requirePlan(context: RunContext): TestPlan {
+  if (context.plan) {
+    return context.plan;
+  }
+  const plan = parseTaskPlan(context);
+  if (!plan) {
+    throw new V1Error('CONFIG', '任务缺少测试计划（test-plan.yaml）', {
+      reasonCode: 'schema_invalid',
+    });
+  }
+  context.plan = plan;
+  return plan;
+}
+
+function parseTaskModel(context: RunContext): ContractSystemModel | undefined {
+  if (!exists(context.paths.systemModel)) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(context.paths.systemModel, 'utf8')) as unknown;
+  } catch (error) {
+    throw new V1Error('CONFIG', '系统模型文件解析失败', {
+      reasonCode: 'schema_invalid',
+      details: { cause: errorMessage(error) },
+    });
+  }
+  return parsed as ContractSystemModel;
+}
+
+function requireModel(context: RunContext): ContractSystemModel {
+  if (context.model) {
+    return context.model;
+  }
+  const model = parseTaskModel(context);
+  if (!model) {
+    throw new V1Error('CONFIG', '任务缺少系统模型（system-model.json）', {
+      reasonCode: 'schema_invalid',
+    });
+  }
+  context.model = model;
+  return model;
+}
+
+function loadTaskCases(context: RunContext): {
+  cases: TestCaseV1[];
+  files: Record<string, string>;
+} {
+  const cases: TestCaseV1[] = [];
+  const files: Record<string, string> = {};
+  for (const file of listYamlFiles(context.paths.casesDraft)) {
+    let parsed: unknown;
+    try {
+      parsed = YAML.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    } catch (error) {
+      throw new V1Error('CONFIG', `用例文件解析失败：${path.basename(file)}`, {
+        reasonCode: 'schema_invalid',
+        details: { cause: errorMessage(error) },
+      });
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new V1Error('CONFIG', `用例文件不是对象：${path.basename(file)}`, {
+        reasonCode: 'schema_invalid',
+      });
+    }
+    const candidate = parsed as TestCaseV1;
+    if (typeof candidate.id !== 'string') {
+      throw new V1Error('CONFIG', `用例文件缺少 id：${path.basename(file)}`, {
+        reasonCode: 'schema_invalid',
+      });
+    }
+    cases.push(candidate);
+    files[candidate.id] = relOf(context, file);
+  }
+  context.cases = cases;
+  context.caseFiles = files;
+  return { cases, files };
+}
+
+function readVerdictFiles(dir: string): Verdict[] {
+  const verdicts: Verdict[] = [];
+  for (const file of listJsonFiles(dir)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    } catch (error) {
+      throw new V1Error('CONFIG', `判定文件解析失败：${path.basename(file)}`, {
+        reasonCode: 'schema_invalid',
+        details: { cause: errorMessage(error) },
+      });
+    }
+    const validation = validateWithSchema('verdict', parsed);
+    if (!validation.valid) {
+      throw new V1Error('CONFIG', `判定文件不符合 Schema：${path.basename(file)}`, {
+        reasonCode: 'schema_invalid',
+        details: { errors: validation.errors },
+      });
+    }
+    verdicts.push(parsed as Verdict);
+  }
+  return verdicts;
+}
+
+function loadVerdictFiles(context: RunContext): Verdict[] {
+  const verdicts = readVerdictFiles(context.paths.verdicts);
+  context.verdicts = verdicts;
+  return verdicts;
+}
+
+function loadExecutedRecords(context: RunContext): ExecutedCaseRecord[] {
+  const checkpoint = readCheckpointDocument(context.paths.dir);
+  const cases = context.cases ?? loadTaskCases(context).cases;
+  const byId = new Map(cases.map((candidate) => [candidate.id, candidate]));
+  const records: ExecutedCaseRecord[] = [];
+  for (const entry of checkpoint?.executed_cases ?? []) {
+    const runDir = resolveTaskStoredPath(context.projectDir, context.paths.dir, entry.run_dir);
+    const runFile = path.join(runDir, 'result.json');
+    const run = readJsonFileOptional<RunResult>(runFile);
+    if (!run) {
+      throw new V1Error('CONFIG', `断点引用的运行结果缺失：${entry.run_id}`, {
+        reasonCode: 'checkpoint_mismatch',
+        details: { run_dir: entry.run_dir },
+      });
+    }
+    const definition = byId.get(entry.case_id);
+    if (!definition) {
+      throw new V1Error('CONFIG', `断点引用的用例缺失：${entry.case_id}`, {
+        reasonCode: 'checkpoint_mismatch',
+        details: { case_id: entry.case_id },
+      });
+    }
+    records.push({
+      case_id: entry.case_id,
+      case_file: entry.case_file,
+      case_definition: definition as unknown as TaskCaseDefinition,
+      run_id: entry.run_id,
+      run,
+      run_dir: runDir,
+      run_dir_relative: entry.run_dir,
+      attempts: entry.attempts,
+      retried: entry.retried,
+      step_retries_used: entry.step_retries_used,
+      capability_missing: [],
+      route: entry.route,
+      ledger_entries: [],
+    });
+  }
+  context.records = records;
+  return records;
+}
+
+function writeCaseDrafts(context: RunContext, cases: readonly TestCaseV1[]): void {
+  ensureDir(context.paths.casesDraft);
+  for (const existing of listYamlFiles(context.paths.casesDraft)) {
+    fs.rmSync(existing, { force: true });
+  }
+  const files: Record<string, string> = {};
+  for (const candidate of cases) {
+    const id = typeof candidate.id === 'string' ? candidate.id : '';
+    if (!TASK_CASE_ID_PATTERN.test(id)) {
+      throw new V1Error('CONFIG', `用例 id 不合法：${String(candidate.id)}`, {
+        reasonCode: 'validation_failed',
+      });
+    }
+    const file = path.join(context.paths.casesDraft, `${id}.yaml`);
+    writeTextAtomic(file, YAML.stringify(candidate, { lineWidth: 0 }));
+    files[id] = relOf(context, file);
+  }
+  context.caseFiles = files;
+}
+
+function pendingReason(pending: readonly string[]): string {
+  return `待人工确认：${pending.join(', ')}`;
+}
+
+function buildOutcome(
+  context: RunContext,
+  options: {
+    pendingApprovals?: string[];
+    nextActionOverride?: TaskNextAction;
+    verdicts?: Verdict[];
+  } = {},
+): TaskRunOutcome {
+  const pending =
+    options.pendingApprovals ??
+    (context.doc.state === 'AWAITING_CONFIRMATION' ? context.doc.pending_approvals : undefined);
+  const nextAction =
+    options.nextActionOverride ??
+    (context.doc.state === 'AWAITING_CONFIRMATION' &&
+    Array.isArray(pending) &&
+    pending.length === 0
+      ? 'continue'
+      : nextActionForTaskState(context.doc.state));
+  return {
+    task_id: context.doc.task_id,
+    task_dir: displayTaskDir(context.projectDir, context.paths.dir),
+    state: context.doc.state,
+    gaps: context.bundle?.gaps ?? [],
+    blockers: context.doc.blockers,
+    artifacts: context.doc.artifacts,
+    next_action: nextAction,
+    ...(pending && pending.length > 0 ? { pending_approvals: pending } : {}),
+    ...(context.warnings.length > 0 ? { warnings: context.warnings } : {}),
+    ...(options.verdicts ? { verdicts: options.verdicts } : {}),
+  };
+}
+
+function applyFailOn(outcome: TaskRunOutcome, failOn: Verdict['status'][]): void {
+  if (failOn.length === 0 || outcome.state !== 'COMPLETED') {
+    return;
+  }
+  const matched = (outcome.verdicts ?? []).filter((verdict) => failOn.includes(verdict.status));
+  if (matched.length === 0) {
+    return;
+  }
+  throw new V1Error(
+    'BLOCKED',
+    `--fail-on 命中 ${matched.length} 条用例判定：${[...new Set(matched.map((item) => item.status))].join(', ')}`,
+    {
+      reasonCode: 'gate_failed',
+      hint: '任务已完成交付，但命中 --fail-on 指定的判定状态',
+      details: {
+        fail_on: failOn,
+        matched_cases: matched.map((item) => ({
+          case_id: item.case_id,
+          status: item.status,
+          reason_code: item.reason_code,
+        })),
+        task_id: outcome.task_id,
+        task_dir: outcome.task_dir,
+      },
+    },
+  );
+}
+
+function buildContext(params: {
+  project: LoadedProject;
+  taskDir: string;
+  doc: TaskDocument;
+  config: ConfigV1;
+  bundle: InputBundle;
+  adapter: BrainAdapter;
+  deps: OrchestratorDeps;
+  nowFn: () => Date;
+}): RunContext {
+  const taskId = params.doc.task_id;
+  const paths = taskPaths(params.project.dir, taskId);
+  return {
+    project: params.project,
+    projectDir: path.resolve(params.project.dir),
+    taskDir: path.resolve(params.taskDir),
+    paths,
+    doc: params.doc,
+    config: params.config,
+    bundle: params.bundle,
+    adapter: params.adapter,
+    autonomy: params.doc.autonomy,
+    deps: params.deps,
+    nowFn: params.nowFn,
+    moduleLoader: params.deps.moduleLoader ?? defaultOptionalModuleLoader,
+    warnings: [],
+  };
+}
+
+interface AdapterResources {
+  adapter: BrainAdapter;
+  budget?: BrainBudget;
+  recorder?: CountingBrainCallRecorder;
+}
+
+function createAdapterFor(
+  projectDir: string,
+  config: ConfigV1,
+  taskDir: string,
+  deps: OrchestratorDeps,
+  nowFn: () => Date,
+  budgets: TaskDocument['budgets'],
+  retriesBrainUsed: number,
+): AdapterResources {
+  if (deps.adapter) {
+    return { adapter: deps.adapter };
+  }
+  const budget = new BrainBudget(budgetLimitsFromConfig(config.brain.budget), {
+    calls: budgets.brain_calls.used,
+    tokens: budgets.tokens.used,
+    cost_usd: budgets.cost_usd.used,
+  });
+  const recorder = new CountingBrainCallRecorder(
+    new FileBrainCallRecorder({ taskDir }),
+    retriesBrainUsed,
+  );
+  const adapter = createBrainAdapter(config.brain, {
+    baseDir: projectDir,
+    env: deps.env ?? process.env,
+    recorder,
+    budget,
+    now: nowFn,
+    ...(deps.sleep ? { sleep: deps.sleep } : {}),
+  });
+  return { adapter, budget, recorder };
+}
+
+async function runInputStages(
+  context: RunContext,
+  rawBundle: InputBundle,
+  dryRun: boolean,
+): Promise<TaskRunOutcome> {
+  try {
+    validateInputReady(rawBundle, { env: context.deps.env ?? process.env, baseDir: context.projectDir });
+  } catch (error) {
+    gateRecord(context, 'G1', 'failed', { error: errorMessage(error) });
+    blockFromError(context, error);
+  }
+  gateRecord(context, 'G1', 'passed', {
+    environments: Array.isArray(rawBundle.target?.environments)
+      ? rawBundle.target.environments.length
+      : 0,
+  });
+  setState(context, 'INTAKEN');
+  startStage(context, 'intake');
+  let intake: IntakeResult;
+  try {
+    intake = await normalizeIntake(rawBundle as unknown as IntakeRequest, {
+      baseDir: context.projectDir,
+      projectDir: context.projectDir,
+      project: context.project,
+      env: context.deps.env ?? process.env,
+      now: context.nowFn(),
+    });
+  } catch (error) {
+    gateRecord(context, 'G1', 'failed', { error: errorMessage(error) });
+    recordGate(context.doc, {
+      gate_id: 'G1b',
+      name: 'InputGaps',
+      status: 'failed',
+      checked_at: stamp(context),
+      details: { error: errorMessage(error) },
+    });
+    finishStage(context, 'intake', 'blocked');
+    blockFromError(context, error);
+  }
+  writeTextAtomic(context.paths.inputBundle, YAML.stringify(intake.bundle, { lineWidth: 0 }));
+  const bundleHash = sha256File(context.paths.inputBundle);
+  context.bundle = intake.bundle;
+  context.doc.goal = intake.bundle.task.goal;
+  context.doc.input = {
+    bundle_id: intake.bundle.bundle_id,
+    bundle_path: relOf(context, context.paths.inputBundle),
+    bundle_sha256: bundleHash,
+    gaps_count: intake.gaps.length,
+    degraded: intake.gaps.some((gap) => gap.severity === 'degrading'),
+  };
+  context.doc.artifacts.input_bundle = relOf(context, context.paths.inputBundle);
+  gateRecord(context, 'G1', 'passed', {
+    gaps: intake.gaps.length,
+    blocking: 0,
+  });
+  recordGate(context.doc, {
+    gate_id: 'G1b',
+    name: 'InputGaps',
+    status: 'passed',
+    checked_at: stamp(context),
+    details: { gaps: intake.gaps.length, blocking: 0 },
+  });
+  finishStage(context, 'intake', 'done', [
+    relOf(context, context.paths.inputBundle),
+    ...intake.artifacts,
+  ]);
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  writeTaskCheckpoint(context, 'INTAKEN', {
+    artifactPaths: intake.artifacts.map((item) => path.resolve(context.projectDir, item)),
+  });
+  if (dryRun) {
+    return buildOutcome(context, { nextActionOverride: 'none' });
+  }
+  return continuePipeline(context);
+}
+
+async function runUnderstandStage(context: RunContext): Promise<void> {
+  if (context.doc.state !== 'UNDERSTANDING') {
+    setState(context, 'UNDERSTANDING');
+  }
+  startStage(context, 'understand');
+  saveTaskDocument(context.projectDir, context.doc);
+  const handler = context.deps.stages?.understand ?? defaultUnderstandStage;
+  let outcome: UnderstandStageOutcome;
+  try {
+    outcome = await handler({
+      bundle: context.bundle,
+      adapter: context.adapter,
+      config: context.config,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      now: context.nowFn(),
+    });
+  } catch (error) {
+    syncBrainUsage(context);
+    gateRecord(context, 'G2', 'failed', { error: errorMessage(error) });
+    finishStage(context, 'understand', 'blocked');
+    blockFromError(context, error);
+  }
+  syncBrainUsage(context);
+  if (typeof outcome?.model !== 'object' || outcome.model === null) {
+    gateRecord(context, 'G2', 'failed', { error: 'missing_model' });
+    finishStage(context, 'understand', 'failed');
+    blockFromError(
+      context,
+      new V1Error('FAILED', 'understand 阶段未返回系统模型', {
+        reasonCode: 'internal_error',
+      }),
+    );
+  }
+  writeJsonFile(context.paths.systemModel, outcome.model);
+  context.model = outcome.model;
+  context.doc.artifacts.system_model = relOf(context, context.paths.systemModel);
+  const gate = evaluateModelGate(outcome.model, {
+    knownMaterialIds: new Set(context.bundle.materials.map((material) => material.material_id)),
+  });
+  if (!gate.passed) {
+    gateRecord(context, 'G2', 'failed', { errors: gate.errors });
+    finishStage(context, 'understand', 'failed', [relOf(context, context.paths.systemModel)]);
+    blockFromError(
+      context,
+      gateFailureError('G2', gate.errors, 'brain_invalid_after_retries'),
+    );
+  }
+  gateRecord(context, 'G2', 'passed', {
+    pages: Array.isArray((outcome.model as unknown as Record<string, unknown>).pages)
+      ? ((outcome.model as unknown as Record<string, unknown>).pages as unknown[]).length
+      : 0,
+  });
+  finishStage(context, 'understand', 'done', [relOf(context, context.paths.systemModel)]);
+  setState(context, 'MODEL_READY');
+  writeTaskCheckpoint(context, 'MODEL_READY');
+}
+
+async function runPlanStage(
+  context: RunContext,
+): Promise<'complete' | 'awaiting'> {
+  const model = requireModel(context);
+  setState(context, 'PLANNING');
+  startStage(context, 'plan');
+  saveTaskDocument(context.projectDir, context.doc);
+  const handler =
+    context.deps.stages?.plan ?? ((input) => defaultPlanStage(input, context.moduleLoader));
+  let outcome: PlanStageOutcome;
+  try {
+    outcome = await handler({
+      bundle: context.bundle,
+      model,
+      adapter: context.adapter,
+      config: context.config,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      now: context.nowFn(),
+    });
+  } catch (error) {
+    syncBrainUsage(context);
+    gateRecord(context, 'G3', 'failed', { error: errorMessage(error) });
+    finishStage(context, 'plan', 'blocked');
+    blockFromError(context, error);
+  }
+  syncBrainUsage(context);
+  const plan = outcome.plan;
+  writeTextAtomic(context.paths.testPlan, YAML.stringify(plan, { lineWidth: 0 }));
+  context.plan = plan;
+  context.doc.artifacts.test_plan = relOf(context, context.paths.testPlan);
+  const capabilityTable = loadCapabilityTable(context);
+  const gate = evaluatePlanGate(plan, {
+    acceptanceCriteria: (context.bundle.task.acceptance_criteria ?? []).map((item) => item.id),
+    config: context.config,
+    capabilityTable,
+  });
+  if (!gate.passed) {
+    gateRecord(context, 'G3', 'failed', { errors: gate.errors });
+    finishStage(context, 'plan', 'failed', [relOf(context, context.paths.testPlan)]);
+    const priority = [
+      'plan_missing_oracle',
+      'plan_uncovered_acceptance_criterion',
+      'plan_write_out_of_phase',
+      'plan_invalid_ref',
+      'plan_incomplete',
+    ];
+    const reason =
+      priority.find((code) => gate.errors.some((error) => error.code === code)) ??
+      'plan_incomplete';
+    blockFromError(context, gateFailureError('G3', gate.errors, reason));
+  }
+  const blocking = blockingQuestions(plan);
+  if (blocking.length > 0) {
+    gateRecord(context, 'G3', 'failed', {
+      blocking_questions: blocking.map((item) => item.question_id),
+    });
+    finishStage(context, 'plan', 'blocked', [relOf(context, context.paths.testPlan)]);
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', `计划存在未回答的阻塞问题：${blocking.map((item) => item.question_id).join(', ')}`, {
+        reasonCode: 'confirmation_required',
+        hint: '由任务方回答阻塞问题后再继续；未回答前不得自动放行',
+        details: { question_ids: blocking.map((item) => item.question_id) },
+      }),
+    );
+  }
+  gateRecord(context, 'G3', 'passed', {
+    test_points: Array.isArray(plan.test_points) ? plan.test_points.length : 0,
+  });
+  finishStage(context, 'plan', 'done', [relOf(context, context.paths.testPlan)]);
+  setState(context, 'PLAN_READY');
+  writeTaskCheckpoint(context, 'PLAN_READY');
+  const decision = decidePlanApproval(context.autonomy, plan);
+  if (decision.required) {
+    rememberPending(context, ['plan']);
+    markGatePending(context, 'G5', { pending: ['plan'] });
+    setState(context, 'AWAITING_CONFIRMATION', decision.reason);
+    writeTaskCheckpoint(context, 'AWAITING_CONFIRMATION');
+    return 'awaiting';
+  }
+  upsertApprovalRecord(context.doc, {
+    approval_type: 'plan',
+    approval_ref: `auto:plan:${planHashOf(plan).slice(0, 8)}`,
+    approved_by: `autonomy:${context.autonomy}`,
+    approved_at: stamp(context),
+    scope: 'plan',
+    artifact_hash: planHashOf(plan),
+  });
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  return 'complete';
+}
+
+function loadCapabilityTable(context: RunContext): string[] | undefined {
+  const loaded = loadCapabilities(context.project);
+  const ids = [...loaded.capabilities.keys()];
+  return ids.length > 0 ? ids : undefined;
+}
+
+async function runDesignStageOnce(
+  context: RunContext,
+  attempt: number,
+): Promise<{ cases: TestCaseV1[]; design: DesignStageOutcome }> {
+  const model = requireModel(context);
+  const plan = requirePlan(context);
+  startStage(context, 'design');
+  saveTaskDocument(context.projectDir, context.doc);
+  const handler =
+    context.deps.stages?.design ?? ((input) => defaultDesignStage(input, context.moduleLoader));
+  let design: DesignStageOutcome;
+  try {
+    design = await handler({
+      bundle: context.bundle,
+      model,
+      plan,
+      adapter: context.adapter,
+      config: context.config,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      now: context.nowFn(),
+      attempt,
+    });
+  } catch (error) {
+    syncBrainUsage(context);
+    gateRecord(context, 'G4', 'failed', { error: errorMessage(error) });
+    finishStage(context, 'design', 'blocked');
+    blockFromError(context, error);
+  }
+  syncBrainUsage(context);
+  const cases = Array.isArray(design.cases) ? design.cases : [];
+  context.cases = cases;
+  try {
+    writeCaseDrafts(context, cases);
+  } catch (error) {
+    finishStage(context, 'design', 'failed');
+    blockFromError(context, error);
+  }
+  context.doc.artifacts.cases_dir = relOf(context, context.paths.casesDraft);
+  finishStage(context, 'design', 'done', [relOf(context, context.paths.casesDraft)]);
+  setState(context, 'CASES_DRAFTED');
+  return { cases, design };
+}
+
+function writeValidationArtifacts(
+  context: RunContext,
+  cases: readonly TestCaseV1[],
+  gate: { passed: boolean; errors: Array<{ path: string; code: string; message: string }> },
+): string {
+  ensureDir(context.paths.validation);
+  const reportFile = path.join(context.paths.validation, 'report.json');
+  const coverageFile = path.join(context.paths.validation, 'coverage.json');
+  writeJsonFile(reportFile, {
+    task_id: context.doc.task_id,
+    generated_at: stamp(context),
+    passed: gate.passed,
+    cases: cases.length,
+    errors: gate.errors,
+  });
+  const coverage = cases.map((candidate) => ({
+    case_id: candidate.id,
+    test_point_ids: candidate.test_point_ids ?? [],
+  }));
+  writeJsonFile(coverageFile, {
+    task_id: context.doc.task_id,
+    generated_at: stamp(context),
+    cases: coverage,
+  });
+  return relOf(context, reportFile);
+}
+
+async function validateCasesOnce(
+  context: RunContext,
+  cases: readonly TestCaseV1[],
+): Promise<{ passed: boolean; errors: Array<{ path: string; code: string; message: string }> }> {
+  const plan = requirePlan(context);
+  if (context.doc.state !== 'VALIDATING') {
+    setState(context, 'VALIDATING');
+  }
+  startStage(context, 'validate');
+  const gate = evaluateCaseStaticGate(cases, plan, {
+    capabilityTable: loadCapabilityTable(context),
+  });
+  const report = writeValidationArtifacts(context, cases, gate);
+  if (gate.passed) {
+    gateRecord(context, 'G4', 'passed', {
+      cases: cases.length,
+      errors: 0,
+    });
+    finishStage(context, 'validate', 'done', [report]);
+  } else {
+    gateRecord(context, 'G4', 'failed', { errors: gate.errors });
+    finishStage(context, 'validate', 'failed', [report]);
+  }
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  return gate;
+}
+
+function caseCapabilities(candidate: TestCaseV1): string[] {
+  const ids = new Set<string>(candidate.requires ?? []);
+  for (const claim of candidate.capability_claims ?? []) {
+    if (typeof claim.capability === 'string') {
+      ids.add(claim.capability);
+    }
+  }
+  return [...ids];
+}
+
+function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]): string[] {
+  const plan = requirePlan(context);
+  const pending: string[] = [];
+  for (const candidate of cases) {
+    const caseFile = path.join(context.paths.casesDraft, `${candidate.id}.yaml`);
+    const decision = decideCaseConfirmation(context.autonomy, candidate, plan);
+    if (decision.required) {
+      const verification = verifyCaseConfirmation({
+        project: context.project,
+        taskId: context.doc.task_id,
+        taskDir: context.paths.dir,
+        caseFile,
+        caseId: candidate.id,
+        requireHuman: true,
+      });
+      if (verification.ok && verification.confirmation) {
+        upsertApprovalRecord(
+          context.doc,
+          caseApprovalRecord(context.projectDir, context.doc.task_id, context.paths.dir, verification.confirmation),
+        );
+      } else {
+        pending.push(candidate.id);
+      }
+      continue;
+    }
+    const verification = verifyCaseConfirmation({
+      project: context.project,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      caseFile,
+      caseId: candidate.id,
+      requireHuman: false,
+    });
+    if (verification.ok && verification.confirmation) {
+      upsertApprovalRecord(
+        context.doc,
+        caseApprovalRecord(context.projectDir, context.doc.task_id, context.paths.dir, verification.confirmation),
+      );
+      continue;
+    }
+    const auto = writeAutoCaseConfirmation({
+      project: context.project,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      caseFile,
+      level: context.autonomy,
+      now: context.nowFn(),
+    });
+    upsertApprovalRecord(
+      context.doc,
+      caseApprovalRecord(context.projectDir, context.doc.task_id, context.paths.dir, auto.confirmation),
+    );
+  }
+  const writeCases = cases.filter(isWriteCase);
+  if (writeCases.length > 0) {
+    const verification = verifyWriteApproval({
+      project: context.project,
+      projectDir: context.projectDir,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      approvals: context.doc.approvals,
+    });
+    if (!verification.ok || !verification.approval) {
+      pending.push('write');
+    } else {
+      const approval = verification.approval;
+      const requiredCaps = new Set(writeCases.flatMap((candidate) => caseCapabilities(candidate)));
+      const covered = [...requiredCaps].every((capability) =>
+        approval.capability_ids.includes(capability),
+      );
+      if (!covered) {
+        pending.push('write');
+      }
+    }
+  }
+  return [...new Set(pending)];
+}
+
+function designCompleted(context: RunContext): boolean {
+  return (
+    context.doc.stages.design?.status === 'done' &&
+    context.doc.stages.validate?.status === 'done'
+  );
+}
+
+function planApprovalPending(context: RunContext): string[] {
+  const plan = requirePlan(context);
+  const decision = decidePlanApproval(context.autonomy, plan);
+  if (!decision.required) {
+    return [];
+  }
+  const verification = verifyPlanApproval({
+    projectDir: context.projectDir,
+    taskId: context.doc.task_id,
+    taskDir: context.paths.dir,
+    plan,
+    approvals: context.doc.approvals,
+    requireHuman: true,
+  });
+  return verification.ok ? [] : ['plan'];
+}
+
+/** 进入 READY_TO_EXECUTE 前必须齐全的确认项：设计校验完成、用例非空、计划审批、用例/写审批。 */
+function pendingBeforeExecution(context: RunContext, cases: readonly TestCaseV1[]): string[] {
+  if (!designCompleted(context) || cases.length === 0) {
+    return ['design'];
+  }
+  const pending = [...planApprovalPending(context), ...ensureConfirmations(context, cases)];
+  return [...new Set(pending)];
+}
+
+async function confirmAfterValidation(
+  context: RunContext,
+  cases: readonly TestCaseV1[],
+): Promise<string[]> {
+  let pending: string[];
+  try {
+    pending = pendingBeforeExecution(context, cases);
+  } catch (error) {
+    blockFromError(context, error);
+  }
+  if (pending.length > 0) {
+    rememberPending(context, pending);
+    markGatePending(context, 'G5', { pending });
+    setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
+    writeTaskCheckpoint(context, 'AWAITING_CONFIRMATION');
+    return pending;
+  }
+  rememberPending(context, []);
+  setState(context, 'READY_TO_EXECUTE');
+  gateRecord(context, 'G5', 'passed', { confirmations: cases.length });
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
+  return [];
+}
+
+async function runDesignAndConfirmStage(context: RunContext): Promise<string[]> {
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const current = context.doc.state;
+    if (current === 'AWAITING_CONFIRMATION') {
+      setState(context, 'DESIGNING');
+    } else if (current === 'PLAN_READY') {
+      setState(context, 'DESIGNING');
+    } else if (current === 'VALIDATING') {
+      setState(context, 'DESIGNING');
+    } else if (current !== 'DESIGNING') {
+      throw new V1Error('CONFIG', `当前状态不允许进入设计阶段：${current}`, {
+        reasonCode: 'validation_failed',
+        details: { state: current },
+      });
+    }
+    const design = await runDesignStageOnce(context, attempt);
+    const gate = await validateCasesOnce(context, design.cases);
+    if (gate.passed) {
+      return confirmAfterValidation(context, design.cases);
+    }
+    if (attempt >= 2) {
+      blockFromError(
+        context,
+        gateFailureError('G4', gate.errors, 'case_static_invalid'),
+      );
+    }
+  }
+  return [];
+}
+
+async function validateAndConfirmExisting(context: RunContext): Promise<string[]> {
+  const { cases } = loadTaskCases(context);
+  if (context.doc.state === 'CASES_DRAFTED') {
+    setState(context, 'VALIDATING');
+  } else if (context.doc.state !== 'VALIDATING') {
+    setState(context, 'VALIDATING');
+  }
+  const gate = await validateCasesOnce(context, cases);
+  if (!gate.passed) {
+    blockFromError(context, gateFailureError('G4', gate.errors, 'case_static_invalid'));
+  }
+  return confirmAfterValidation(context, cases);
+}
+
+function recordToCheckpoint(context: RunContext, record: ExecutedCaseRecord): CheckpointCaseRecord {
+  return {
+    case_id: record.case_id,
+    case_file: record.case_file,
+    run_id: record.run_id,
+    run_dir: relOf(context, record.run_dir),
+    route: record.route,
+    attempts: record.attempts,
+    retried: record.retried,
+    step_retries_used: record.step_retries_used,
+  };
+}
+
+function buildDriverHooks(
+  context: RunContext,
+): Pick<OrchestratorDeps, 'driver' | 'createDriver' | 'disposeDriver'> {
+  if (context.deps.driver !== undefined) {
+    return { driver: context.deps.driver };
+  }
+  if (context.deps.createDriver) {
+    return {
+      createDriver: context.deps.createDriver,
+      disposeDriver: context.deps.disposeDriver,
+    };
+  }
+  const sessions = new Map<CaseDriver, BrowserSession>();
+  return {
+    createDriver: async (input: DriverFactoryContext) => {
+      const environment = requireEnvironment(context.project);
+      const capture = effectiveCaseCapture(
+        context.project,
+        input.caseDefinition as unknown as CaseDefinition,
+      );
+      const session = await openSession(context.project, {
+        headed: context.deps.headed === true,
+        runId: input.runId,
+        audit: input.audit,
+        evidenceDir: input.evidenceDir,
+        env: context.deps.env ?? process.env,
+        timeoutMs: context.deps.timeoutMs ?? 30_000,
+        capture,
+        runDir: input.runDir,
+      });
+      const driver = new PlaywrightCaseDriver(
+        session,
+        context.project,
+        environment.base_url,
+        input.audit,
+        context.deps.env ?? process.env,
+      );
+      sessions.set(driver, session);
+      return driver;
+    },
+    disposeDriver: async (driver: CaseDriver) => {
+      const session = sessions.get(driver);
+      sessions.delete(driver);
+      if (session) {
+        await session.close();
+      }
+    },
+  };
+}
+
+function rawCheckpointRecords(context: RunContext): CheckpointCaseRecord[] {
+  return readCheckpointDocument(context.paths.dir)?.executed_cases ?? [];
+}
+
+async function runExecuteStage(context: RunContext): Promise<void> {
+  if (context.doc.state !== 'EXECUTING') {
+    setState(context, 'EXECUTING');
+  }
+  const casesBundle = loadTaskCases(context);
+  if (casesBundle.cases.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '任务没有可执行用例，无法进入执行阶段', {
+        reasonCode: 'gate_failed',
+      }),
+    );
+  }
+  const priorRaw = rawCheckpointRecords(context);
+  const priorRecords = priorRaw.length > 0 ? loadExecutedRecords(context) : [];
+  const priorIds = new Set(priorRaw.map((item) => item.case_id));
+  const pendingLedger = CleanupLedger.load(context.paths.cleanupLedger);
+  if (pendingLedger && pendingLedger.pendingEntries().length > 0) {
+    const recovered = await pendingLedger.cleanupPending(context.deps.cleanupPendingWrite);
+    pendingLedger.save(context.paths.cleanupLedger);
+    writeTaskCheckpoint(context, 'EXECUTING', {
+      executedCases: priorRaw,
+      writeLedgerCursor: currentLedgerCursor(context),
+    });
+    if (!recovered.ok) {
+      const reason = `恢复前写清理存在残留：${recovered.residue.map((item) => item.reason).join('；')}`;
+      const blocker = normalizeBlocker({
+        code: 'blocked:irreversible',
+        category: 'irreversible',
+        reason_code: 'blocked_irreversible',
+        message: reason,
+      });
+      context.doc.blockers.push(blocker);
+      blockFromError(
+        context,
+        new V1Error('BLOCKED', reason, {
+          reasonCode: 'blocked_irreversible',
+          details: { residue: recovered.residue },
+        }),
+      );
+    }
+  }
+  const remaining = casesBundle.cases.filter((candidate) => !priorIds.has(candidate.id));
+  if (remaining.length === 0) {
+    finishStage(context, 'execute', 'done');
+    context.records = priorRecords;
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+    return;
+  }
+  startStage(context, 'execute');
+  const budget = budgetFromSnapshot(context.doc.budgets, context.config, () =>
+    context.nowFn().getTime(),
+  );
+  const hooks = buildDriverHooks(context);
+  const checkpointRecords: CheckpointCaseRecord[] = [...priorRaw];
+  let execution: TaskExecutionResult;
+  try {
+    execution = await executeTask({
+      taskId: context.doc.task_id,
+      project: context.project,
+      cases: remaining.map((candidate) => ({
+        definition: candidate as unknown as TaskCaseDefinition,
+        caseFile: casesBundle.files[candidate.id] ?? relOf(context, path.join(context.paths.casesDraft, `${candidate.id}.yaml`)),
+      })),
+      ...(hooks.driver !== undefined ? { driver: hooks.driver } : {}),
+      ...(hooks.createDriver ? { createDriver: hooks.createDriver } : {}),
+      ...(hooks.disposeDriver ? { disposeDriver: hooks.disposeDriver } : {}),
+      ...(context.deps.writePlanFor ? { writePlanFor: context.deps.writePlanFor } : {}),
+      mode: (context.bundle.task.execution_mode ?? 'readonly') as TaskExecutionMode,
+      budget,
+      retry: {
+        step_retries: context.config.orchestrator.retry.step_retries,
+        case_retries: context.config.orchestrator.retry.case_retries,
+      },
+      taskDir: context.paths.dir,
+      acquireWriteLock: true,
+      strictRun: true,
+      env: context.deps.env ?? process.env,
+      now: context.nowFn,
+      ledgerFile: context.paths.cleanupLedger,
+      onCaseExecuted: (record) => {
+        checkpointRecords.push(recordToCheckpoint(context, record));
+        writeTaskCheckpoint(context, 'EXECUTING', {
+          executedCases: checkpointRecords,
+          writeLedgerCursor: currentLedgerCursor(context),
+        });
+      },
+    });
+  } catch (error) {
+    finishStage(context, 'execute', 'failed');
+    blockFromError(context, error);
+  }
+  context.doc.budgets = execution.budget;
+  context.doc.retries.step.used += execution.step_retries_used;
+  context.doc.retries.case.used += execution.cases.reduce(
+    (total, record) => total + Math.max(0, record.attempts - 1),
+    0,
+  );
+  const newRecords = execution.cases.map((record) => ({
+    ...record,
+    run_dir_relative: relOf(context, record.run_dir),
+  }));
+  const combined = [...priorRecords, ...newRecords];
+  const order = new Map(casesBundle.cases.map((candidate, index) => [candidate.id, index]));
+  combined.sort((left, right) => (order.get(left.case_id) ?? 0) - (order.get(right.case_id) ?? 0));
+  context.records = combined;
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  if (execution.status === 'blocked') {
+    finishStage(context, 'execute', 'blocked');
+    for (const blocker of execution.blockers) {
+      context.doc.blockers.push(blocker);
+    }
+    const first = execution.blockers[0];
+    context.doc.status_reason = first?.message ?? '执行阶段阻塞';
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', first?.message ?? '执行阶段阻塞', {
+        reasonCode: (first?.reason_code ?? 'gate_failed') as never,
+        details: { blockers: execution.blockers },
+      }),
+    );
+  }
+  finishStage(context, 'execute', 'done');
+  writeTaskCheckpoint(context, 'EXECUTING', {
+    executedCases: checkpointRecords,
+    writeLedgerCursor: currentLedgerCursor(context),
+  });
+}
+
+async function runJudgeStage(context: RunContext): Promise<void> {
+  requirePlan(context);
+  const cases = context.cases ?? loadTaskCases(context).cases;
+  const records = context.records ?? loadExecutedRecords(context);
+  if (records.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '没有可判定的执行记录', { reasonCode: 'gate_failed' }),
+    );
+  }
+  if (context.doc.state !== 'JUDGING') {
+    setState(context, 'JUDGING');
+  }
+  startStage(context, 'judge');
+  saveTaskDocument(context.projectDir, context.doc);
+  const verdicts: Verdict[] = [];
+  const caseById = new Map(cases.map((candidate) => [candidate.id, candidate]));
+  ensureDir(context.paths.verdicts);
+  for (const record of records) {
+    const definition = caseById.get(record.case_id) ?? record.case_definition;
+    let judged: Verdict;
+    try {
+      const result = await judgeCaseWithTriage({
+        taskId: context.doc.task_id,
+        caseDefinition: definition as unknown as Parameters<typeof judgeCaseWithTriage>[0]['caseDefinition'],
+        run: record.run,
+        decidedAt: stamp(context),
+        adapter: context.adapter,
+        systemModelRefs: [],
+        language: context.bundle.task.delivery.language,
+        timeoutMs: context.config.brain.timeout_ms,
+        promptVersion: context.config.brain.prompt_version,
+      });
+      judged = result.verdict;
+    } catch (error) {
+      syncBrainUsage(context);
+      finishStage(context, 'judge', 'failed');
+      blockFromError(context, error);
+    }
+    verdicts.push(judged);
+    writeJsonFile(path.join(context.paths.verdicts, `${judged.case_id}.json`), judged);
+  }
+  syncBrainUsage(context);
+  context.verdicts = verdicts;
+  context.doc.artifacts.verdicts_dir = relOf(context, context.paths.verdicts);
+  const gate = evaluateVerdictGate(verdicts, {
+    minCompleteness: context.config.orchestrator.gates.evidence_completeness,
+    runs: records.map((record) => record.run),
+  });
+  if (!gate.passed) {
+    gateRecord(context, 'G6', 'failed', { errors: gate.errors });
+    finishStage(context, 'judge', 'failed', [relOf(context, context.paths.verdicts)]);
+    const reason = gate.errors.some((error) => error.code === 'evidence_insufficient')
+      ? 'evidence_insufficient'
+      : 'gate_failed';
+    blockFromError(context, gateFailureError('G6', gate.errors, reason));
+  }
+  gateRecord(context, 'G6', 'passed', {
+    verdicts: verdicts.length,
+    blocked: verdicts.filter((item) => item.status === 'blocked').length,
+  });
+  finishStage(context, 'judge', 'done', [relOf(context, context.paths.verdicts)]);
+  setState(context, 'DELIVERING');
+  writeTaskCheckpoint(context, 'DELIVERING');
+}
+
+function resolveDeliverFile(context: RunContext, file: string): string {
+  const fromProject = path.resolve(context.projectDir, file);
+  if (exists(fromProject)) {
+    return fromProject;
+  }
+  const fromDelivery = path.resolve(context.paths.delivery, file);
+  if (exists(fromDelivery)) {
+    return fromDelivery;
+  }
+  return fromProject;
+}
+
+async function runDeliverStage(context: RunContext): Promise<void> {
+  requirePlan(context);
+  const cases = context.cases ?? loadTaskCases(context).cases;
+  const records = context.records ?? loadExecutedRecords(context);
+  const verdicts = context.verdicts ?? loadVerdictFiles(context);
+  if (verdicts.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '交付缺少判定结果', { reasonCode: 'gate_failed' }),
+    );
+  }
+  if (context.doc.state !== 'DELIVERING') {
+    setState(context, 'DELIVERING');
+  }
+  startStage(context, 'deliver');
+  saveTaskDocument(context.projectDir, context.doc);
+  const handler =
+    context.deps.stages?.deliver ?? ((input) => defaultDeliverStage(input, context.moduleLoader));
+  let outcome: DeliverStageOutcome;
+  try {
+    outcome = await handler({
+      project: context.project,
+      projectDir: context.projectDir,
+      taskId: context.doc.task_id,
+      taskDir: context.paths.dir,
+      deliveryDir: context.paths.delivery,
+      bundle: context.bundle,
+      plan: requirePlan(context),
+      cases,
+      caseFiles: context.caseFiles ?? {},
+      records,
+      verdicts,
+      config: context.config,
+      now: context.nowFn(),
+      language: context.bundle.task.delivery.language,
+    });
+  } catch (error) {
+    finishStage(context, 'deliver', 'blocked');
+    blockFromError(context, error);
+  }
+  if (outcome.valid === false) {
+    finishStage(context, 'deliver', 'failed');
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '交付五件套不完整或校验未通过', {
+        reasonCode: 'gate_failed',
+        details: { errors: outcome.errors ?? [] },
+      }),
+    );
+  }
+  const deliveryDir = outcome.delivery_dir ?? context.paths.delivery;
+  const requiredPieces = [
+    '01-test-plan',
+    '02-cases',
+    '03-run-results',
+    '04-evidence-pack',
+    '05-delivery-report',
+  ];
+  const missingPieces = requiredPieces.filter((piece) => !exists(path.join(deliveryDir, piece)));
+  if (missingPieces.length > 0) {
+    finishStage(context, 'deliver', 'failed');
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', `交付五件套不完整：缺少 ${missingPieces.join(', ')}`, {
+        reasonCode: 'gate_failed',
+        details: { missing_pieces: missingPieces, delivery_dir: relOf(context, deliveryDir) },
+      }),
+    );
+  }
+  const files = (outcome.files ?? []).map((file) => resolveDeliverFile(context, file));
+  const reportFile = path.join(deliveryDir, '05-delivery-report', 'delivery-report.json');
+  const metricsFile = path.join(deliveryDir, 'metrics.json');
+  const evidenceDir = path.join(deliveryDir, '04-evidence-pack');
+  if (exists(reportFile)) {
+    context.doc.artifacts.delivery_report = relOf(context, reportFile);
+  }
+  if (exists(metricsFile)) {
+    context.doc.artifacts.metrics = relOf(context, metricsFile);
+  }
+  if (exists(evidenceDir)) {
+    context.doc.artifacts.evidence_pack = relOf(context, evidenceDir);
+  }
+  finishStage(
+    context,
+    'deliver',
+    'done',
+    files.length > 0 ? files.map((file) => relOf(context, file)) : [relOf(context, deliveryDir)],
+  );
+  setState(context, 'COMPLETED');
+  writeTaskCheckpoint(context, 'COMPLETED', { artifactPaths: files });
+}
+
+async function runExecuteJudgeDeliver(context: RunContext): Promise<TaskRunOutcome> {
+  await runExecuteStage(context);
+  await runJudgeStage(context);
+  await runDeliverStage(context);
+  return buildOutcome(context, { verdicts: context.verdicts });
+}
+
+async function continuePipeline(context: RunContext): Promise<TaskRunOutcome> {
+  await runUnderstandStage(context);
+  const planStatus = await runPlanStage(context);
+  if (planStatus === 'awaiting') {
+    return buildOutcome(context, { pendingApprovals: ['plan'] });
+  }
+  const pending = await runDesignAndConfirmStage(context);
+  if (pending.length > 0) {
+    return buildOutcome(context, { pendingApprovals: pending });
+  }
+  return runExecuteJudgeDeliver(context);
+}
+
+async function handleReadyToExecute(context: RunContext): Promise<TaskRunOutcome> {
+  const { cases } = loadTaskCases(context);
+  if (!designCompleted(context)) {
+    const pending = planApprovalPending(context);
+    rememberPending(context, pending);
+    if (pending.length > 0) {
+      markGatePending(context, 'G5', { pending });
+    }
+    setState(
+      context,
+      'AWAITING_CONFIRMATION',
+      pending.length > 0 ? pendingReason(pending) : '等待继续设计与校验',
+    );
+    return buildOutcome(context, { pendingApprovals: pending });
+  }
+  if (cases.length === 0) {
+    blockFromError(
+      context,
+      new V1Error('BLOCKED', '任务没有用例，无法进入执行阶段', { reasonCode: 'gate_failed' }),
+    );
+  }
+  const pending = pendingBeforeExecution(context, cases);
+  if (pending.length > 0) {
+    rememberPending(context, pending);
+    markGatePending(context, 'G5', { pending });
+    setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
+    return buildOutcome(context, { pendingApprovals: pending });
+  }
+  rememberPending(context, []);
+  gateRecord(context, 'G5', 'passed', { confirmations: cases.length });
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
+  return runExecuteJudgeDeliver(context);
+}
+
+async function handleAwaiting(context: RunContext): Promise<TaskRunOutcome> {
+  const plan = requirePlan(context);
+  const designDone =
+    context.doc.stages.design?.status === 'done' &&
+    context.doc.stages.validate?.status === 'done';
+  if (!designDone) {
+    const decision = decidePlanApproval(context.autonomy, plan);
+    if (decision.required) {
+      const verification = verifyPlanApproval({
+        projectDir: context.projectDir,
+        taskId: context.doc.task_id,
+        taskDir: context.paths.dir,
+        plan,
+        approvals: context.doc.approvals,
+        requireHuman: true,
+      });
+      if (!verification.ok) {
+        rememberPending(context, ['plan']);
+        markGatePending(context, 'G5', { pending: ['plan'] });
+        setState(context, 'AWAITING_CONFIRMATION', pendingReason(['plan']));
+        return buildOutcome(context, { pendingApprovals: ['plan'] });
+      }
+    }
+    requireModel(context);
+    setState(context, 'DESIGNING');
+    const pending = await runDesignAndConfirmStage(context);
+    if (pending.length > 0) {
+      return buildOutcome(context, { pendingApprovals: pending });
+    }
+    return runExecuteJudgeDeliver(context);
+  }
+  const { cases } = context.cases ? { cases: context.cases } : loadTaskCases(context);
+  const pending = pendingBeforeExecution(context, cases);
+  if (pending.length > 0) {
+    rememberPending(context, pending);
+    markGatePending(context, 'G5', { pending });
+    setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
+    return buildOutcome(context, { pendingApprovals: pending });
+  }
+  rememberPending(context, []);
+  setState(context, 'READY_TO_EXECUTE');
+  gateRecord(context, 'G5', 'passed', { confirmations: cases.length });
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
+  return runExecuteJudgeDeliver(context);
+}
+
+async function handleResumeFromBlocked(
+  context: RunContext,
+  lastSafe: TaskState,
+): Promise<TaskRunOutcome> {
+  if (!RESUMABLE_STATES.includes(lastSafe)) {
+    throw new V1Error('CONFIG', `断点安全状态不可恢复：${lastSafe}`, {
+      reasonCode: 'schema_invalid',
+      details: { last_safe_state: lastSafe },
+    });
+  }
+  context.doc.blockers = [];
+  setState(context, lastSafe);
+  switch (lastSafe) {
+    case 'CREATED': {
+      const raw = loadBundleFile(context.paths.inputBundle);
+      context.bundle = raw;
+      return runInputStages(context, raw, false);
+    }
+    case 'INTAKEN':
+    case 'UNDERSTANDING':
+      return continuePipeline(context);
+    case 'MODEL_READY':
+    case 'PLANNING': {
+      const planStatus = await runPlanStage(context);
+      if (planStatus === 'awaiting') {
+        return buildOutcome(context, { pendingApprovals: ['plan'] });
+      }
+      const pending = await runDesignAndConfirmStage(context);
+      if (pending.length > 0) {
+        return buildOutcome(context, { pendingApprovals: pending });
+      }
+      return runExecuteJudgeDeliver(context);
+    }
+    case 'PLAN_READY': {
+      const plan = requirePlan(context);
+      const decision = decidePlanApproval(context.autonomy, plan);
+      if (decision.required) {
+        const verification = verifyPlanApproval({
+          projectDir: context.projectDir,
+          taskId: context.doc.task_id,
+          taskDir: context.paths.dir,
+          plan,
+          approvals: context.doc.approvals,
+          requireHuman: true,
+        });
+        if (!verification.ok) {
+          rememberPending(context, ['plan']);
+          markGatePending(context, 'G5', { pending: ['plan'] });
+          setState(context, 'AWAITING_CONFIRMATION', pendingReason(['plan']));
+          writeTaskCheckpoint(context, 'AWAITING_CONFIRMATION');
+          return buildOutcome(context, { pendingApprovals: ['plan'] });
+        }
+      }
+      requireModel(context);
+      const pending = await runDesignAndConfirmStage(context);
+      if (pending.length > 0) {
+        return buildOutcome(context, { pendingApprovals: pending });
+      }
+      return runExecuteJudgeDeliver(context);
+    }
+    case 'DESIGNING': {
+      requireModel(context);
+      requirePlan(context);
+      const pending = await runDesignAndConfirmStage(context);
+      if (pending.length > 0) {
+        return buildOutcome(context, { pendingApprovals: pending });
+      }
+      return runExecuteJudgeDeliver(context);
+    }
+    case 'CASES_DRAFTED':
+    case 'VALIDATING': {
+      requirePlan(context);
+      const pending = await validateAndConfirmExisting(context);
+      if (pending.length > 0) {
+        return buildOutcome(context, { pendingApprovals: pending });
+      }
+      return runExecuteJudgeDeliver(context);
+    }
+    case 'AWAITING_CONFIRMATION':
+      return handleAwaiting(context);
+    case 'READY_TO_EXECUTE':
+      return handleReadyToExecute(context);
+    case 'EXECUTING':
+      return runExecuteJudgeDeliver(context);
+    case 'JUDGING':
+      await runJudgeStage(context);
+      return runDeliverStageOnly(context);
+    case 'DELIVERING':
+      return runDeliverStageOnly(context);
+    default: {
+      throw new V1Error('CONFIG', `未知的断点安全状态：${String(lastSafe)}`, {
+        reasonCode: 'schema_invalid',
+      });
+    }
+  }
+}
+
+async function runDeliverStageOnly(context: RunContext): Promise<TaskRunOutcome> {
+  await runDeliverStage(context);
+  return buildOutcome(context, { verdicts: context.verdicts ?? loadVerdictFiles(context) });
+}
+
+export async function runTaskStart(
+  options: TaskStartOptions,
+  deps: OrchestratorDeps = {},
+): Promise<TaskRunOutcome> {
+  const projectDir = path.resolve(options.project.dir);
+  const nowFn = deps.now ?? (() => new Date());
+  const bundlePath = path.resolve(options.bundlePath);
+  const rawBundle = loadBundleFile(bundlePath);
+  const configLoaded = loadConfigForStart(projectDir, options.configPath);
+  const config = configLoaded.config;
+  if (!options.configPath && configLoaded.path === null) {
+    writeTextAtomic(path.join(projectDir, 'aitest.yaml'), YAML.stringify(defaultConfigV1(), { lineWidth: 0 }));
+    for (const dir of ['inputs', 'tasks', 'knowledge/v1', 'knowledge/v1/recipes']) {
+      ensureDir(path.join(projectDir, dir));
+    }
+  }
+  const declared = isAutonomyLevel(rawBundle.task?.autonomy_level)
+    ? rawBundle.task.autonomy_level
+    : config.orchestrator.autonomy_default;
+  const autonomy = resolveAutonomyLevel(declared, options.autonomy);
+  const providedTaskId = rawBundle.task?.task_id;
+  const taskId =
+    typeof providedTaskId === 'string' && providedTaskId.trim() !== ''
+      ? providedTaskId
+      : generateTaskId(nowFn(), `${rawBundle.bundle_id}:${nowFn().toISOString()}`);
+  const taskDir = options.outDir
+    ? path.resolve(options.outDir)
+    : taskPaths(projectDir, taskId).dir;
+  if (options.outDir) {
+    registerTaskLocation(projectDir, taskId, taskDir);
+  }
+  const lock = acquireTaskLock(taskDir, taskId, { now: nowFn });
+  try {
+    if (taskExists(projectDir, taskId)) {
+      throw new V1Error('CONFIG', `任务已存在：${taskId}`, {
+        reasonCode: 'validation_failed',
+        hint: '使用新的任务 ID，或对已有任务执行 task resume/status',
+      });
+    }
+    const paths = ensureTaskDirs(projectDir, taskId);
+    writeTextAtomic(paths.inputBundle, fs.readFileSync(bundlePath, 'utf8'));
+    const rawGapCount = Array.isArray(rawBundle.gaps) ? rawBundle.gaps.length : 0;
+    const doc = createTaskDocument({
+      taskId,
+      projectId: options.project.data.identity.id,
+      goal: rawBundle.task.goal,
+      autonomy,
+      input: {
+        bundle_id: rawBundle.bundle_id,
+        bundle_path: portableTaskPath(projectDir, paths.dir, paths.inputBundle),
+        bundle_sha256: sha256File(paths.inputBundle),
+        gaps_count: rawGapCount,
+        degraded: (rawBundle.gaps ?? []).some((gap) => gap.severity === 'degrading'),
+      },
+      config,
+      model: null,
+      now: nowFn(),
+    });
+    doc.artifacts.input_bundle = portableTaskPath(projectDir, paths.dir, paths.inputBundle);
+    saveTaskDocument(projectDir, doc);
+    // 先写 CREATED 断点：输入校验阻塞后仍可按断点恢复。
+    const initialContext = buildContext({
+      project: options.project,
+      taskDir: paths.dir,
+      doc,
+      config,
+      bundle: rawBundle,
+      adapter: deps.adapter ?? (undefined as unknown as BrainAdapter),
+      deps,
+      nowFn,
+    });
+    initialContext.warnings = [...configLoaded.warnings];
+    writeTaskCheckpoint(initialContext, 'CREATED');
+    let resources: AdapterResources;
+    try {
+      resources = createAdapterFor(
+        projectDir,
+        config,
+        paths.dir,
+        deps,
+        nowFn,
+        doc.budgets,
+        doc.retries.brain.used,
+      );
+    } catch (error) {
+      gateRecord(initialContext, 'G1', 'failed', { error: errorMessage(error) });
+      blockFromError(initialContext, error);
+    }
+    initialContext.adapter = resources.adapter;
+    initialContext.brainBudget = resources.budget;
+    initialContext.brainRecorder = resources.recorder;
+    doc.version.model = resources.adapter.describe().model ?? null;
+    doc.version.backend = resources.adapter.describe().backend;
+    doc.updated_at = nowIso(nowFn());
+    saveTaskDocument(projectDir, doc);
+    return await runInputStages(initialContext, rawBundle, options.dryRun === true)
+      .then((outcome) => {
+        applyFailOn(outcome, options.failOn ?? []);
+        return outcome;
+      });
+  } finally {
+    lock.release();
+  }
+}
+
+function outcomeFromCompletedDoc(
+  projectDir: string,
+  doc: TaskDocument,
+): TaskRunOutcome {
+  const paths = taskPaths(projectDir, doc.task_id);
+  return {
+    task_id: doc.task_id,
+    task_dir: displayTaskDir(projectDir, paths.dir),
+    state: doc.state,
+    gaps: [],
+    blockers: doc.blockers,
+    artifacts: doc.artifacts,
+    next_action: nextActionForTaskState(doc.state),
+  };
+}
+
+export async function runTaskResume(
+  options: TaskResumeOptions,
+  deps: OrchestratorDeps = {},
+): Promise<TaskRunOutcome> {
+  const projectDir = path.resolve(options.project.dir);
+  const nowFn = deps.now ?? (() => new Date());
+  const initialDoc = loadTaskDocument(projectDir, options.taskId);
+  if (initialDoc.state === 'COMPLETED') {
+    const outcome = outcomeFromCompletedDoc(projectDir, initialDoc);
+    outcome.verdicts = readVerdictFiles(taskPaths(projectDir, initialDoc.task_id).verdicts);
+    applyFailOn(outcome, options.failOn ?? []);
+    return outcome;
+  }
+  if (TERMINAL_FAIL_STATES.has(initialDoc.state)) {
+    throw new V1Error('USAGE', `任务已处于终态 ${initialDoc.state}，无法恢复`, {
+      reasonCode: 'invalid_argument',
+      details: { state: initialDoc.state },
+    });
+  }
+  const taskDir = taskDirOf(projectDir, options.taskId);
+  const lock = acquireTaskLock(taskDir, options.taskId, { now: nowFn });
+  try {
+    const doc = loadTaskDocument(projectDir, options.taskId);
+    const checkpoint = verifyCheckpoint({
+      projectDir,
+      taskDir,
+      taskId: doc.task_id,
+      doc,
+    });
+    const bundle = loadBundleFile(path.join(taskDir, 'input-bundle.yaml'));
+    const configLoaded = loadConfigV1(projectDir);
+    const config = configLoaded.config;
+    let resources: AdapterResources;
+    try {
+      resources = createAdapterFor(
+        projectDir,
+        config,
+        taskDir,
+        deps,
+        nowFn,
+        doc.budgets,
+        doc.retries.brain.used,
+      );
+    } catch (error) {
+      blockFromError(
+        { doc, projectDir, nowFn, paths: taskPaths(projectDir, doc.task_id) },
+        error,
+      );
+    }
+    const context = buildContext({
+      project: options.project,
+      taskDir,
+      doc,
+      config,
+      bundle,
+      adapter: resources.adapter,
+      deps,
+      nowFn,
+    });
+    context.brainBudget = resources.budget;
+    context.brainRecorder = resources.recorder;
+    context.warnings = [...configLoaded.warnings];
+    let outcome: TaskRunOutcome;
+    if (doc.state === 'AWAITING_CONFIRMATION') {
+      outcome = await handleAwaiting(context);
+    } else if (doc.state === 'BLOCKED') {
+      outcome = await handleResumeFromBlocked(context, checkpoint.last_safe_state);
+    } else if (doc.state === 'CREATED') {
+      outcome = await runInputStages(context, bundle, false);
+    } else if (doc.state === 'INTAKEN' || doc.state === 'UNDERSTANDING') {
+      outcome = await continuePipeline(context);
+    } else if (doc.state === 'MODEL_READY' || doc.state === 'PLANNING') {
+      const planStatus = await runPlanStage(context);
+      if (planStatus === 'awaiting') {
+        outcome = buildOutcome(context, { pendingApprovals: ['plan'] });
+      } else {
+        const pending = await runDesignAndConfirmStage(context);
+        outcome =
+          pending.length > 0
+            ? buildOutcome(context, { pendingApprovals: pending })
+            : await runExecuteJudgeDeliver(context);
+      }
+    } else if (doc.state === 'PLAN_READY') {
+      outcome = await handleResumeFromBlocked(context, 'PLAN_READY');
+    } else if (doc.state === 'DESIGNING') {
+      outcome = await handleResumeFromBlocked(context, 'DESIGNING');
+    } else if (doc.state === 'CASES_DRAFTED' || doc.state === 'VALIDATING') {
+      outcome = await handleResumeFromBlocked(context, doc.state);
+    } else if (doc.state === 'READY_TO_EXECUTE') {
+      outcome = await handleReadyToExecute(context);
+    } else if (doc.state === 'EXECUTING') {
+      outcome = await runExecuteJudgeDeliver(context);
+    } else if (doc.state === 'JUDGING') {
+      await runJudgeStage(context);
+      outcome = await runDeliverStageOnly(context);
+    } else if (doc.state === 'DELIVERING') {
+      outcome = await runDeliverStageOnly(context);
+    } else {
+      outcome = buildOutcome(context, { verdicts: context.verdicts });
+    }
+    applyFailOn(outcome, options.failOn ?? []);
+    return outcome;
+  } finally {
+    lock.release();
+  }
+}
+
+function requireConfirmScope(value: string): 'plan' | 'cases' | 'write' {
+  if (value === 'plan' || value === 'cases' || value === 'write') {
+    return value;
+  }
+  throw new V1Error('USAGE', `未知的确认范围：${value}`, {
+    reasonCode: 'invalid_argument',
+    hint: '--scope 可选 plan / cases / write',
+  });
+}
+
+export async function runTaskConfirm(
+  options: TaskConfirmOptions,
+  deps: OrchestratorDeps = {},
+): Promise<TaskConfirmOutcome> {
+  const projectDir = path.resolve(options.project.dir);
+  const nowFn = deps.now ?? (() => new Date());
+  const scope = requireConfirmScope(options.scope);
+  const by = options.by.trim();
+  if (by.length === 0) {
+    throw new V1Error('USAGE', '确认必须提供 --by', {
+      reasonCode: 'invalid_argument',
+      hint: '确认必须由用户本人执行，用 --by 填写真实姓名；程序不提供默认值',
+    });
+  }
+  const taskDir = taskDirOf(projectDir, options.taskId);
+  const lock = acquireTaskLock(taskDir, options.taskId, { now: nowFn });
+  try {
+    const doc = loadTaskDocument(projectDir, options.taskId);
+    if (doc.state !== 'AWAITING_CONFIRMATION' && doc.state !== 'READY_TO_EXECUTE') {
+      throw new V1Error('USAGE', `当前任务不在待确认阶段：${doc.state}`, {
+        reasonCode: 'invalid_argument',
+        details: { state: doc.state },
+      });
+    }
+    const paths = taskPaths(projectDir, doc.task_id);
+    const bundle = loadBundleFile(paths.inputBundle);
+    const config = loadConfigV1(projectDir).config;
+    const context = buildContext({
+      project: options.project,
+      taskDir,
+      doc,
+      config,
+      bundle,
+      adapter: deps.adapter ?? (undefined as unknown as BrainAdapter),
+      deps,
+      nowFn,
+    });
+    let confirmationRefs: string[] = [];
+    let approval: unknown;
+    if (scope === 'plan') {
+      const plan = requirePlan(context);
+      const created = createPlanApproval({
+        projectDir,
+        taskId: doc.task_id,
+        taskDir,
+        plan,
+        approvedBy: by,
+        ...(options.note ? { note: options.note } : {}),
+        now: nowFn(),
+      });
+      upsertApprovalRecord(doc, planApprovalRecord(created));
+      confirmationRefs = [created.relative];
+      approval = created.approval;
+      let pending: string[];
+      if (designCompleted(context)) {
+        const casesBundle = loadTaskCases(context);
+        pending =
+          casesBundle.cases.length > 0
+            ? pendingBeforeExecution(context, casesBundle.cases)
+            : ['design'];
+      } else {
+        const previous = Array.isArray(doc.pending_approvals) ? doc.pending_approvals : [];
+        pending = previous.filter((item) => item !== 'plan');
+      }
+      rememberPending(context, pending);
+      if (pending.length === 0 && designCompleted(context)) {
+        setState(context, 'READY_TO_EXECUTE', '计划与用例确认齐全，等待执行');
+        gateRecord(context, 'G5', 'passed', { confirmations: 0 });
+        context.doc.updated_at = stamp(context);
+        saveTaskDocument(projectDir, context.doc);
+        writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
+      } else if (pending.length === 0) {
+        doc.status_reason = '计划已确认，执行 task resume 继续';
+        doc.updated_at = stamp(context);
+        saveTaskDocument(projectDir, doc);
+      } else {
+        markGatePending(context, 'G5', { pending });
+        setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
+      }
+    } else if (scope === 'cases') {
+      const casesBundle = loadTaskCases(context);
+      if (!designCompleted(context) || casesBundle.cases.length === 0) {
+        throw new V1Error('USAGE', '当前任务尚未进入用例确认阶段：设计与静态校验未完成或用例为空', {
+          reasonCode: 'invalid_argument',
+          details: {
+            state: doc.state,
+            design: doc.stages.design?.status,
+            validate: doc.stages.validate?.status,
+          },
+        });
+      }
+      const selectedIds = options.all === true
+        ? casesBundle.cases.map((candidate) => candidate.id)
+        : [...(options.caseIds ?? [])];
+      if (selectedIds.length === 0) {
+        throw new V1Error('USAGE', '确认用例需要通过 --case 指定用例或用 --all 确认全部', {
+          reasonCode: 'invalid_argument',
+        });
+      }
+      const confirmations: unknown[] = [];
+      for (const caseId of selectedIds) {
+        const candidate = casesBundle.cases.find((item) => item.id === caseId);
+        if (!candidate) {
+          throw new V1Error('USAGE', `未找到所选用例：${caseId}`, {
+            reasonCode: 'invalid_argument',
+          });
+        }
+        const caseFile = path.join(paths.casesDraft, `${candidate.id}.yaml`);
+        const confirmed = createTaskCaseConfirmation({
+          project: options.project,
+          taskId: doc.task_id,
+          taskDir,
+          caseFile,
+          by,
+          ...(options.acceptMigration !== undefined
+            ? { acceptMigration: options.acceptMigration }
+            : {}),
+          now: nowFn(),
+        });
+        upsertApprovalRecord(
+          doc,
+          caseApprovalRecord(projectDir, doc.task_id, taskDir, confirmed.confirmation),
+        );
+        confirmationRefs.push(confirmed.confirmation_ref);
+        confirmations.push(confirmed.confirmation);
+      }
+      approval = confirmations.length === 1 ? confirmations[0] : { confirmations };
+    } else {
+      const plan = requirePlan(context);
+      const casesBundle = loadTaskCases(context);
+      if (!designCompleted(context) || casesBundle.cases.length === 0) {
+        throw new V1Error('USAGE', '当前任务尚未进入写确认阶段：设计与静态校验未完成或用例为空', {
+          reasonCode: 'invalid_argument',
+          details: {
+            state: doc.state,
+            design: doc.stages.design?.status,
+            validate: doc.stages.validate?.status,
+          },
+        });
+      }
+      const created = createWriteApproval({
+        project: options.project,
+        projectDir,
+        taskId: doc.task_id,
+        taskDir,
+        bundle,
+        plan,
+        cases: casesBundle.cases,
+        selectedCaseIds: options.caseIds ?? [],
+        all: options.all === true,
+        ...(options.approvalRef ? { approvalRef: options.approvalRef } : {}),
+        approvedBy: by,
+        ...(options.note ? { note: options.note } : {}),
+        now: nowFn(),
+      });
+      upsertApprovalRecord(doc, writeApprovalRecord(created));
+      confirmationRefs = [created.relative];
+      approval = created.approval;
+    }
+    let pending: string[] = [];
+    if (scope !== 'plan') {
+      const casesBundle = context.cases ? { cases: context.cases } : loadTaskCases(context);
+      try {
+        pending = pendingBeforeExecution(context, casesBundle.cases);
+      } catch (error) {
+        blockFromError(context, error);
+      }
+      if (pending.length === 0) {
+        rememberPending(context, []);
+        setState(context, 'READY_TO_EXECUTE');
+        gateRecord(context, 'G5', 'passed', { confirmations: casesBundle.cases.length });
+        context.doc.updated_at = stamp(context);
+        saveTaskDocument(projectDir, context.doc);
+        writeTaskCheckpoint(context, 'READY_TO_EXECUTE');
+      } else {
+        rememberPending(context, pending);
+        markGatePending(context, 'G5', { pending });
+        setState(context, 'AWAITING_CONFIRMATION', pendingReason(pending));
+      }
+    } else if (Array.isArray(doc.pending_approvals)) {
+      pending = doc.pending_approvals;
+    }
+    return {
+      task_id: doc.task_id,
+      approval_type: scope,
+      confirmation_refs: confirmationRefs,
+      approval,
+      state: doc.state,
+      next_action: pending.length === 0 ? 'continue' : 'confirm',
+    };
+  } finally {
+    lock.release();
+  }
+}
+
+export async function runTaskCancel(
+  options: TaskCancelOptions,
+  deps: OrchestratorDeps = {},
+): Promise<TaskCancelOutcome> {
+  const projectDir = path.resolve(options.project.dir);
+  const nowFn = deps.now ?? (() => new Date());
+  const taskDir = taskDirOf(projectDir, options.taskId);
+  const lock = acquireTaskLock(taskDir, options.taskId, { now: nowFn });
+  try {
+    const doc = loadTaskDocument(projectDir, options.taskId);
+    const paths = taskPaths(projectDir, doc.task_id);
+    const ledger = CleanupLedger.load(paths.cleanupLedger);
+    if (doc.state === 'CANCELLED') {
+      const residue = ledger?.residue() ?? [];
+      return {
+        task_id: doc.task_id,
+        state: 'CANCELLED',
+        cleanup: { attempted: false, ok: residue.length === 0, residue },
+      };
+    }
+    if (isTerminalState(doc.state)) {
+      throw new V1Error('USAGE', `任务已处于终态 ${doc.state}，无法取消`, {
+        reasonCode: 'invalid_argument',
+        details: { state: doc.state },
+      });
+    }
+    let cleanup: TaskCancelOutcome['cleanup'];
+    if (ledger) {
+      const recovered = await ledger.cleanupPending(deps.cleanupPendingWrite);
+      ledger.save(paths.cleanupLedger);
+      cleanup = {
+        attempted: recovered.attempted,
+        ok: recovered.ok,
+        residue: recovered.residue,
+      };
+    } else {
+      cleanup = { attempted: false, ok: true, residue: [] };
+    }
+    const audit = new AuditLog(options.project, `task:${doc.task_id}`);
+    audit.record({
+      kind: 'task',
+      action: 'cancel',
+      effect: 'metadata',
+      decision: 'allow',
+      detail: `取消任务：${options.reason?.trim() || '未提供原因'}`,
+    });
+    const reason = options.reason?.trim();
+    assertTransition(doc.state, 'CANCELLED');
+    doc.state = 'CANCELLED';
+    doc.status_reason = reason ? `取消原因：${reason}` : '任务已取消';
+    doc.updated_at = nowIso(nowFn());
+    saveTaskDocument(projectDir, doc);
+    return { task_id: doc.task_id, state: 'CANCELLED', cleanup };
+  } finally {
+    lock.release();
+  }
+}
+
+export function readTaskStatus(projectDir: string, taskId: string): {
+  doc: TaskDocument;
+  data: TaskStatusData;
+  exit_code: number;
+} {
+  const doc = loadTaskDocument(projectDir, taskId);
+  return {
+    doc,
+    data: taskStatusData(doc),
+    exit_code: exitCodeForTaskState(doc.state),
+  };
+}
+
+export function readTaskWithPaths(
+  projectDir: string,
+  taskId: string,
+): { doc: TaskDocument; paths: TaskPaths } {
+  const doc = loadTaskDocument(projectDir, taskId);
+  return { doc, paths: taskPaths(projectDir, taskId) };
+}
+
+export function readTaskList(projectDir: string, options: Parameters<typeof listTaskDocuments>[1] = {}): TaskListResult {
+  return listTaskDocuments(projectDir, options);
+}
+
+export type { TaskListItem, TaskListResult };
+export { STAGE_NAMES };

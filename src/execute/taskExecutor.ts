@@ -138,6 +138,8 @@ export interface ExecutedCaseRecord {
   run_dir_relative: string;
   attempts: number;
   retried: boolean;
+  /** 本次用例执行中只读步骤触发的重试次数，供任务级重试预算对账与审计。 */
+  step_retries_used: number;
   capability_missing: string[];
   route: 'readonly' | 'write' | 'preflight';
   ledger_entries: string[];
@@ -157,6 +159,8 @@ export interface TaskExecutionResult {
   skipped_cases: SkippedCase[];
   ledger: CleanupLedgerSnapshot;
   budget: TaskBudgetSnapshot;
+  /** 本任务所有用例累计的步骤重试次数。 */
+  step_retries_used: number;
   blockers: Blocker[];
 }
 
@@ -464,10 +468,16 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
     ? path.resolve(options.taskDir)
     : path.join(options.project.dir, 'tasks', options.taskId);
   ensureDir(taskDir);
-  const ledger = new CleanupLedger({ now, cleanupRetries: retryPolicy.cleanup_retries });
+  const ledger = options.ledgerFile
+    ? (CleanupLedger.load(options.ledgerFile, {
+        now,
+        cleanupRetries: retryPolicy.cleanup_retries,
+      }) ?? new CleanupLedger({ now, cleanupRetries: retryPolicy.cleanup_retries }))
+    : new CleanupLedger({ now, cleanupRetries: retryPolicy.cleanup_retries });
   const taskBlockers: Blocker[] = [];
   const executed: ExecutedCaseRecord[] = [];
   const skipped: SkippedCase[] = [];
+  let totalStepRetries = 0;
   let stopped = false;
   let stopReason = '';
 
@@ -514,6 +524,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
     let route: ExecutedCaseRecord['route'] = 'readonly';
     let attempts = 1;
     let retried = false;
+    let stepRetriesUsed = 0;
     let capabilityMissing: string[] = [];
     let skipCurrent = false;
 
@@ -587,6 +598,12 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
                   runId,
                   environment: planExecution.environment,
                   startedAt: nowIso(now()),
+                  onProgress: (partial, progress) => {
+                    ledger.recordRunProgress(caseId, partial, progress);
+                    if (options.ledgerFile) {
+                      ledger.save(options.ledgerFile);
+                    }
+                  },
                 });
                 ledger.recordRunResult(caseId, run);
                 const caseLedgerEntries = ledger.list().slice(ledgerStart);
@@ -641,7 +658,11 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
             try {
               const driver =
                 retryPolicy.step_retries > 0
-                  ? createRetryingCaseDriver(resolved.driver, retryPolicy.step_retries)
+                  ? createRetryingCaseDriver(resolved.driver, retryPolicy.step_retries, {
+                      onRetry: () => {
+                        stepRetriesUsed += 1;
+                      },
+                    })
                   : resolved.driver;
               return await runCase({
                 project: options.project,
@@ -701,6 +722,9 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
       detail: `用例 ${caseId} 执行完成：${run.status}`,
     });
     writeRunArtifacts(options.project, runDir, run);
+    if (options.ledgerFile) {
+      ledger.save(options.ledgerFile);
+    }
     const ledgerEntries = ledger.list().slice(ledgerStart).map((entry) => entry.ledger_id);
     const record: ExecutedCaseRecord = {
       case_id: caseId,
@@ -712,10 +736,12 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
       run_dir_relative: relativePosix(options.project.dir, runDir),
       attempts,
       retried,
+      step_retries_used: stepRetriesUsed,
       capability_missing: capabilityMissing,
       route,
       ledger_entries: ledgerEntries,
     };
+    totalStepRetries += stepRetriesUsed;
     executed.push(record);
     if (options.onCaseExecuted) {
       await options.onCaseExecuted(record);
@@ -744,6 +770,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
     skipped_cases: skipped,
     ledger: ledger.snapshot(),
     budget: budget.snapshot(),
+    step_retries_used: totalStepRetries,
     blockers: taskBlockers,
   };
 }
