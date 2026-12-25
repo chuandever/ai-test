@@ -19,6 +19,8 @@ export interface LegacyAdapterOptions {
   planId?: string;
   sourceFile?: string;
   sourceSha256?: string;
+  /** 当前任务已知的需求/验收标准 ID；提供时过滤旧用例中无法解析的历史 requirement_ids。 */
+  knownRequirementIds?: readonly string[];
   now?: Date;
 }
 
@@ -236,7 +238,29 @@ export function adaptLegacyCase(
     asString(options.sourceSha256) ??
     asString(existingSource?.source_sha256) ??
     '';
-  const steps = definition.steps as unknown as CaseStepV1[];
+  const knownRequirements =
+    options.knownRequirementIds !== undefined ? new Set(options.knownRequirementIds) : undefined;
+  const filterRequirementIds = (ids: readonly string[] | undefined): string[] | undefined => {
+    if (ids === undefined || knownRequirements === undefined) {
+      return ids === undefined ? undefined : [...ids];
+    }
+    const filtered = ids.filter((id) => knownRequirements.has(id));
+    return filtered.length > 0 ? filtered : undefined;
+  };
+  const steps = (definition.steps as unknown as CaseStepV1[]).map((step) => {
+    if (step.requirement_ids === undefined) {
+      return step;
+    }
+    const requirementIds = filterRequirementIds(step.requirement_ids);
+    const next = { ...step };
+    if (requirementIds !== undefined) {
+      next.requirement_ids = requirementIds;
+    } else {
+      delete next.requirement_ids;
+    }
+    return next;
+  });
+  const caseRequirementIds = filterRequirementIds(definition.requirement_ids);
   const rawExpected = definition.expected_items ?? [];
   const expectedItems: ExpectedItemV1[] = rawExpected.map((item) => ({
     id: item.id,
@@ -291,7 +315,7 @@ export function adaptLegacyCase(
     plan_id: planId,
     test_point_ids: [testPointId],
     ...(definition.risk_refs ? { risk_refs: definition.risk_refs } : {}),
-    ...(definition.requirement_ids ? { requirement_ids: definition.requirement_ids } : {}),
+    ...(caseRequirementIds ? { requirement_ids: caseRequirementIds } : {}),
     ...(definition.knowledge_refs ? { knowledge_refs: definition.knowledge_refs } : {}),
     ...(definition.requires ? { requires: definition.requires } : {}),
     source: {

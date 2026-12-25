@@ -317,10 +317,10 @@ export function validateTestPlan(
     }
   }
 
-  // oracle 来源闭合：模型上下文在场时按模型来源集合解析，模型无来源时退回计划 sources。
+  // oracle 来源闭合：模型上下文在场时按模型与计划来源的并集解析（计划可追加输入材料来源）。
   const modelSourceIds = sourceRefIds(options.model?.sources);
   const planSourceIds = sourceRefIds(plan.sources);
-  const allowedOracleRefs = modelSourceIds.size > 0 ? modelSourceIds : planSourceIds;
+  const allowedOracleRefs = new Set([...modelSourceIds, ...planSourceIds]);
   if (options.model !== undefined && allowedOracleRefs.size > 0) {
     for (const point of points) {
       for (const ref of asStringArray(point.oracle?.source_refs)) {

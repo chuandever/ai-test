@@ -146,6 +146,7 @@ export function computeTestPointCoverage(
   }
   const testPointIds = uniqueStrings(
     (plan.test_points ?? [])
+      .filter((point) => !isExcludedTestPoint(point))
       .map((point) => point.test_point_id)
       .filter((id): id is string => typeof id === 'string'),
   );

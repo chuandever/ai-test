@@ -257,6 +257,19 @@ describe('plan risk & coverage helpers', () => {
     expect(pointCoverage.coverage).toBe(0.5);
     expect(uncoveredTestPoints(plan, [{ id: 'tc-1', test_point_ids: ['tp-1'] }])).toEqual(['tp-2']);
     expect(computeTestPointCoverage({ test_points: [] }, []).coverage).toBe(1);
+
+    const withExcluded = {
+      test_points: [
+        { test_point_id: 'tp-1' },
+        { test_point_id: 'tp-excluded', out_of_scope_reason: '本轮不做' },
+      ],
+    } as unknown as TestPlan;
+    const excludedCoverage = computeTestPointCoverage(withExcluded, [
+      { id: 'tc-1', test_point_ids: ['tp-1'] },
+    ]);
+    expect(excludedCoverage.uncovered).toEqual([]);
+    expect(excludedCoverage.coverage).toBe(1);
+    expect(uncoveredTestPoints(withExcluded, [{ id: 'tc-1', test_point_ids: ['tp-1'] }])).toEqual([]);
   });
 
   it('能力表以注册表为事实源且不虚报未登记能力', () => {

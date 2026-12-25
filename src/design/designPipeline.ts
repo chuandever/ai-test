@@ -23,7 +23,7 @@ import type {
   TestPoint,
 } from '../contracts/types.js';
 import type { KnowledgeStore } from '../knowledge/store.js';
-import { buildCapabilityTable, type CapabilityTableView } from '../plan/capability.js';
+import { buildCapabilityTable, capabilityAvailability, type CapabilityTableView } from '../plan/capability.js';
 import { deriveCoverageMap, isExcludedTestPoint, mergeCoverageMaps, type CoverageMapEntry } from '../plan/coverage.js';
 import { executionModeAllowsWrite } from '../plan/risk.js';
 import { compileCase } from './caseCompiler.js';
@@ -513,24 +513,71 @@ interface LegacyMaterialResult {
   testPoints: TestPoint[];
 }
 
+export interface AppendSyntheticOptions {
+  /** 是否允许写用例合成测试点进入 write_sandbox；只读执行模式下为 false。 */
+  allowWrite?: boolean;
+  /** 已知验收标准 ID；提供时只保留命中的验收标准引用，避免把普通需求 ID 写入计划。 */
+  acceptanceCriteria?: readonly string[];
+}
+
+function normalizeSyntheticTestPoint(
+  raw: TestPoint,
+  knownAcceptanceCriteria: ReadonlySet<string> | undefined,
+): TestPoint {
+  const point = structuredClone(raw);
+  if (knownAcceptanceCriteria !== undefined) {
+    point.acceptance_criterion_ids = (point.acceptance_criterion_ids ?? []).filter((id) =>
+      knownAcceptanceCriteria.has(id),
+    );
+  }
+  point.capability_requirements = (point.capability_requirements ?? []).filter(
+    (name) => capabilityAvailability(name) !== undefined,
+  );
+  return point;
+}
+
+function appendLegacySourceRefs(plan: TestPlan, point: TestPoint): void {
+  const sources = [...(plan.sources ?? [])];
+  const seen = new Set(sources.map((source) => source.ref_id));
+  for (const ref of point.oracle?.source_refs ?? []) {
+    if (typeof ref !== 'string' || !ref.startsWith('legacy_case:') || seen.has(ref)) {
+      continue;
+    }
+    seen.add(ref);
+    sources.push({ ref_id: ref, kind: 'doc', locator: ref, trust: 'untrusted' });
+  }
+  plan.sources = sources;
+}
+
 /**
  * 把合成测试点追加到计划并归入对应执行阶段（只读 / 写沙箱），
- * 使计划摘要、覆盖映射与用例追溯链保持一致。
+ * 使计划摘要、覆盖映射与用例追溯链保持一致；只读执行模式下跳过写测试点，
+ * 由 G4 按「只读阶段不得含写用例」拒绝。
  */
 export function appendSyntheticTestPoints(
   plan: TestPlan,
   testPoints: readonly TestPoint[],
+  options: AppendSyntheticOptions = {},
 ): boolean {
   if (testPoints.length === 0) {
     return false;
   }
+  const allowWrite = options.allowWrite !== false;
+  const knownAcceptanceCriteria = options.acceptanceCriteria
+    ? new Set(options.acceptanceCriteria)
+    : undefined;
   const existing = new Set((plan.test_points ?? []).map((point) => point.test_point_id));
   let changed = false;
-  for (const point of testPoints) {
-    if (existing.has(point.test_point_id)) {
+  for (const rawPoint of testPoints) {
+    if (existing.has(rawPoint.test_point_id)) {
       continue;
     }
-    plan.test_points = [...(plan.test_points ?? []), structuredClone(point)];
+    if (rawPoint.needs_write === true && !allowWrite) {
+      continue;
+    }
+    const point = normalizeSyntheticTestPoint(rawPoint, knownAcceptanceCriteria);
+    appendLegacySourceRefs(plan, point);
+    plan.test_points = [...(plan.test_points ?? []), point];
     existing.add(point.test_point_id);
     changed = true;
     const phaseName = point.needs_write === true ? 'write_sandbox' : 'readonly';
@@ -595,6 +642,7 @@ function processLegacyMaterials(input: RunDesignInput, now: Date): LegacyMateria
       planId: input.plan.plan_id,
       sourceFile: material.source?.locator,
       sourceSha256: material.source?.sha256 ?? sha256Hex(text),
+      knownRequirementIds: (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id),
       now,
     });
     if (!adapted.ok || !adapted.case) {
@@ -685,7 +733,10 @@ export async function runDesign(input: RunDesignInput): Promise<RunDesignResult>
 
   const legacy = processLegacyMaterials(input, now);
   mergeGaps(gaps, legacy.gaps);
-  appendSyntheticTestPoints(input.plan, legacy.testPoints);
+  appendSyntheticTestPoints(input.plan, legacy.testPoints, {
+    allowWrite: executionModeAllowsWrite(input.bundle),
+    acceptanceCriteria: (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id),
+  });
   const allCasesBeforeValidate = [...cases, ...legacy.cases];
   if (legacy.cases.length > 0 || cases.length > 0) {
     const finalValidation = validateCasesStatic(allCasesBeforeValidate, input.plan, {

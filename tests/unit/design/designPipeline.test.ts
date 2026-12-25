@@ -28,7 +28,9 @@ import {
   type RunDesignInput,
 } from '../../../src/design/designPipeline.js';
 import { validateCasesStatic } from '../../../src/design/staticValidate.js';
+import { adaptLegacyCase } from '../../../src/design/legacyAdapter.js';
 import { buildCapabilityTable } from '../../../src/plan/capability.js';
+import { computeModelHash, validateTestPlan } from '../../../src/plan/planValidator.js';
 import { buildCaseStaticGateOptions } from '../../../src/design/traceability.js';
 
 const NOW = new Date('2026-12-25T05:00:00.000Z');
@@ -634,5 +636,102 @@ describe('design/runDesign legacy & manual materials', () => {
     const result = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan }));
     expect(result.cases).toEqual([]);
     expect(result.gaps).toEqual([]);
+  });
+});
+
+
+describe('design/runDesign synthetic test point plan invariants', () => {
+  function oldWriteCaseYaml(id = 'legacy-w'): string {
+    return YAML.stringify({
+      schema: 'aitest/case@1',
+      id,
+      title: '旧写用例',
+      read_only: false,
+      write: true,
+      phase: 2,
+      cleanup: { steps: [{ id: 'c1', action: 'cleanup_data' }], always_run: true },
+      expected_items: [
+        { id: 'ei-1', description: '创建后可见', criterion: 'machine', step_ids: ['s1'] },
+      ],
+      steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+    });
+  }
+
+  function oldReadCaseWithRequirements(): string {
+    return YAML.stringify({
+      schema: 'aitest/case@1',
+      id: 'legacy-req',
+      title: '带需求引用的旧用例',
+      read_only: true,
+      requirement_ids: ['R-1', 'AC-1'],
+      expected_items: [
+        { id: 'ei-1', description: '页面可见', criterion: 'machine', step_ids: ['s1'] },
+      ],
+      steps: [{ id: 's1', action: 'expect_visible', selector: '#ok' }],
+    });
+  }
+
+  it('只读执行模式下旧写用例被 G4 拒绝且不创建 write_sandbox 阶段', async () => {
+    const plan = singlePointPlan(0);
+    plan.strategy.phases = [];
+    const bundle = bundleWithMaterials([legacyMaterial('mat-legacy-w', oldWriteCaseYaml())], 'readonly');
+    const error = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan })).catch(
+      (err) => err,
+    );
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BLOCKED');
+    expect((error as V1Error).reasonCode).toBe('case_static_invalid');
+    const details = (error as V1Error).details as { validation_errors: Array<{ code: string }> };
+    expect(details.validation_errors.some((item) => item.code === 'case_write_not_allowed')).toBe(true);
+    expect(plan.test_points).toEqual([]);
+    expect(plan.strategy.phases).toEqual([]);
+
+    const adapted = adaptLegacyCase(YAML.parse(oldWriteCaseYaml()), { plan }).case!;
+    expect(
+      validateCasesStatic([adapted], plan, {
+        capabilityTable: buildCapabilityTable(bundle).names,
+      }).errors.some((item) => item.code === 'case_write_not_allowed'),
+    ).toBe(true);
+  });
+
+  it('可写执行模式下旧写用例合成测试点进入 write_sandbox 阶段', async () => {
+    const plan = singlePointPlan(0);
+    plan.strategy.phases = [];
+    const bundle = bundleWithMaterials(
+      [legacyMaterial('mat-legacy-w', oldWriteCaseYaml())],
+      'readonly_then_write',
+    );
+    const result = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan }));
+    expect(result.cases).toHaveLength(1);
+    expect(plan.test_points.map((point) => point.test_point_id)).toEqual(['tp-legacy-legacy-w']);
+    expect(plan.strategy.phases).toEqual([
+      { phase: 'write_sandbox', test_point_ids: ['tp-legacy-legacy-w'] },
+    ]);
+  });
+
+  it('合成测试点进入计划后满足 TestPlan 不变量（oracle 来源闭合、验收标准过滤）', async () => {
+    const plan = loadPlan();
+    const model = loadModel();
+    const bundle = bundleWithMaterials([legacyMaterial('mat-legacy-req', oldReadCaseWithRequirements())]);
+    plan.task_id = 'task-1';
+    plan.system_model_id = model.model_id;
+    plan.model_hash = computeModelHash(model);
+    const adapter = new MockBrainAdapter({
+      handler: (request) => ({ response: buildMockBrainResponse(request, { now: NOW }) }),
+    });
+    const result = await runDesign(designInput(adapter, { bundle, plan, taskId: 'task-1' }));
+    const synthetic = plan.test_points.find((point) => point.test_point_id === 'tp-legacy-legacy-req');
+    expect(synthetic).toBeDefined();
+    expect(synthetic?.acceptance_criterion_ids).toEqual(['AC-1']);
+    expect(synthetic?.oracle.source_refs).toEqual(['legacy_case:legacy-req']);
+    expect(plan.sources.some((source) => source.ref_id === 'legacy_case:legacy-req')).toBe(true);
+    expect(validateTestPlan(plan, {
+      taskId: 'task-1',
+      bundle,
+      model,
+      config: defaultConfigV1(),
+      acceptanceCriteria: (bundle.task.acceptance_criteria ?? []).map((item) => item.id),
+    })).toEqual({ valid: true, errors: [] });
+    expect(result.plan).toBe(plan);
   });
 });
