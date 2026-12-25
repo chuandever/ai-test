@@ -292,6 +292,7 @@ describe('orchestrator/stages default deliver', () => {
     expect(captured?.task_id).toBe('task-1');
     expect((captured?.cases as unknown[]).length).toBe(1);
     expect((captured?.runs as unknown[]).length).toBe(1);
+    expect((captured?.evidence as { runs: string[] }).runs).toEqual(['/tmp/run-1']);
     expect((captured?.open_questions as unknown[]).length).toBe(1);
     expect((captured?.material_gaps as unknown[]).length).toBe(1);
     expect((captured?.plan as Record<string, unknown>).plan_id).toBe('plan-1');

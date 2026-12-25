@@ -493,9 +493,10 @@ describe('orchestrator/engine stage failures and rework', () => {
   it('默认阶段模块缺失时记录 FAILED/internal_error', async () => {
     const proj = project();
     const full = stageHandlers();
+    const missingModuleLoader = async () => ({});
     const understandOnly = { understand: full.understand! };
     const planMissing = expectV1(
-      await l2Start(proj, 'task-no-plan', {}, understandOnly as never).catch((e) => e),
+      await l2Start(proj, 'task-no-plan', { moduleLoader: missingModuleLoader }, understandOnly as never).catch((e) => e),
     );
     expect(planMissing.code).toBe('FAILED');
     expect(planMissing.reasonCode).toBe('internal_error');
@@ -504,15 +505,38 @@ describe('orchestrator/engine stage failures and rework', () => {
 
     const understandAndPlan = { understand: full.understand!, plan: full.plan! };
     const designMissing = expectV1(
-      await l2Start(proj, 'task-no-design', {}, understandAndPlan as never).catch((e) => e),
+      await l2Start(proj, 'task-no-design', { moduleLoader: missingModuleLoader }, understandAndPlan as never).catch((e) => e),
     );
     expect(designMissing.code).toBe('FAILED');
 
     const noDeliver = { understand: full.understand!, plan: full.plan!, design: full.design! };
     const deliverMissing = expectV1(
-      await l2Start(proj, 'task-no-deliver', {}, noDeliver as never).catch((e) => e),
+      await l2Start(proj, 'task-no-deliver', { moduleLoader: missingModuleLoader }, noDeliver as never).catch((e) => e),
     );
     expect(deliverMissing.code).toBe('FAILED');
+    expect(deliverMissing.reasonCode).toBe('internal_error');
+    expect(readTaskStatus(proj.dir, 'task-no-deliver').doc.state).toBe('FAILED');
+  });
+
+  it('默认真实 deliver 模块按契约生成五件套并完成交付', async () => {
+    const proj = project();
+    const full = stageHandlers();
+    const noDeliver = { understand: full.understand!, plan: full.plan!, design: full.design! };
+    const done = await l2Start(proj, 'task-real-deliver', {}, noDeliver as never);
+    expect(done.state).toBe('COMPLETED');
+    const { doc, paths } = readTaskWithPaths(proj.dir, 'task-real-deliver');
+    for (const piece of [
+      '01-test-plan',
+      '02-cases',
+      '03-run-results',
+      '04-evidence-pack',
+      '05-delivery-report',
+    ]) {
+      expect(fs.existsSync(path.join(paths.delivery, piece))).toBe(true);
+    }
+    expect(doc.artifacts.delivery_report).toBeTruthy();
+    expect(doc.artifacts.evidence_pack).toBeTruthy();
+    expect(doc.artifacts.metrics).toBeTruthy();
   });
 });
 

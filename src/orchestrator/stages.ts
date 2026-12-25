@@ -282,6 +282,11 @@ function buildDeliveryInput(context: DeliverStageContext): Record<string, unknow
       raw: candidate as unknown as Record<string, unknown>,
     })),
     runs,
+    evidence: {
+      runs: context.records
+        .filter((record) => verdictsByCase.has(record.case_id))
+        .map((record) => record.run_dir),
+    },
     open_questions: openQuestions,
     material_gaps: context.bundle.gaps,
   };
