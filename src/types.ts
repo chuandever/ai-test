@@ -1009,6 +1009,8 @@ export interface WriteActionCleanupContext {
   input: Record<string, unknown>;
   result: unknown;
   before?: { value: unknown; body: unknown; sensitive?: boolean };
+  /** 写动作所在运行的标识，供恢复模板引用 run.id / run.short。 */
+  run?: { id: string; short: string };
 }
 
 export interface WriteActionRecord {

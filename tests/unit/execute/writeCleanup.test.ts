@@ -1,9 +1,11 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AuditLog } from '../../../src/core/audit.js';
 import { capabilityProblems, parseCapability } from '../../../src/core/capability.js';
+import { acquireWriteLock } from '../../../src/core/lock.js';
 import { CleanupLedger, type CleanupLedgerEntry } from '../../../src/execute/cleanupLedger.js';
 import { createWriteCleanupHandler } from '../../../src/execute/writeCleanup.js';
 import type {
@@ -293,6 +295,7 @@ describe('写清理执行器', () => {
     });
     expect(cleaned.residue_reason).toBeUndefined();
     expect(audit.events.some((event) => event.action === 'cleanup.data.seed' && event.decision === 'allow')).toBe(true);
+    expect(fs.existsSync(path.join(project.dir, 'knowledge', 'state', 'write.lock'))).toBe(false);
     await handler.close();
     expect(items.size).toBe(0);
   });
@@ -485,11 +488,13 @@ describe('写清理执行器', () => {
     expect(driver.requests).toEqual([]);
   });
 
-  it('能力未声明清理动作、能力匹配不唯一或找不到能力时返回失败原因', async () => {
+  it('能力未声明清理动作、能力匹配不唯一或找不到能力时返回失败原因并写审计', async () => {
     const project = projectWith();
     const driver = new FakeWriteDriver(itemsHandler({ items: new Map() }));
+    const audit = new AuditLog(project, 'cleanup-test');
     const handler = createWriteCleanupHandler({
       ...makeContext(project, driver),
+      audit,
       capabilities: loadedCapabilities(
         purgeCap,
         createCap,
@@ -505,6 +510,15 @@ describe('写清理执行器', () => {
     const missing = await handler.handler(entry({ operation: 'missing.op', scope: 'data' }));
     expect(missing.message).toContain('未找到匹配的写能力');
     expect(driver.requests).toEqual([]);
+    expect(
+      audit.events.some(
+        (event) =>
+          event.action === 'cleanup.missing.op' &&
+          event.decision === 'deny' &&
+          event.op === 'missing.op',
+      ),
+    ).toBe(true);
+    expect(audit.events.some((event) => event.action === 'cleanup.data.seed' && event.decision === 'deny')).toBe(true);
   });
 
   it('清理模板缺少上下文变量时返回渲染失败并保留残留', async () => {
@@ -657,6 +671,205 @@ describe('写清理执行器', () => {
     const second = await handler.handler(payload);
     expect(second.ok).toBe(true);
     expect(createDriver).toHaveBeenCalledTimes(2);
+  });
+
+  it('恢复原值已被脱敏时拒绝自动恢复，不发送覆盖请求并保留残留', async () => {
+    const project = projectWith({ allowed_ops: ['config.save'] });
+    const secretCap = cap({
+      id: 'settings.secret',
+      title: '保存密钥',
+      effect: 'write',
+      kind: 'config',
+      operation: 'config.save',
+      scope: 'config',
+      inputs: { api_key: { type: 'string', required: true } },
+      before: { path: '/api/settings', json_path: 'apiKey' },
+      request: { method: 'POST', path: '/api/settings', body: { apiKey: '${input.api_key}' } },
+      readback: { path: '/api/settings', json_path: 'apiKey', equals: '${input.api_key}' },
+      reversible: 'restore',
+      restore: {
+        method: 'POST',
+        path: '/api/settings',
+        body: { apiKey: '${before.value}' },
+        readback: { path: '/api/settings', json_path: 'apiKey', equals: '${before.value}' },
+      },
+    });
+    const driver = new FakeWriteDriver(itemsHandler({ items: new Map() }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      capabilities: loadedCapabilities(secretCap),
+    });
+    const ledger = ledgerWith([
+      entry({
+        operation: 'config.save',
+        scope: 'config',
+        cleanup: { attempted: false, ok: true, kind: 'restore' },
+        cleanup_context: {
+          capability: 'settings.secret',
+          kind: 'restore',
+          input: { api_key: '***' },
+          before: { value: '***', body: null, sensitive: true },
+          result: { apiKey: '***' },
+        },
+      }),
+    ]);
+    const result = await ledger.cleanupPending(handler.handler);
+    expect(result.ok).toBe(false);
+    expect(result.residue[0]?.reason).toContain('原值已脱敏');
+    expect(driver.requests).toEqual([]);
+    expect(ledger.list()[0]).toMatchObject({
+      status: 'residue',
+      residue: true,
+      cleanup: { attempted: true, ok: false, kind: 'restore' },
+    });
+  });
+
+  it('清理模板引用已脱敏字段时拒绝自动执行并保留残留', async () => {
+    const project = projectWith();
+    const beforeCap = cap({
+      id: 'items.cleanup-before',
+      title: '按原值清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      before: { path: '/api/items/1', json_path: 'name' },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        body: { original: '${before.value}' },
+      },
+    });
+    const inputCap = cap({
+      id: 'items.cleanup-input',
+      title: '按输入清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        body: { name: '${input.name}' },
+      },
+    });
+    const driver = new FakeWriteDriver(itemsHandler({ items: new Map() }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      capabilities: loadedCapabilities(beforeCap, inputCap),
+    });
+    const sensitiveBefore = await handler.handler(
+      entry({
+        cleanup_context: {
+          capability: 'items.cleanup-before',
+          kind: 'cleanup',
+          input: { name: '新项' },
+          before: { value: '***', body: null, sensitive: true },
+          result: { id: 7 },
+        },
+      }),
+    );
+    expect(sensitiveBefore.ok).toBe(false);
+    expect(sensitiveBefore.message).toContain('before.value');
+    const redactedInput = await handler.handler(
+      entry({
+        cleanup_context: {
+          capability: 'items.cleanup-input',
+          kind: 'cleanup',
+          input: { name: '***' },
+          result: { id: 7 },
+        },
+      }),
+    );
+    expect(redactedInput.ok).toBe(false);
+    expect(redactedInput.message).toContain('input.name');
+    expect(driver.requests).toEqual([]);
+  });
+
+  it('恢复模板可引用 run/env/project，与正常 teardown 的上下文保持一致', async () => {
+    const project = projectWith();
+    const scopedCap = cap({
+      id: 'items.scoped',
+      title: '带运行上下文清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        body: {
+          run: '${run.id}',
+          short: '${run.short}',
+          env: '${env.base_url}',
+          project: '${project.id}',
+          handle: '${h1.id}',
+          tags: ['${h1.id}', '${run.short}'],
+        },
+      },
+    });
+    const driver = new FakeWriteDriver(itemsHandler({ items: new Map([[7, { id: 7, name: '新项' }]]) }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      capabilities: loadedCapabilities(scopedCap),
+    });
+    const result = await handler.handler(
+      entry({
+        cleanup_context: {
+          capability: 'items.scoped',
+          kind: 'cleanup',
+          input: { name: '新项' },
+          result: { id: 7 },
+          run: { id: 'apply-run-123', short: 'run-123' },
+          handle: 'h1',
+        },
+      }),
+    );
+    expect(result.ok).toBe(true);
+    expect(driver.requests[0]?.body).toEqual({
+      run: 'apply-run-123',
+      short: 'run-123',
+      env: 'http://demo.test',
+      project: project.data.identity.id,
+      handle: 7,
+      tags: [7, 'run-123'],
+    });
+  });
+
+  it('项目写锁被占用时拒绝发出清理请求并保留残留，释放后可重试成功', async () => {
+    const project = projectWith();
+    const items = new Map([[7, { id: 7, name: '新项' }]]);
+    const driver = new FakeWriteDriver(itemsHandler({ items }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      capabilities: loadedCapabilities(createCap),
+    });
+    const held = acquireWriteLock(project, 'other-run');
+    const payload = entry({
+      cleanup_context: {
+        capability: 'items.create',
+        kind: 'cleanup',
+        input: { name: '新项' },
+        result: { id: 7 },
+      },
+    });
+    const blocked = await handler.handler(payload);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toContain('项目已有写计划在运行：other-run');
+    expect(driver.requests).toEqual([]);
+    expect(fs.existsSync(path.join(project.dir, 'knowledge', 'state', 'write.lock'))).toBe(true);
+    held.release();
+    const retried = await handler.handler(payload);
+    expect(retried.ok).toBe(true);
+    expect(fs.existsSync(path.join(project.dir, 'knowledge', 'state', 'write.lock'))).toBe(false);
   });
 
   it('账本写入时保留清理上下文并按能力类型标记恢复待清理', () => {

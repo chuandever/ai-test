@@ -725,6 +725,10 @@ export class ApplyRunner {
         kind: capability.reversible === 'restore' ? 'restore' : 'cleanup',
         input: redactDeep(input),
         result: redactDeep(response.body),
+        run: {
+          id: this.options.runId,
+          short: this.options.runId.replace(/^apply-/, '').slice(0, 18),
+        },
         ...(before
           ? {
               before: {
