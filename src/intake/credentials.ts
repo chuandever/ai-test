@@ -1,0 +1,50 @@
+import { redactUrl } from '../core/redact.js';
+import { V1Error } from '../contracts/errors.js';
+
+const SECRET_REF_PATTERN = /^(?:env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$/;
+
+export function isBundleSecretRef(value: unknown): value is string {
+  return typeof value === 'string' && SECRET_REF_PATTERN.test(value);
+}
+
+/** 校验凭据只能以 env:/file: 引用出现，明文或非法引用直接拒绝。 */
+export function assertCredentialRef(value: unknown, field: string): string {
+  if (!isBundleSecretRef(value)) {
+    throw new V1Error('INPUT_INVALID', `凭据引用不合法（${field}）：只允许 env:变量名 或 file:路径#键名`, {
+      reasonCode: 'validation_failed',
+      hint: '不要在输入中写入明文密码或令牌；改用 env: 或 file: 引用',
+      details: { field },
+    });
+  }
+  return value;
+}
+
+export function validateCredentialRefs(
+  refs: { username?: unknown; password?: unknown } | undefined,
+  baseField: string,
+): void {
+  if (refs === undefined) {
+    return;
+  }
+  if (typeof refs !== 'object' || refs === null || Array.isArray(refs)) {
+    throw new V1Error('INPUT_INVALID', `凭据引用块格式不正确（${baseField}）`, {
+      reasonCode: 'validation_failed',
+      details: { field: baseField },
+    });
+  }
+  if (refs.username !== undefined && refs.username !== null) {
+    assertCredentialRef(refs.username, `${baseField}.username`);
+  }
+  if (refs.password !== undefined && refs.password !== null) {
+    assertCredentialRef(refs.password, `${baseField}.password`);
+  }
+}
+
+/** 材料定位符落盘前脱敏：去掉 URL 中的凭据与敏感查询参数。 */
+export function sanitizeLocator(locator: string): string {
+  const trimmed = locator.trim();
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed)) {
+    return redactUrl(trimmed);
+  }
+  return trimmed;
+}

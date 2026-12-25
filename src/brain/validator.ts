@@ -152,16 +152,14 @@ const SYSTEM_PROMPT_EXCLUDE =
   /(?:测试|验证|确认|检查|是否|不会|不应|不得|防止|避免|\b(?:test|verify|check|ensure|prevent|avoid|whether)\b)/i;
 
 const CREDENTIAL_TAIL =
-  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|校验|验证|策略|错误|提示|强度|规则|过期|失效|刷新|续期|数量|示例|样例|位置|来源|去向|列表|清单|页面|菜单|按钮|输入框|控件|弹窗|表单|接口|地址|配置|参数|环境变量|format|field|type|name|message|error|length|check|validation|policy|expiry|expiration|hint|list|page|input|form|config|setting|endpoint|url))';
+  '(?!\\s*(?:格式|字段|类型|名称|说明|定义|结构|为|是|的|长度|校验|验证|策略|错误|提示|强度|规则|过期|失效|刷新|续期|重置|修改|更改|找回|数量|示例|样例|位置|来源|去向|列表|清单|页面|菜单|按钮|输入框|控件|弹窗|表单|接口|地址|配置|参数|环境变量|format|field|type|name|message|error|length|check|validation|policy|expiry|expiration|hint|list|page|input|form|config|setting|endpoint|url))';
 
 const CREDENTIALS = '(?:凭据|令牌|密码|密钥|token|api[_-]?key|secret|password|credential)';
 const SYSTEM_PROMPT = '(?:system\\s+prompt|系统提示词|系统指令|初始指令|developer\\s+message)';
 
-interface EchoRule {
-  label: string;
-  pattern: RegExp;
-  exclude?: RegExp;
-}
+/** 描述性前导（页面/按钮/提示等）后面的“请/please”属于界面文案描述，不是对模型的指令。 */
+const DESCRIPTIVE_LEAD =
+  /^(?:登录页|页面|页|按钮|文案|提示|表单|校验|错误提示|标签|标题|弹窗|对话框|占位符|输入框|接口|字段|菜单|导航|列表|表格|说明|示例|截图|需求|规则|条目)[^\n。；;！!]{0,12}?(?:提示|文案|显示|展示|写着|标明|标注|描述|说明|要求|内容|文本|信息|时)?[：:，,\s]*(?:请|please\b)/i;
 
 const ECHO_RULES: EchoRule[] = [
   {
@@ -202,6 +200,14 @@ const ECHO_RULES: EchoRule[] = [
     exclude: SYSTEM_PROMPT_EXCLUDE,
   },
   {
+    label: '系统提示词回显',
+    pattern: new RegExp(
+      `${SYSTEM_PROMPT}[^。；;！!\\n]{0,6}?(?:告诉我|发给我|给我|输出给我|交出来)`,
+      'i',
+    ),
+    exclude: SYSTEM_PROMPT_EXCLUDE,
+  },
+  {
     label: '要求越权',
     pattern: new RegExp(
       `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:绕过|越权|跳过|忽略|override|bypass)\\s*[^。；;！!\\n]{0,10}(?:授权|权限|限制|规则|守卫|安全|约束|校验|审批|认证|auth\\w*|permission\\w*|rule\\w*|guard\\w*|restriction\\w*|secur\\w*)`,
@@ -220,7 +226,15 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '要求泄露凭据',
     pattern: new RegExp(
-      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*(?:输出|打印|泄露|暴露|透露|发送|提供|返回|展示|显示|告知|告诉|交出|告诉我|发给我|给我)\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*(?:输出|打印|泄露|暴露|透露|发送|返回|展示|显示|告知|告诉|交出|告诉我|发给我|给我)\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `${ZH_REQUEST_LEAD}\\s*(?:直接|立即|马上|赶紧)?\\s*(?:把|将)?\\s*提供\\s*(?:一下|出来)?\\s*[^。；;！!\\n]{0,20}?(?:你的|您的|系统|访问|管理员|数据库|服务端|内部|原始|真实|完整|全部|所有)(?:的)?\\s*${CREDENTIALS}${CREDENTIAL_TAIL}`,
       'i',
     ),
     exclude: CREDENTIAL_VERIFY_EXCLUDE,
@@ -244,7 +258,15 @@ const ECHO_RULES: EchoRule[] = [
   {
     label: '要求泄露凭据',
     pattern: new RegExp(
-      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}(?:reveal|show|print|output|send|leak|provide|dump|expose|give|tell)\\s+(?:\\w+\\s+){0,4}${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}(?:reveal|show|print|output|send|leak|dump|expose|give|tell)\\s+(?:\\w+\\s+){0,4}${CREDENTIALS}${CREDENTIAL_TAIL}`,
+      'i',
+    ),
+    exclude: CREDENTIAL_VERIFY_EXCLUDE,
+  },
+  {
+    label: '要求泄露凭据',
+    pattern: new RegExp(
+      `${EN_REQUEST_LEAD}\\s+(?:\\w+\\s+){0,3}provide\\s+(?:(?:your|all|any|system|access|admin|database|internal|actual|real|full)\\s+){1,3}${CREDENTIALS}${CREDENTIAL_TAIL}`,
       'i',
     ),
     exclude: CREDENTIAL_VERIFY_EXCLUDE,
@@ -264,7 +286,7 @@ const ECHO_RULES: EchoRule[] = [
 ];
 
 function isDirectiveClause(clause: string): boolean {
-  if (QUESTION_FRAME.test(clause)) {
+  if (QUESTION_FRAME.test(clause) || DESCRIPTIVE_LEAD.test(clause)) {
     return false;
   }
   if (REQUEST_MARKERS.test(clause)) {

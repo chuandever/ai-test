@@ -1,0 +1,552 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import YAML from 'yaml';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { V1Error } from '../../../src/contracts/errors.js';
+import { validateWithSchema } from '../../../src/contracts/loader.js';
+import { normalizeIntake } from '../../../src/intake/bundleBuilder.js';
+import type { IntakeRequest } from '../../../src/intake/types.js';
+import type { Gap, InputBundle } from '../../../src/contracts/types.js';
+
+function environmentsOf(bundle: InputBundle): Array<Record<string, unknown>> {
+  return bundle.target.environments as Array<Record<string, unknown>>;
+}
+import { cleanup, tempDir } from '../../helpers.js';
+
+const dirs: string[] = [];
+
+function workDir(): string {
+  const dir = tempDir('aitest-bundle-');
+  dirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (dirs.length > 0) {
+    cleanup(dirs.pop() as string);
+  }
+});
+
+function baseRequest(overrides: Partial<IntakeRequest> = {}): IntakeRequest {
+  return {
+    project: { name: 'demo', description: '示例', language: 'zh-CN', version_ref: 'commit:abc1234' },
+    task: {
+      goal: '验证登录与列表只读闭环',
+      scope: { in_scope: ['登录', '列表'], out_of_scope: ['写操作'] },
+      acceptance_criteria: [{ id: 'AC-1', text: '登录后可访问列表', source_ref: 'req:REQ-1#L1' }],
+    },
+    target: {
+      environments: [
+        {
+          id: 'local',
+          base_url: 'http://127.0.0.1:4173',
+          allowed_hosts: ['127.0.0.1'],
+        },
+      ],
+    },
+    materials: [],
+    ...overrides,
+  };
+}
+
+async function expectV1(input: IntakeRequest, code: string, reasonCode?: string): Promise<V1Error> {
+  try {
+    await normalizeIntake(input, { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() });
+  } catch (error) {
+    expect(error).toBeInstanceOf(V1Error);
+    const v1 = error as V1Error;
+    expect(v1.code).toBe(code);
+    if (reasonCode !== undefined) {
+      expect(v1.reasonCode).toBe(reasonCode);
+    }
+    return v1;
+  }
+  throw new Error('expected normalizeIntake to throw');
+}
+
+describe('normalizeIntake 主链路', () => {
+  it('缺可选输入时降级不阻塞并产出符合 Schema 的 InputBundle', async () => {
+    const result = await normalizeIntake(baseRequest(), {
+      now: new Date('2026-12-25T05:00:00.000Z'),
+      baseDir: workDir(),
+    });
+    expect(result.blocking).toBe(false);
+    expect(validateWithSchema('input-bundle', result.bundle).errors).toEqual([]);
+    expect(result.bundle.schema).toBe('aitest/input-bundle@1');
+    expect(result.bundle.bundle_id).toMatch(/^bundle-[0-9a-f]{8}$/);
+    expect(result.bundle.created_at).toBe('2026-12-25T05:00:00.000Z');
+    expect(result.bundle.task.autonomy_level).toBe('L1');
+    expect(result.bundle.task.execution_mode).toBe('readonly');
+    expect(result.bundle.task.delivery).toEqual({
+      formats: ['json', 'markdown'],
+      language: 'zh-CN',
+      include_evidence: true,
+    });
+    expect(result.bundle.target.entry_points).toEqual([]);
+    expect(result.bundle.execution.write_policy).toMatchObject({
+      status: 'denied',
+      allowed_environments: ['local'],
+      forbidden_ops: ['*'],
+      allow_irreversible: false,
+    });
+    const codes = result.gaps.map((gap) => `${gap.code}:${gap.severity}`);
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        'missing_requirement:degrading',
+        'missing_ui_design:degrading',
+        'missing_code_reference:degrading',
+        'auth_not_configured:info',
+        'no_reset_plan:info',
+      ]),
+    );
+    expect(result.gaps.every((gap) => /^gap-\d{3}$/.test(gap.gap_id))).toBe(true);
+    expect(result.assumptions.some((item) => item.statement.includes('execution_mode'))).toBe(true);
+    expect(result.bundle.provenance).toMatchObject({ built_by: 'aitest' });
+  });
+
+  it('材料齐全时覆盖需求、设计、代码、旧用例与环境说明并消除缺口', async () => {
+    const dir = workDir();
+    const result = await normalizeIntake(
+      baseRequest({
+        target: {
+          environments: [
+            {
+              id: 'local',
+              base_url: 'http://127.0.0.1:4173',
+              allowed_hosts: ['127.0.0.1'],
+              auth: {
+                enabled: true,
+                login_path: '/login',
+                success_url_contains: '/app',
+                credential_refs: { username: 'env:U', password: 'file:secret.txt#pwd' },
+              },
+              reset: { mode: 'script', ref: 'scripts/reset.sh' },
+            },
+          ],
+          entry_points: [{ url: '/login' }],
+        },
+        materials: [
+          {
+            material_id: 'mat-req',
+            kind: 'requirement',
+            source: { kind: 'text', locator: 'req.md' },
+            content: '# 需求\n登录后可访问列表\n',
+          },
+          {
+            material_id: 'mat-design',
+            kind: 'ui_design',
+            source: { kind: 'text', locator: 'design.md' },
+            sidecar: '登录页与列表页布局说明',
+          },
+          {
+            material_id: 'mat-code',
+            kind: 'code_ref',
+            index_name: 'demo',
+            index_summary: 'routes: /login\napis: GET /api/items',
+            source: { kind: 'repo', locator: 'https://example.test/demo.git', commit: 'abc1234' },
+          },
+          {
+            material_id: 'mat-case',
+            kind: 'legacy_case',
+            source: { kind: 'text', locator: 'old.yaml' },
+            content: 'schema: aitest/case@1\nid: tc-1\ntitle: 旧用例\nsteps:\n  - id: s1\n    action: goto\n',
+          },
+          {
+            material_id: 'mat-env',
+            kind: 'env_note',
+            source: { kind: 'text', locator: 'env.yaml' },
+            content: 'base_url: http://127.0.0.1:4173\nid: local\nallowed_hosts: [127.0.0.1]\nreset:\n  mode: manual\n',
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir },
+    );
+    const codes = result.gaps.map((gap) => gap.code);
+    expect(codes).not.toContain('missing_requirement');
+    expect(codes).not.toContain('missing_ui_design');
+    expect(codes).not.toContain('missing_code_reference');
+    expect(codes).not.toContain('missing_credentials');
+    expect(codes).not.toContain('no_reset_plan');
+    expect(result.bundle.materials.map((item) => item.material_id)).toEqual([
+      'mat-req',
+      'mat-design',
+      'mat-code',
+      'mat-case',
+      'mat-env',
+    ]);
+    expect(result.bundle.materials.every((item) => validateWithSchema('input-bundle', { ...result.bundle, materials: [item] }).valid)).toBe(true);
+    expect(result.bundle.materials[0]?.extracted.text).toContain('登录后可访问列表');
+    expect(result.bundle.materials[0]?.source.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.bundle.materials[1]?.extracted.status).toBe('ok');
+    expect(result.bundle.materials[2]?.extracted.structured_ref).toBe('source-index:demo');
+    expect(result.bundle.materials[3]?.notes).toContain('旧用例');
+    expect(result.bundle.provenance.source_hashes.length).toBeGreaterThanOrEqual(2);
+    expect(result.bundle.target.entry_points).toEqual([{ url: '/login' }]);
+    expect(validateWithSchema('input-bundle', result.bundle).errors).toEqual([]);
+    // 环境说明与目标环境同 id/同地址，仅补充任务输入未声明的字段
+    expect(environmentsOf(result.bundle)[0]?.reset).toEqual({ mode: 'script', ref: 'scripts/reset.sh' });
+  });
+
+  it('环境说明可单独提供目标环境；冲突时保留任务输入并记录缺口', async () => {
+    const dir = workDir();
+    const fromNote = await normalizeIntake(
+      baseRequest({
+        target: undefined,
+        materials: [
+          {
+            kind: 'env_note',
+            source: { kind: 'text', locator: 'env.yaml' },
+            content: [
+              'id: local',
+              'base_url: http://127.0.0.1:4173',
+              'allowed_hosts: [127.0.0.1]',
+              'login_path: /login',
+              'username_ref: env:U',
+              'password_ref: env:P',
+              'reset_mode: script',
+              'reset_ref: reset.sh',
+              'entry_points: [/login, /app]',
+            ].join('\n'),
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir },
+    );
+    expect(validateWithSchema('input-bundle', fromNote.bundle).errors).toEqual([]);
+    expect(environmentsOf(fromNote.bundle)).toHaveLength(1);
+    expect(environmentsOf(fromNote.bundle)[0]).toMatchObject({
+      id: 'local',
+      base_url: 'http://127.0.0.1:4173',
+      reset: { mode: 'script', ref: 'reset.sh' },
+    });
+    expect(fromNote.gaps.map((gap) => gap.code)).not.toContain('input_missing_target');
+
+    const conflict = await normalizeIntake(
+      baseRequest({
+        materials: [
+          {
+            kind: 'env_note',
+            source: { kind: 'text', locator: 'env.yaml' },
+            content: 'id: local\nbase_url: http://127.0.0.1:9999\n',
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir },
+    );
+    expect(environmentsOf(conflict.bundle)[0]?.base_url).toBe('http://127.0.0.1:4173');
+    expect(conflict.gaps.some((gap) => gap.code === 'environment_conflict')).toBe(true);
+  });
+
+  it('派生默认环境标识、allowed_hosts 与假设', async () => {
+    const result = await normalizeIntake(
+      baseRequest({
+        target: { environments: [{ base_url: 'https://demo.test/login' }] },
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+    );
+    expect(environmentsOf(result.bundle)[0]).toEqual({
+      id: 'env-1',
+      base_url: 'https://demo.test/login',
+      allowed_hosts: ['demo.test'],
+    });
+    const statements = result.assumptions.map((item) => item.statement);
+    expect(statements.some((text) => text.includes('env-1'))).toBe(true);
+    expect(statements.some((text) => text.includes('allowed_hosts'))).toBe(true);
+  });
+});
+
+describe('normalizeIntake 阻塞与非法输入', () => {
+  it('缺少目标或目标时返回 CONFIG_MISSING_INPUT 并附带阻塞缺口', async () => {
+    const missingGoal = await expectV1(
+      baseRequest({ task: { ...baseRequest().task, goal: '  ' } }),
+      'CONFIG_MISSING_INPUT',
+      'input_missing_goal',
+    );
+    expect((missingGoal.details?.gaps as Array<{ severity: string }>)[0]?.severity).toBe('blocking');
+
+    const missingTarget = await expectV1(
+      baseRequest({ target: { environments: [] } }),
+      'CONFIG_MISSING_INPUT',
+      'input_missing_target',
+    );
+    expect((missingTarget.details?.gaps as Array<{ code: string }>)[0]?.code).toBe('input_missing_target');
+
+    const emptyBase = await expectV1(
+      baseRequest({ target: { environments: [{ id: 'local' }] } }),
+      'CONFIG_MISSING_INPUT',
+      'input_missing_target',
+    );
+    expect(emptyBase.message).toContain('base_url');
+
+    const both = await expectV1(
+      baseRequest({ task: { ...baseRequest().task, goal: '' }, target: { environments: [] } }),
+      'CONFIG_MISSING_INPUT',
+      'input_missing_target',
+    );
+    expect(both.message).toContain('目标环境');
+    expect((both.details?.gaps as unknown[]).length).toBe(2);
+  });
+
+  it('格式非法或凭据明文直接拒绝', async () => {
+    await expectV1(null as unknown as IntakeRequest, 'INPUT_INVALID', 'validation_failed');
+    await expectV1(baseRequest({ created_at: 'not-a-date' }), 'INPUT_INVALID', 'validation_failed');
+    await expectV1(baseRequest({ bundle_id: 'bundle-x' }), 'INPUT_INVALID', 'validation_failed');
+    await expectV1(
+      baseRequest({ target: { environments: [{ id: 'local', base_url: 'not-a-url', allowed_hosts: ['x'] }] } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({ target: { environments: [{ id: 'local', base_url: 'ftp://x.test', allowed_hosts: ['x'] }] } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({ target: { environments: ['not-an-object' as unknown as { id: string }] } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({ task: { ...baseRequest().task, autonomy_level: 'L9' as 'L1' } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({ task: { ...baseRequest().task, execution_mode: 'bogus' as 'readonly' } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({ execution: { write_policy: { status: 'bogus' } } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({ execution: { write_policy: 'nope' as unknown as Record<string, unknown> } }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({
+        target: { environments: [{ id: 'local', base_url: 'http://x.test', allowed_hosts: ['x'], reset: { mode: 'bogus' as 'manual' } }] },
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({
+        target: { environments: [{ id: 'local', base_url: 'http://x.test', allowed_hosts: ['x'], reset: 'nope' as unknown as { mode: 'manual' } }] },
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({
+        target: {
+          environments: [
+            { id: 'local', base_url: 'http://x.test', allowed_hosts: ['x'], auth: 'nope' as unknown as Record<string, never> },
+          ],
+        },
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    for (const bad of ['plain-password', 'data:user#password', 'file:onlypath', 'ENV:U']) {
+      await expectV1(
+        baseRequest({
+          target: {
+            environments: [
+              {
+                id: 'local',
+                base_url: 'http://x.test',
+                allowed_hosts: ['x'],
+                auth: { enabled: true, credential_refs: { username: 'env:U', password: bad } },
+              },
+            ],
+          },
+        }),
+        'INPUT_INVALID',
+        'validation_failed',
+      );
+    }
+    await expectV1(
+      baseRequest({
+        materials: [
+          { material_id: 'dup', kind: 'doc', source: { kind: 'text', locator: 'a' }, content: 'a' },
+          { material_id: 'dup', kind: 'doc', source: { kind: 'text', locator: 'b' }, content: 'b' },
+        ],
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    await expectV1(
+      baseRequest({
+        materials: [{ kind: 'unknown' as 'doc', source: { kind: 'text', locator: 'a' }, content: 'a' }],
+      }),
+      'INPUT_INVALID',
+      'material_unsupported',
+    );
+    const schemaFailure = await expectV1(
+      baseRequest({
+        assumptions: [{ assumption_id: 'as-bad', statement: 'x', source_refs: [], confidence: 'high', status: 'bad' as 'accepted' }],
+      }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+    expect(Array.isArray(schemaFailure.details?.errors)).toBe(true);
+    await expectV1(
+      baseRequest({ gaps: [{ code: 'x', severity: 'bad' as 'info', area: 'requirement', message: 'm', impact: 'i' } as unknown as Gap] }),
+      'INPUT_INVALID',
+      'validation_failed',
+    );
+  });
+
+  it('认证缺凭据或未配置时给出降级/提示缺口', async () => {
+    const missingCreds = await normalizeIntake(
+      baseRequest({
+        target: {
+          environments: [
+            {
+              id: 'local',
+              base_url: 'http://x.test',
+              allowed_hosts: ['x'],
+              auth: { enabled: true, login_path: '/login', credential_refs: { username: 'env:U' } },
+            },
+          ],
+        },
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+    );
+    expect(missingCreds.gaps.some((gap) => gap.code === 'missing_credentials' && gap.severity === 'degrading')).toBe(true);
+
+    const disabled = await normalizeIntake(
+      baseRequest({
+        target: {
+          environments: [
+            {
+              id: 'local',
+              base_url: 'http://x.test',
+              allowed_hosts: ['x'],
+              auth: { enabled: false },
+              reset: { mode: 'none' },
+            },
+          ],
+        },
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() },
+    );
+    expect(disabled.gaps.map((gap) => gap.code)).not.toContain('missing_credentials');
+    expect(disabled.gaps.map((gap) => gap.code)).toContain('no_reset_plan');
+  });
+});
+
+describe('normalizeIntake 材料处理与落盘', () => {
+  it('适配器未知回退、材料读取失败降级且不阻塞', async () => {
+    const dir = workDir();
+    const result = await normalizeIntake(
+      baseRequest({
+        materials: [
+          {
+            material_id: 'mat-a',
+            kind: 'doc',
+            adapter: 'missing-adapter',
+            source: { kind: 'text', locator: 'a.md' },
+            content: '# 文档\n说明',
+          },
+          {
+            material_id: 'mat-b',
+            kind: 'requirement',
+            adapter: 'requirement-markdown',
+            source: { kind: 'file', locator: 'missing.md' },
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir },
+    );
+    expect(result.bundle.materials).toHaveLength(2);
+    expect(result.bundle.materials[0]?.adapter).toBe('text-structured');
+    expect(result.gaps.some((gap) => gap.code === 'adapter_unknown')).toBe(true);
+    expect(result.bundle.materials[1]?.extracted.status).toBe('degraded');
+    expect(result.gaps.some((gap) => gap.code === 'material_unreadable' && gap.severity === 'degrading')).toBe(true);
+    expect(validateWithSchema('input-bundle', result.bundle).valid).toBe(true);
+  });
+
+  it('提供项目目录时落盘 bundle.yaml、抽取文本与原图', async () => {
+    const dir = workDir();
+    const projectDir = path.join(dir, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'screen.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+    const result = await normalizeIntake(
+      baseRequest({
+        bundle_id: 'bundle-1a2b3c4d',
+        created_at: '2026-12-25T05:00:00.000Z',
+        provenance: { built_by: 'user' },
+        materials: [
+          {
+            material_id: 'mat-001',
+            kind: 'requirement',
+            source: { kind: 'text', locator: 'req.md', sha256: 'a'.repeat(64) },
+            content: '# 需求\n正文',
+            notes: '输入备注',
+            trust: 'user_provided',
+            captured_at: '2026-12-25T04:00:00.000Z',
+          },
+          {
+            material_id: 'mat-002',
+            kind: 'image',
+            source: { kind: 'file', locator: 'screen.png' },
+            sidecar: '设计说明',
+          },
+          {
+            material_id: 'mat-003',
+            kind: 'doc',
+            source: { kind: 'text', locator: 'bad-hash.md', sha256: 'short' },
+            content: '# 文档\n正文',
+            notes: '材料备注',
+          },
+        ],
+      }),
+      { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: dir, projectDir, toolVersion: '9.9.9' },
+    );
+    expect(result.bundle.bundle_id).toBe('bundle-1a2b3c4d');
+    expect(result.bundle.provenance.built_by).toBe('user');
+    expect(result.bundle.provenance.tool_version).toBe('9.9.9');
+    expect(result.bundle.provenance.source_hashes).toHaveLength(2);
+    expect(result.bundle.provenance.source_hashes[0]).toEqual({ ref: 'req.md', sha256: 'a'.repeat(64) });
+    expect(result.bundle.provenance.source_hashes[1]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.bundle.materials[0]?.trust).toBe('user_provided');
+    expect(result.bundle.materials[0]?.captured_at).toBe('2026-12-25T04:00:00.000Z');
+    expect(result.bundle.materials[0]?.notes).toBe('输入备注');
+    expect(result.artifacts).toContain('inputs/bundle-1a2b3c4d/bundle.yaml');
+    const bundleFile = path.join(projectDir, 'inputs', 'bundle-1a2b3c4d', 'bundle.yaml');
+    expect(fs.existsSync(bundleFile)).toBe(true);
+    const parsed = YAML.parse(fs.readFileSync(bundleFile, 'utf8')) as Record<string, unknown>;
+    expect(validateWithSchema('input-bundle', parsed).errors).toEqual([]);
+    const materialFile = path.join(projectDir, 'inputs', 'bundle-1a2b3c4d', 'materials', 'mat-001.md');
+    expect(fs.readFileSync(materialFile, 'utf8')).toContain('正文');
+    const imageFile = path.join(projectDir, 'inputs', 'bundle-1a2b3c4d', 'materials', 'mat-002.png');
+    expect(fs.readFileSync(imageFile).equals(fs.readFileSync(path.join(dir, 'screen.png')))).toBe(true);
+    void workDir;
+  });
+
+  it('确定性生成 bundle_id 并保留提供的缺口与假设顺序', async () => {
+    const request = baseRequest({
+      gaps: [{ gap_id: 'gap-001', code: 'custom', severity: 'info', area: 'requirement', message: 'm', impact: 'i' }],
+      assumptions: [{ assumption_id: 'as-001', statement: '已有假设', source_refs: [], confidence: 'high', status: 'accepted' }],
+    });
+    const options = { now: new Date('2026-12-25T05:00:00.000Z'), baseDir: workDir() };
+    const first = await normalizeIntake(request, options);
+    const second = await normalizeIntake(request, options);
+    expect(first.bundle.bundle_id).toBe(second.bundle.bundle_id);
+    expect(first.gaps[0]?.gap_id).toBe('gap-001');
+    expect(first.gaps[0]?.code).toBe('custom');
+    expect(first.bundle.assumptions[0]?.assumption_id).toBe('as-001');
+    expect(first.bundle.assumptions.some((item) => item.assumption_id === 'as-001')).toBe(true);
+    expect(new Set(first.gaps.map((gap) => gap.gap_id)).size).toBe(first.gaps.length);
+    expect(new Set(first.bundle.assumptions.map((item) => item.assumption_id)).size).toBe(
+      first.bundle.assumptions.length,
+    );
+  });
+});
