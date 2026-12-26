@@ -19,6 +19,19 @@
     "approved_at": { "type": "string", "format": "date-time" },
     "irreversible": { "type": "boolean" },
     "write_policy_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "capability_hashes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": ["capability_id", "sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "capability_id": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
     "note": { "type": "string" }
   }
 }

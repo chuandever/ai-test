@@ -1,0 +1,173 @@
+schema: aitest/case@1
+id: tc-article-crud-write
+title: 登录用户创建文章、回读、编辑并删除（写闭环）
+description: 通过项目写能力完成创建、回读、编辑、拒绝非法输入与清理回读
+read_only: false
+write: true
+phase: 2
+plan_id: plan-1a2b3c4d
+test_point_ids: [tp-article-crud]
+source:
+  kind: generated
+  generator: aitest-brain
+  prompt_version: brain.v1
+  model: deepseek-v4.1-flash-1214
+  generated_at: '2026-12-26T10:00:00.000Z'
+capability_claims:
+  - capability: article.create
+    available_at_design_time: true
+    fallback: blocked
+  - capability: article.update
+    available_at_design_time: true
+    fallback: blocked
+expected_items:
+  - id: ei-1
+    description: 创建后回读标题与输入一致
+    criterion: machine
+    source:
+      kind: interface_contract
+      ref: interface-articles-create
+    evidence_type: [data, api]
+    step_ids: [s1, s2]
+  - id: ei-2
+    description: 编辑后回读标题为新值
+    criterion: machine
+    source:
+      kind: interface_contract
+      ref: interface-articles-update
+    evidence_type: [data, api]
+    step_ids: [s3, s4]
+  - id: ei-3
+    description: 空标题创建被拒绝（400/422）
+    criterion: machine
+    source:
+      kind: rule
+      ref: rule-article-title-required
+    evidence_type: [api]
+    step_ids: [s5]
+  - id: ei-4
+    description: 清理后按唯一标记过滤列表为空（无残留）
+    criterion: machine
+    source:
+      kind: state
+      ref: rule-article-delete
+    evidence_type: [data]
+    step_ids: [qc1]
+evidence_plan:
+  items:
+    - evidence_id: ev-1
+      type: data
+      step_id: s1
+      expected_item_ids: [ei-1]
+      purpose: 写后回读创建结果
+      required: true
+    - evidence_id: ev-2
+      type: data
+      step_id: s2
+      expected_item_ids: [ei-1]
+      purpose: 只读能力回读标题
+      required: true
+    - evidence_id: ev-3
+      type: data
+      step_id: s3
+      expected_item_ids: [ei-2]
+      purpose: 写后回读更新结果
+      required: true
+    - evidence_id: ev-4
+      type: data
+      step_id: s4
+      expected_item_ids: [ei-2]
+      purpose: 只读能力回读更新后的标题
+      required: true
+    - evidence_id: ev-5
+      type: api
+      step_id: s5
+      expected_item_ids: [ei-3]
+      purpose: 预期拒绝的响应状态与响应体
+      required: true
+    - evidence_id: ev-6
+      type: data
+      step_id: qc1
+      expected_item_ids: [ei-4]
+      purpose: 清理后列表回读无残留
+      required: true
+  min_completeness: 0.95
+steps:
+  - id: s1
+    action: seed_data
+    capability: article.create
+    handle: article
+    input:
+      title: "e2e-${run.short}"
+      description: "created by aitest"
+      body: "write closure example"
+      tags: ["e2e-${run.short}"]
+    idempotency_key: "${run.id}:create"
+    covers: [ei-1]
+  - id: s2
+    action: seed_data
+    capability: article.get
+    input:
+      slug: "${article.slug}"
+    expect:
+      json_path: title
+      equals: "e2e-${run.short}"
+    covers: [ei-1]
+  - id: s3
+    action: seed_data
+    capability: article.update
+    handle: article_edit
+    input:
+      slug: "${article.slug}"
+      title: "e2e-updated-${run.short}"
+      body: "updated by aitest"
+    covers: [ei-2]
+  - id: s4
+    action: seed_data
+    capability: article.get
+    input:
+      slug: "${article.slug}"
+    expect:
+      json_path: title
+      equals: "e2e-updated-${run.short}"
+    covers: [ei-2]
+  - id: s5
+    action: seed_data
+    capability: article.create
+    handle: article_rejected
+    input:
+      title: ""
+      description: "rejected by validation"
+      body: ""
+      tags: []
+    expect_rejection:
+      status: [400, 422]
+      body_contains: "title"
+    covers: [ei-3]
+cleanup:
+  always_run: true
+  steps:
+    - id: c1
+      action: cleanup_data
+      handle: article
+    - id: c2
+      action: cleanup_data
+      handle: article_edit
+    - id: c3
+      action: cleanup_data
+      handle: article_rejected
+    - id: qc1
+      action: seed_data
+      capability: article.list
+      input:
+        query:
+          tag: "${run.short}"
+          limit: 100
+      expect:
+        json_path: articlesCount
+        equals: 0
+      covers: [ei-4]
+metadata:
+  created_at: '2026-12-26T10:00:00.000Z'
+  tags: [write, article]
+  version: 1

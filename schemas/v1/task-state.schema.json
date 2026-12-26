@@ -115,7 +115,9 @@
         "verdicts_dir": { "type": "string" },
         "evidence_pack": { "type": "string" },
         "delivery_report": { "type": "string" },
-        "metrics": { "type": "string" }
+        "metrics": { "type": "string" },
+        "write_plans_dir": { "type": "string" },
+        "write_closure": { "type": "string" }
       }
     },
     "blockers": {
@@ -161,12 +163,62 @@
         "updated": { "type": "array", "items": { "type": "object" } }
       }
     },
+    "cleanup": {
+      "type": "object",
+      "required": [
+        "attempted", "ok", "residue", "pending", "residue_items", "readback",
+        "ledger_ref", "at"
+      ],
+      "properties": {
+        "attempted": { "type": "integer", "minimum": 0 },
+        "ok": { "type": "integer", "minimum": 0 },
+        "residue": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 },
+        "residue_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["ledger_id", "case_id", "operation", "reason"],
+            "properties": {
+              "ledger_id": { "type": "string" },
+              "case_id": { "type": "string" },
+              "operation": { "type": "string" },
+              "target": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "readback": {
+          "type": "object",
+          "required": ["entries_total", "entries_passed", "post_cleanup_total", "post_cleanup_passed"],
+          "properties": {
+            "entries_total": { "type": "integer", "minimum": 0 },
+            "entries_passed": { "type": "integer", "minimum": 0 },
+            "post_cleanup_total": { "type": "integer", "minimum": 0 },
+            "post_cleanup_passed": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "ledger_ref": { "type": "string" },
+        "at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "cancellation": {
+      "type": "object",
+      "required": ["requested_at", "mode"],
+      "properties": {
+        "requested_at": { "type": "string", "format": "date-time" },
+        "mode": { "enum": ["cancel", "resumable"] },
+        "reason": { "type": "string" },
+        "resolved_at": { "type": "string", "format": "date-time" },
+        "outcome": { "enum": ["cancelled", "resumable_stop", "residue"] }
+      }
+    },
     "version": {
       "type": "object",
       "required": ["tool_version", "contract_version", "prompt_version", "model", "backend"],
       "properties": {
         "tool_version": { "type": "string" },
-        "contract_version": { "const": "contract-v1" },
+        "contract_version": { "enum": ["contract-v1", "contract-v2"] },
         "prompt_version": { "type": "string" },
         "model": { "type": ["string", "null"] },
         "backend": { "enum": ["multica-agent", "http", "mock"] }

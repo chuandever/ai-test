@@ -1,0 +1,7 @@
+{
+  "schema": "aitest/cancel-request@1",
+  "task_id": "task-20261226-5e6f7a8b",
+  "mode": "resumable",
+  "reason": "写阶段中途取消并保留可恢复现场",
+  "requested_at": "2026-12-26T10:01:00.000Z"
+}

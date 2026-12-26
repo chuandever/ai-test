@@ -132,7 +132,7 @@ describe('HttpBrainAdapter 契约请求与响应', () => {
     expect(captured.url).toBe('/api/v1/brain/invoke');
     expect(captured.headers['content-type']).toBe('application/json');
     expect(captured.headers.authorization).toBe('Bearer secret-token');
-    expect(captured.headers['x-aitest-contract']).toBe('contract-v1');
+    expect(captured.headers['x-aitest-contract']).toBe('contract-v2');
     expect(JSON.parse(captured.body)).toEqual(request);
     const second = await adapter.invoke(request);
     expect(second.status).toBe('ok');

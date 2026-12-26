@@ -201,7 +201,15 @@ describe('contracts loader', () => {
     expect(() => normalizeSchemaName('nope')).toThrow(V1Error);
     expect(loadAllSchemas()['brain-request'].title).toContain('BrainRequest');
     expect(loadSchema('brain-request')).toBe(loadSchema('brain-request'));
-    expect(listSchemaInfo()).toHaveLength(20);
+    expect(listSchemaInfo()).toHaveLength(24);
+    expect(listSchemaInfo().map((info) => info.schemaId)).toEqual(
+      expect.arrayContaining([
+        'aitest/cleanup-ledger@1',
+        'aitest/write-closure@1',
+        'aitest/write-plans@1',
+        'aitest/cancel-request@1',
+      ]),
+    );
     expect(validateById('aitest/brain-request@1', {}).valid).toBe(false);
     expect(() => validateById('aitest/nope@1', {})).toThrow(V1Error);
     expect(validateWithSchema('cli-response', { schema: 'aitest/cli-response@1', status: 'ok', command: 'x', data: {} }).valid).toBe(true);
