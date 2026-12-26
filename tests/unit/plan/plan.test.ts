@@ -169,6 +169,7 @@ describe('plan context guidance', () => {
     expect(exec.rule).toContain('needs_write=true');
     expect(exec.rule).toContain('blocking=true');
     expect((context.output_guidance as { rule: string }).rule).toContain('source_refs');
+    expect((context.output_guidance as { rule: string }).rule).not.toContain('验收标准 id');
   });
 });
 
