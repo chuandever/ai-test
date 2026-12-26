@@ -219,14 +219,24 @@ export function buildUnderstandOutputSchema(): UnderstandOutputSpec {
       answered_at: { type: 'string' },
       confirmed_by: { type: 'string' },
     },
+    description:
+      'blocking=true 的问题会阻塞任务推进；每个 blocking=true 的 unknown 必须在 questions 中有同 topic 且 blocking=true 的条目，否则把该 unknown 的 blocking 设为 false。',
   };
+  const modelProperties: Record<string, unknown> = { ...properties };
+  if (isRecord(modelProperties.unknowns)) {
+    modelProperties.unknowns = {
+      ...modelProperties.unknowns,
+      description:
+        'blocking=true 的 unknown 必须在顶层 questions 中有同 topic 且 blocking=true 的待确认问题；无法提问的环境/凭据/可从运行时确认的细节用 blocking=false。',
+    };
+  }
   return {
     schema_id: `${SCHEMA_IDS.brainResponse}#understand`,
     json_schema: {
       type: 'object',
       required: ['system_model', 'gaps', 'questions', 'navigation_recipes'],
       properties: {
-        system_model: { type: 'object', required, properties },
+        system_model: { type: 'object', required, properties: modelProperties },
         gaps: { type: 'array', items: { $ref: '#/$defs/gap' } },
         questions: { type: 'array', items: questionSchema },
         navigation_recipes: {
@@ -284,6 +294,10 @@ function buildContext(
     source_index_summary: sourceContext,
     existing_model: existingModel,
     knowledge_hits: knowledgeHits,
+    output_guidance: {
+      unknowns_rule:
+        'blocking=true 的 unknowns 必须在 questions 中给出同 topic 且 blocking=true 的待确认问题；无法提出待确认问题时把该未知项标为 blocking=false，不得只标阻塞而不提问。凭据/账号口令由运行环境通过 env:/file: 引用注入，不属于阻塞未知项，不要标 blocking=true。',
+    },
     ...(bundle.project.name !== undefined ? { system_name: bundle.project.name } : {}),
     ...(bundle.task.task_id !== undefined ? { task_id: bundle.task.task_id } : {}),
   };

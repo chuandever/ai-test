@@ -5,7 +5,8 @@ import { AitestError, configError } from './errors.js';
 import { nowIso } from './fsx.js';
 import { isSensitiveJsonPath, previewSafe, redactDeep, redactUrl } from './redact.js';
 import { computeResourceHash, environmentMeta, versionMeta } from './runMeta.js';
-import { renderTemplate, templateValue, type TemplateScope } from './template.js';
+import { resolveSecretRef } from './secrets.js';
+import { containsSecretReference, renderTemplate, templateValue, type TemplateScope } from './template.js';
 import {
   assertPlanAuthorized,
   authorizeWrite,
@@ -227,6 +228,12 @@ function buildInputs(
   for (const [name, spec] of Object.entries(capability.inputs)) {
     let value: unknown;
     if (raw[name] !== undefined) {
+      if (containsSecretReference(raw[name])) {
+        throw configError(
+          `能力 ${capability.id} 的输入 ${name} 不能引用秘密模板`,
+          '凭据引用只能写在能力文件的 request/readback/cleanup 模板中，不要放进计划输入或清理上下文。',
+        );
+      }
       value = renderTemplate(raw[name], scope);
     } else if (spec.default !== undefined) {
       value = spec.default;
@@ -523,6 +530,7 @@ export class ApplyRunner {
       },
       env: { id: environment.id, base_url: environment.base_url },
       project: { id: project.data.identity.id, name: project.data.identity.name },
+      $secret: (ref: string) => resolveSecretRef(ref, { env: process.env, baseDir: project.dir }),
     };
     for (const [name, handle] of this.handles) {
       scope[name] = handleScope(handle);

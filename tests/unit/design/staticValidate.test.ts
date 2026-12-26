@@ -11,7 +11,12 @@ import type {
   TestPlan,
 } from '../../../src/contracts/types.js';
 import { adaptLegacyCase } from '../../../src/design/legacyAdapter.js';
-import { validateCasesStatic, type StaticValidateOptions } from '../../../src/design/staticValidate.js';
+import {
+  allowedDesignActions,
+  extensionActionCapabilityMap,
+  validateCasesStatic,
+  type StaticValidateOptions,
+} from '../../../src/design/staticValidate.js';
 import { buildTraceabilityIndex } from '../../../src/design/traceability.js';
 import { KnowledgeStore } from '../../../src/knowledge/index.js';
 import { cleanup, tempDir } from '../../helpers.js';
@@ -559,5 +564,473 @@ describe('design/staticValidate G4', () => {
       test_point_ids: ['tp-auth-guard', 'tp-legacy-legacy-w'],
     });
     expect(validateCasesStatic([legacyWrite], legacyPlan, options()).passed).toBe(true);
+  });
+
+  it('允许动作清单只包含基础动作与当前已启用能力对应的扩展动作', () => {
+    const actions = allowedDesignActions();
+    expect(actions).toEqual(expect.arrayContaining(['goto', 'login', 'fill', 'expect_count', 'http_get']));
+    expect(actions).not.toContain('interact');
+    expect(actions).not.toContain('http_request');
+    expect(extensionActionCapabilityMap().http_request).toBe('api_data_assert');
+    expect(extensionActionCapabilityMap().interact).toBe('complex_interaction');
+  });
+});
+
+describe('design/staticValidate G4 capture 接口声明', () => {
+  function caseWithResponseStep(mutateStep: (step: Record<string, unknown>) => void, mutateCase?: (item: TestCaseV1) => void): TestCaseV1 {
+    const candidate = caseWith((item) => {
+      const step: Record<string, unknown> = { id: 'resp', action: 'wait_for_response', expect: { status: 200 } };
+      mutateStep(step);
+      item.steps = [...item.steps, step as unknown as TestCaseV1['steps'][number]];
+      mutateCase?.(item);
+    });
+    return candidate;
+  }
+
+  it('assert_series_order 的 order 枚举不在允许范围时被 G4 拦截', () => {
+    const badOrder = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's2', action: 'assert_series_order', selector: '.row', order: 'ascending' as never, covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([badOrder], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('order 只支持'),
+      ),
+    ).toBe(true);
+    const goodOrder = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        {
+          id: 's-order',
+          action: 'assert_series_order',
+          selector: '.row',
+          order: 'desc',
+          covers: ['ei-1', 'ei-2'],
+        } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(validateCasesStatic([goodOrder], examplePlan(), options()).errors.some((error) =>
+      error.message.includes('order 只支持'),
+    )).toBe(false);
+  });
+
+  it('引用 interface 但未在 capture.interfaces 声明时被 G4 拦截（含项目 capture.response=all）', () => {
+    const undeclared = caseWithResponseStep((step) => {
+      step.interface = 'if-login';
+    });
+    const errors = validateCasesStatic([undeclared], examplePlan(), options()).errors;
+    expect(errors.some((error) => error.message.includes('未声明的捕获接口：if-login'))).toBe(true);
+
+    const allResponse = caseWithResponseStep(
+      (step) => {
+        step.interface = 'if-login';
+      },
+      (item) => {
+        item.capture = { response: 'all', max_body_bytes: 1024, interfaces: [] };
+      },
+    );
+    expect(
+      validateCasesStatic([allResponse], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('未声明的捕获接口：if-login'),
+      ),
+    ).toBe(true);
+  });
+
+  it('在用例 capture.interfaces 声明同 id 接口后通过；内联地址按捕获范围校验', () => {
+    const declared = caseWithResponseStep(
+      (step) => {
+        step.interface = 'if-login';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'if-login', url_contains: '/api/users/login', method: 'POST' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([declared], examplePlan(), options()).passed).toBe(true);
+
+    const inline = caseWithResponseStep((step) => {
+      step.url_contains = '/api/users/login';
+      step.method = 'POST';
+    });
+    expect(
+      validateCasesStatic([inline], examplePlan(), {
+        ...options(),
+        projectCaptureResponse: 'declared',
+      }).errors.some((error) => error.message.includes('未在 capture.interfaces 声明')),
+    ).toBe(true);
+    expect(
+      validateCasesStatic([inline], examplePlan(), { ...options(), projectCaptureResponse: 'all' }).passed,
+    ).toBe(true);
+    expect(
+      validateCasesStatic([inline], examplePlan(), options()).passed,
+    ).toBe(true);
+
+    const noneResponse = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+      },
+      (item) => {
+        item.capture = { response: 'none', max_body_bytes: 1024, interfaces: [] };
+      },
+    );
+    expect(
+      validateCasesStatic([noneResponse], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('捕获范围为 none'),
+      ),
+    ).toBe(true);
+
+    const invalidShape = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+      },
+      (item) => {
+        item.capture = { response: 'weird', max_body_bytes: 1024, interfaces: ['bad', { id: 'no-url' }, { id: 'm1', url_contains: '/api/users/login', method: 'POST' }] };
+      },
+    );
+    expect(validateCasesStatic([invalidShape], examplePlan(), options()).passed).toBe(true);
+
+    const methodMismatch = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+        step.method = 'GET';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'm1', url_contains: '/api/users/login', method: 'POST' }, { id: 'empty' }],
+        };
+      },
+    );
+    expect(
+      validateCasesStatic([methodMismatch], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).errors.some((error) =>
+        error.message.includes('未在 capture.interfaces 声明'),
+      ),
+    ).toBe(true);
+
+    const equalsMatch = caseWithResponseStep(
+      (step) => {
+        step.url_equals = '/api/users/login';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'eq', url_equals: '/api/users/login' }, { id: 'rx', url_regex: '^/api/users/.*' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([equalsMatch], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const equalsContains = caseWithResponseStep(
+      (step) => {
+        step.url_equals = 'http://x/api/users/login?next=1';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'eq', url_equals: '/api/users/login' }, { id: 'c', url_contains: '/api/users' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([equalsContains], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const regexMatch = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'rx', url_regex: '^/api/users/' }, { id: 'badrx', url_regex: '[' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([regexMatch], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const regexToRegex = caseWithResponseStep(
+      (step) => {
+        step.url_regex = '^/api/users/';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'rx', url_regex: '^/api/users/' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([regexToRegex], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const noStepUrl = caseWithResponseStep(
+      (step) => {
+        step.expect = { status: 200 };
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'c', url_contains: '/api/users' }],
+        };
+      },
+    );
+    expect(
+      validateCasesStatic([noStepUrl], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed,
+    ).toBe(false);
+
+    const matchedDeclared = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+        step.method = 'POST';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'if-login', url_contains: '/api/users/login', method: 'POST' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([matchedDeclared], examplePlan(), options()).passed).toBe(true);
+  });
+});
+
+describe('design/staticValidate G4 生成用例证据绑定规则', () => {
+  it('manual 证据不得 required:true 或绑定 machine 预期项', () => {
+    const bad = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-manual',
+        type: 'manual',
+        step_id: 's1',
+        expected_item_ids: ['ei-1'],
+        purpose: '人工确认',
+        required: true,
+      });
+    });
+    const errors = validateCasesStatic([bad], examplePlan(), options()).errors;
+    expect(errors.some((error) => error.message.includes('不得设为 required:true'))).toBe(true);
+    expect(errors.some((error) => error.message.includes('manual 证据只能绑定 manual 预期项'))).toBe(true);
+
+    const optionalManual = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-manual-2',
+        type: 'manual',
+        step_id: 's1',
+        expected_item_ids: ['ei-1'],
+        purpose: '人工确认',
+        required: false,
+      });
+    });
+    expect(
+      validateCasesStatic([optionalManual], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('manual 证据只能绑定 manual 预期项'),
+      ),
+    ).toBe(true);
+  });
+
+  it('screenshot/api 证据必须绑定实际产出对应证据的步骤', () => {
+    const badShot = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-shot',
+        type: 'screenshot',
+        step_id: 'check-list-hidden',
+        expected_item_ids: ['ei-2'],
+        purpose: '截图',
+        required: false,
+      });
+    });
+    expect(
+      validateCasesStatic([badShot], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('未声明 screenshot 证据采集'),
+      ),
+    ).toBe(true);
+
+    const badApi = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-api',
+        type: 'api',
+        step_id: 'check-list-hidden',
+        expected_item_ids: ['ei-2'],
+        purpose: '接口证据',
+        required: false,
+      });
+    });
+    expect(
+      validateCasesStatic([badApi], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不产生接口证据'),
+      ),
+    ).toBe(true);
+  });
+
+  it('必需 api 证据绑定在后续 http_get 步骤时要求 on_failure: continue_readonly', () => {
+    const build = (continueOnFailure: boolean): TestCaseV1 =>
+      caseWith((item) => {
+        item.steps = [
+          { id: 's1', action: 'goto', path: '/' },
+          { id: 's2', action: 'http_get', path: '/api/a', expect: { status: 200 }, covers: ['ei-1'] },
+          { id: 's3', action: 'http_get', path: '/api/b', expect: { status: 200 }, covers: ['ei-2'] },
+        ];
+        item.evidence_plan.items = [
+          { evidence_id: 'ev-1', type: 'api', step_id: 's2', expected_item_ids: ['ei-1'], purpose: 'a', required: true },
+          { evidence_id: 'ev-2', type: 'api', step_id: 's3', expected_item_ids: ['ei-2'], purpose: 'b', required: true },
+        ];
+        if (continueOnFailure) {
+          item.on_failure = 'continue_readonly';
+        }
+      });
+    expect(
+      validateCasesStatic([build(false)], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('前存在断言步骤'),
+      ),
+    ).toBe(true);
+    expect(
+      validateCasesStatic([build(true)], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('前存在断言步骤'),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('design/staticValidate G4 断言写法与消费语义', () => {
+  it('expect_url.equals 使用相对路径被 G4 拦截，完整 URL 放行', () => {
+    const bad = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        { id: 's-url', action: 'expect_url', equals: '/', covers: ['ei-1'] } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(
+      validateCasesStatic([bad], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('expect_url.equals 必须为完整 URL'),
+      ),
+    ).toBe(true);
+    const good = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        { id: 's-url', action: 'expect_url', equals: 'http://127.0.0.1:4173/', covers: ['ei-1'] } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(
+      validateCasesStatic([good], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('expect_url.equals 必须为完整 URL'),
+      ),
+    ).toBe(false);
+  });
+
+  it('assert_series_order 使用 JSON 路径选择器被 G4 拦截', () => {
+    const bad = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        { id: 's-order', action: 'assert_series_order', selector: 'articles[].createdAt', order: 'desc', covers: ['ei-1'] } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(
+      validateCasesStatic([bad], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('必须是页面 DOM 的 CSS 选择器'),
+      ),
+    ).toBe(true);
+  });
+
+  it('连续多个 expect_response 消费同一响应被 G4 拦截', () => {
+    const bad = caseWith((item) => {
+      item.capture = { response: 'all', max_body_bytes: 1024, interfaces: [] };
+      item.steps = [
+        { id: 's0', action: 'goto', path: '/' },
+        { id: 's1', action: 'wait_for_response', url_contains: '/api/x', expect: { status: 200 } },
+        { id: 's2', action: 'expect_response', url_contains: '/api/x', expect: { status: 200 }, covers: ['ei-1'] },
+        { id: 's3', action: 'expect_response', url_contains: '/api/x', expect: { json_path: 'user.email', exists: true }, covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([bad], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('同一捕获响应只能被一个 expect_response 断言消费'),
+      ),
+    ).toBe(true);
+  });
+
+});
+
+describe('design/staticValidate G4 用例登录自包含', () => {
+  it('假设预置已登录会话但无登录步骤的生成用例被 G4 拦截，补充 login 后通过', () => {
+    const anonymousCase = caseWith((item) => {
+      item.title = '未登录访问 /editor 重定向到 /login';
+      item.description = '匿名会话直接访问 /editor，应重定向到 /login。';
+      item.preconditions = [{ id: 'pre-1', description: '浏览器无已登录会话（匿名状态）。' }];
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/editor' },
+        { id: 's2', action: 'expect_url', contains: '/login', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([anonymousCase], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(false);
+
+    const noLogin = caseWith((item) => {
+      item.title = '已登录会话访问首页显示当前用户';
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/' },
+        { id: 's2', action: 'expect_visible', selector: '.navbar a[href="/profile/alice"]', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([noLogin], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(true);
+
+    const withLogin = caseWith((item) => {
+      item.title = '已登录会话访问首页显示当前用户';
+      item.steps = [
+        { id: 's0', action: 'login' },
+        { id: 's1', action: 'goto', path: '/' },
+        { id: 's2', action: 'expect_visible', selector: '.navbar a[href="/profile/alice"]', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([withLogin], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('design/staticValidate G4 交互步骤观测要求', () => {
+  it('连续交互无观测（fill→fill→click）被 G4 拦截，改用 login 动作通过', () => {
+    const manualLogin = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/login' },
+        { id: 's2', action: 'fill', selector: 'input[name="email"]', value_ref: 'env:USER' },
+        { id: 's3', action: 'fill', selector: 'input[name="password"]', value_ref: 'env:PASS' },
+        { id: 's4', action: 'click', selector: 'button[type="submit"]' },
+        { id: 's5', action: 'expect_url', contains: '/login', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([manualLogin], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('交互动作且其后没有观测断言'),
+      ),
+    ).toBe(true);
+
+    const loginAction = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/login' },
+        { id: 's2', action: 'login' },
+        { id: 's3', action: 'expect_url', contains: '/', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([loginAction], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('交互动作且其后没有观测断言'),
+      ),
+    ).toBe(false);
   });
 });

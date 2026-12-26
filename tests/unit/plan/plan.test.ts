@@ -17,6 +17,7 @@ import type {
 } from '../../../src/contracts/types.js';
 import {
   buildCapabilityTable,
+  buildPlanContext,
   capabilityAvailability,
   computeAcceptanceCoverage,
   computeTestPointCoverage,
@@ -141,6 +142,36 @@ function bundleWith(overrides: Partial<InputBundle['task']> = {}): InputBundle {
   bundle.task = { ...bundle.task, ...overrides };
   return bundle;
 }
+
+describe('plan context guidance', () => {
+  it('能力指导只列出能力表内可用能力并声明引用口径', () => {
+    const context = buildPlanContext({
+      bundle: loadExampleBundle(),
+      model: loadExampleModel(),
+      config: defaultConfigV1(),
+      taskId: 'task-1',
+      now: NOW,
+    });
+    const guidance = context.capability_guidance as {
+      rule: string;
+      available_capabilities: string[];
+    };
+    expect(guidance.rule).toContain('capability_requirements');
+    expect(guidance.rule).toContain('http_get');
+    expect(guidance.available_capabilities).toEqual(
+      expect.arrayContaining(['cell_series_read', 'icon_segment_read']),
+    );
+    expect(guidance.available_capabilities).not.toContain('api_data_assert');
+    expect(guidance.available_capabilities).not.toContain('complex_interaction');
+    const exec = context.execution_guidance as { execution_mode: string; write_allowed: boolean; rule: string };
+    expect(context.execution_mode).toBe('readonly');
+    expect(exec.write_allowed).toBe(false);
+    expect(exec.rule).toContain('needs_write=true');
+    expect(exec.rule).toContain('blocking=true');
+    expect((context.output_guidance as { rule: string }).rule).toContain('source_refs');
+    expect((context.output_guidance as { rule: string }).rule).not.toContain('验收标准 id');
+  });
+});
 
 describe('plan risk & coverage helpers', () => {
   it('风险维度、评分、优先级与高风险筛选', () => {

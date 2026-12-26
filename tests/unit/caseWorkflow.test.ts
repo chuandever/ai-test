@@ -111,6 +111,39 @@ steps:
     expect(check.errors.length).toBeGreaterThanOrEqual(4);
   });
 
+  it('生成用例引用输入来源引用时只给出警告不阻断确认', () => {
+    const { project } = setup();
+    const file = writeCase(
+      project,
+      'generated-source-ref',
+      `id: generated-source-ref
+title: 生成用例来源引用
+requirement_ids: [req:mat-001#F1.4]
+source:
+  kind: generated
+  generator: aitest-brain
+  prompt_version: brain.v1
+steps:
+  - id: go
+    action: goto
+    path: /login
+    requirement_ids: [req:mat-001#selectors]
+  - id: check
+    action: expect_url
+    contains: /login
+`,
+    );
+    const definition = loadCaseFile(file);
+    definition.source = {
+      kind: 'generated',
+      generator: 'aitest-brain',
+      prompt_version: 'brain.v1',
+    };
+    const check = checkCase(project, definition);
+    expect(check.errors.some((item) => item.code === 'REQUIREMENT_NOT_FOUND')).toBe(false);
+    expect(check.warnings.filter((item) => item.code === 'REQUIREMENT_SOURCE_REF')).toHaveLength(2);
+  });
+
   it('未关联需求的独立用例只给出警告', () => {
     const { project } = setup();
     const file = writeCase(
@@ -705,5 +738,38 @@ describe('追溯与操作者', () => {
     expect(trace.steps[0]?.evidence).toEqual(['a.png']);
     expect(trace.case.confirmed_by).toBe('tester');
     expect(trace.case.hash_verified).toBe(true);
+  });
+});
+describe('capture interface 声明校验（response=all）', () => {
+  it('capture.response=all 时引用未声明 interface 仍报 CAPTURE_INTERFACE_UNDECLARED', () => {
+    const { project } = setup();
+    const file = writeCase(
+      project,
+      'capture-all-interface',
+      `id: capture-all-interface
+title: capture all 但接口未声明
+read_only: true
+capture:
+  response: all
+  max_body_bytes: 1024
+  interfaces: []
+steps:
+  - id: go
+    action: goto
+    path: /login
+  - id: wait
+    action: wait_for_response
+    interface: if-login
+    expect:
+      status: 200
+  - id: check
+    action: expect_response
+    interface: if-login
+    expect:
+      status: 200
+`,
+    );
+    const check = checkCase(project, loadCaseFile(file));
+    expect(check.errors.some((item) => item.code === 'CAPTURE_INTERFACE_UNDECLARED')).toBe(true);
   });
 });

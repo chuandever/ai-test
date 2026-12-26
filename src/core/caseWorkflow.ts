@@ -448,6 +448,27 @@ export function checkCase(
     });
   }
 
+  // 生成用例的 requirement_ids 可引用输入来源引用（如 req:<material>#<anchor>），由设计期追溯索引校验；
+  // 这类引用不是项目需求条目，确认阶段只给警告，不阻断。
+  const sourceRefId = /^(?:req|doc|ui|ui_design|code|runtime|legacy_case|note|requirement):[^\s]+$/;
+  const generatedCase = definition.source?.kind === 'generated';
+  const reportMissingRequirement = (id: string, stepId?: string): void => {
+    if (generatedCase && sourceRefId.test(id)) {
+      warnings.push({
+        level: 'warning',
+        code: 'REQUIREMENT_SOURCE_REF',
+        message: `生成用例引用输入来源引用（非项目需求条目）：${id}`,
+        ...(stepId ? { step_id: stepId } : {}),
+      });
+      return;
+    }
+    errors.push({
+      level: 'error',
+      code: 'REQUIREMENT_NOT_FOUND',
+      message: stepId ? `步骤存在未知需求：${id}` : `用例引用的需求不存在：${id}`,
+      ...(stepId ? { step_id: stepId } : {}),
+    });
+  };
   for (const id of caseRequirements) {
     let found = false;
     try {
@@ -456,11 +477,7 @@ export function checkCase(
       found = false;
     }
     if (!found) {
-      errors.push({
-        level: 'error',
-        code: 'REQUIREMENT_NOT_FOUND',
-        message: `用例引用的需求不存在：${id}`,
-      });
+      reportMissingRequirement(id);
     }
   }
   const seenKnowledge = new Set<string>();
@@ -490,12 +507,7 @@ export function checkCase(
         found = false;
       }
       if (!found) {
-        errors.push({
-          level: 'error',
-          code: 'REQUIREMENT_NOT_FOUND',
-          message: `步骤存在未知需求：${id}`,
-          step_id: step.id,
-        });
+        reportMissingRequirement(id, step.id);
       }
     }
     for (const id of step.knowledge_refs ?? []) {
@@ -593,9 +605,6 @@ export function checkCase(
       );
       continue;
     }
-    if (capture.response === 'all') {
-      continue;
-    }
     const interfaceId = typeof step.interface === 'string' ? step.interface : undefined;
     if (interfaceId && !capture.interfaces.some((item) => item.id === interfaceId)) {
       gateIssue(
@@ -603,6 +612,9 @@ export function checkCase(
         `步骤 ${step.id} 引用了未声明的捕获接口：${interfaceId}`,
         step.id,
       );
+      continue;
+    }
+    if (capture.response === 'all') {
       continue;
     }
     if (!interfaceId) {

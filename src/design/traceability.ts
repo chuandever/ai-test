@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import YAML from 'yaml';
 
+import { loadProject } from '../core/project.js';
 import type { InputBundle, SystemModel, TestCaseV1, TestPlan } from '../contracts/types.js';
 import { KnowledgeStore } from '../knowledge/store.js';
 
@@ -182,6 +186,8 @@ export interface CaseStaticGateOptions {
   requiredTestPointIds?: readonly string[];
   /** 仅校验指定测试点覆盖（设计批次）；缺省校验全部计划测试点是否覆盖。 */
   enforceSelectedCoverage?: boolean;
+  /** 项目档案 `network.capture.response`（用例未显式声明 capture 时的默认捕获范围）。 */
+  projectCaptureResponse?: 'declared' | 'all' | 'none';
 }
 
 export interface StaticGateContextInput {
@@ -194,6 +200,24 @@ export interface StaticGateContextInput {
   now?: Date;
   currentVersionRef?: string;
   requiredTestPointIds?: readonly string[];
+  projectCaptureResponse?: 'declared' | 'all' | 'none';
+}
+
+function readProjectCaptureResponse(projectDir: string | undefined): 'declared' | 'all' | 'none' | undefined {
+  if (!projectDir) {
+    return undefined;
+  }
+  const root = path.resolve(projectDir);
+  if (!fs.existsSync(path.join(root, 'project.yaml'))) {
+    return undefined;
+  }
+  try {
+    const loaded = loadProject(root);
+    const response = loaded.data.network?.capture?.response;
+    return response === 'all' || response === 'none' || response === 'declared' ? response : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 组装 G4 静态校验上下文：按需读取项目知识库并建立追溯索引。 */
@@ -219,6 +243,8 @@ export function buildCaseStaticGateOptions(
     now,
     currentVersionRef: input.currentVersionRef,
     requiredTestPointIds: input.requiredTestPointIds,
+    projectCaptureResponse:
+      input.projectCaptureResponse ?? readProjectCaptureResponse(input.projectDir),
   };
 }
 
