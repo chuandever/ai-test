@@ -203,7 +203,7 @@ const DESIGN_ACTION_REFERENCE: Record<string, { required: string[]; optional?: s
   expect_value: { required: ['selector', 'contains 或 equals 或 regex'], optional: ['sensitive'] },
   expect_count: { required: ['selector', 'equals 或 min 或 max'] },
   expect_url: { required: ['contains 或 equals'] },
-  http_get: { required: ['path 或 url', 'expect'], note: 'expect: {status, json_path, equals/contains/min_length/exists}' },
+  http_get: { required: ['path 或 url', 'expect'], note: 'expect: {status, json_path, equals/contains/min_length/exists}；每个 http_get 用例必须先有 goto 步骤导航到被测站点的同源页面（如 /），否则页面上下文为 about:blank 会因跨源导致 fetch 失败；不要只放 http_get 而无 goto。' },
   expect_no_request: { required: ['path 或 url'], optional: ['contains'] },
   wait_for_response: {
     required: ['url_contains 或 url_equals 或 url_regex 或 interface', 'expect'],

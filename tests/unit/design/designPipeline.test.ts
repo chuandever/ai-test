@@ -228,6 +228,8 @@ describe('design/runDesign', () => {
     expect(guidance.observation_rule).toContain('expect_response');
     expect(guidance.observation_rule).toContain('equals: 0');
     expect(guidance.parser_rule).toContain('min_distinct');
+    const ref = context.action_reference as Record<string, { note?: string }>;
+    expect(ref.http_get?.note).toContain('goto');
     expect(guidance.extension_action_capability.http_request).toBe('api_data_assert');
     const caseSchema = context.case_schema as { $defs: { step: { properties: { action: { enum?: string[] } } } } };
     expect(caseSchema.$defs.step.properties.action.enum).toContain('expect_visible');
