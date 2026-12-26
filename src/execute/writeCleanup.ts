@@ -67,14 +67,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function prepareSession(
+export async function prepareSession(
   session: BrowserSession,
   project: LoadedProject,
   audit: AuditLog,
   env: NodeJS.ProcessEnv,
   relogin: boolean,
+  environmentOverride?: EnvironmentSpec,
 ): Promise<void> {
-  const environment = requireEnvironment(project);
+  const environment = environmentOverride ?? requireEnvironment(project);
   await session.page.goto(environment.base_url, { waitUntil: 'domcontentloaded' });
   assertNavigationAllowed(session, project, session.page.url());
   if (!project.data.auth.enabled) {

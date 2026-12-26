@@ -4,6 +4,7 @@ import path from 'node:path';
 import { V1Error, toV1Error } from '../contracts/errors.js';
 import { canonicalJson, sha256Hex, shortHash8, validateWithSchema } from '../contracts/loader.js';
 import type {
+  CapabilityHash,
   InputBundle,
   PlanApproval,
   TestCaseV1,
@@ -11,6 +12,7 @@ import type {
   WriteApproval,
 } from '../contracts/types.js';
 import { loadCapabilities } from '../core/capability.js';
+import { resolveEnvironmentId as resolveProjectEnvironmentId } from '../core/project.js';
 import {
   caseDefinitionHash,
   confirmCase,
@@ -64,8 +66,35 @@ export function writeApprovalFileName(approval: Omit<WriteApproval, 'approved_at
     approved_by: approval.approved_by,
     irreversible: approval.irreversible,
     write_policy_hash: approval.write_policy_hash,
+    ...(approval.capability_hashes !== undefined
+      ? {
+          capability_hashes: normalizeCapabilityHashes(approval.capability_hashes),
+        }
+      : {}),
   };
   return `write-${shortHash8(canonicalJson(semantic))}.json`;
+}
+
+/** 按 capability_id 排序去重；同一能力出现不同 sha256 时按审批哈希冲突拒绝。 */
+export function normalizeCapabilityHashes(
+  hashes: readonly CapabilityHash[],
+  context?: { taskId?: string },
+): CapabilityHash[] {
+  const byId = new Map<string, string>();
+  for (const item of hashes) {
+    const existing = byId.get(item.capability_id);
+    if (existing !== undefined && existing !== item.sha256) {
+      throw hashMismatch('写审批能力哈希冲突：同一 capability_id 存在不同 sha256', {
+        ...(context?.taskId ? { task_id: context.taskId } : {}),
+        capability_id: item.capability_id,
+        recorded_hashes: [existing, item.sha256],
+      });
+    }
+    byId.set(item.capability_id, item.sha256);
+  }
+  return [...byId.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([capability_id, sha256]) => ({ capability_id, sha256 }));
 }
 
 function defaultTaskDir(projectDir: string, taskId: string): string {
@@ -516,18 +545,17 @@ function caseCapabilities(candidate: TestCaseV1): string[] {
   return [...ids];
 }
 
-function resolveEnvironmentId(bundle: InputBundle): string {
+function resolveBundleEnvironmentId(project: LoadedProject, bundle: InputBundle): string {
   const target = isRecord(bundle.target) ? bundle.target : {};
   const environments = Array.isArray(target.environments) ? target.environments : [];
   const first = environments.find((item) => isRecord(item));
-  const id = first ? first.id : undefined;
-  if (typeof id !== 'string' || id.trim() === '') {
+  if (!first || typeof first.id !== 'string' || first.id.trim() === '') {
     throw new V1Error('CONFIG_MISSING_INPUT', '写审批需要当前任务目标环境 id', {
       reasonCode: 'input_missing_target',
       hint: '在 InputBundle.target.environments[].id 补齐环境标识',
     });
   }
-  return id;
+  return resolveProjectEnvironmentId(project, bundle);
 }
 
 function resolveApprovalRef(
@@ -589,16 +617,27 @@ function selectedCapabilityIds(
     const phase = (params.plan.strategy?.phases ?? []).find(
       (item) => item.phase === 'write_sandbox',
     );
-    if (!phase) {
+    const needsWritePoints = (params.plan.test_points ?? []).some(
+      (point) => point.needs_write === true,
+    );
+    if (!phase && !needsWritePoints) {
       return [];
     }
-    const pointIds = new Set(phase.test_point_ids ?? []);
+    const pointIds = new Set(phase?.test_point_ids ?? []);
     const ids = new Set<string>();
     for (const point of params.plan.test_points ?? []) {
       if (!pointIds.has(point.test_point_id)) {
         continue;
       }
       for (const capability of point.capability_requirements ?? []) {
+        ids.add(capability);
+      }
+    }
+    for (const candidate of params.cases) {
+      if (!isWriteCase(candidate)) {
+        continue;
+      }
+      for (const capability of capabilityIdsFromCases(candidate)) {
         ids.add(capability);
       }
     }
@@ -650,13 +689,23 @@ export function createWriteApproval(
       reasonCode: 'invalid_argument',
     });
   }
-  const environment = resolveEnvironmentId(params.bundle);
+  const environment = resolveBundleEnvironmentId(params.project, params.bundle);
   const approvalRef = resolveApprovalRef(params.bundle, params.approvalRef, policy);
   const irreversible = specs.some((spec) => spec.irreversible);
+  const normalizedCapabilityIds = [...new Set(capabilityIds)].sort();
+  const capabilityHashes: CapabilityHash[] = normalizeCapabilityHashes(
+    normalizedCapabilityIds
+      .filter((id) => loaded.capabilities.get(id)?.file !== undefined)
+      .map((id) => ({
+        capability_id: id,
+        sha256: sha256File(loaded.capabilities.get(id)!.file!),
+      })),
+    { taskId: params.taskId },
+  );
   const approval: WriteApproval = {
     schema: 'aitest/write-approval@1',
     task_id: params.taskId,
-    capability_ids: [...new Set(capabilityIds)].sort(),
+    capability_ids: normalizedCapabilityIds,
     scopes: scopes.sort(),
     environment,
     approval_ref: approvalRef,
@@ -664,6 +713,7 @@ export function createWriteApproval(
     approved_at: nowIso(params.now ?? new Date()),
     irreversible,
     write_policy_hash: writePolicyHashOf(policy),
+    capability_hashes: capabilityHashes,
     ...(params.note ? { note: params.note } : {}),
   };
   const schema = validateWithSchema('write-approval', approval);
@@ -705,6 +755,10 @@ export interface VerifyWriteApprovalParams {
   taskId: string;
   taskDir?: string;
   approvals: readonly ApprovalRecord[];
+  /** 当前任务的 InputBundle；存在时按项目环境规则解析生效环境并校验 v2 审批。 */
+  bundle?: InputBundle;
+  /** 已解析的生效环境 id；优先于 bundle 解析结果。 */
+  environmentId?: string;
 }
 
 export function verifyWriteApproval(
@@ -754,6 +808,69 @@ export function verifyWriteApproval(
       hint: '不可逆操作需要 allow_irreversible=true 且任务级人工审批',
       details: { approval_ref: approval.approval_ref },
     });
+  }
+  // 旧审批（无 capability_hashes）按 legacy 兼容：跳过环境相等与能力哈希校验。
+  if (approval.capability_hashes !== undefined) {
+    const declared = normalizeCapabilityHashes(approval.capability_hashes, {
+      taskId: params.taskId,
+    });
+    const expectedEnvironment =
+      params.environmentId !== undefined
+        ? params.environmentId
+        : params.bundle !== undefined
+          ? resolveProjectEnvironmentId(params.project, params.bundle)
+          : (() => {
+              const environments = params.project.data.environments ?? [];
+              if (environments.some((env) => env.id === approval.environment)) {
+                return approval.environment;
+              }
+              if (environments.length === 1) {
+                return environments[0]!.id;
+              }
+              throw new V1Error('CONFIG', '项目存在多个环境且无法确定审批环境', {
+                reasonCode: 'validation_failed',
+                details: { environment_ids: environments.map((env) => env.id) },
+              });
+            })();
+    if (approval.environment !== expectedEnvironment) {
+      throw new V1Error('BLOCKED', '写审批环境与当前执行环境不一致', {
+        reasonCode: 'write_scope',
+        hint: '重新执行 aitest task confirm --scope write 生成与当前环境绑定的审批',
+        details: {
+          task_id: params.taskId,
+          expected_environment: expectedEnvironment,
+          recorded_environment: approval.environment,
+        },
+      });
+    }
+    const loaded = loadCapabilities(params.project);
+    const declaredById = new Map(declared.map((item) => [item.capability_id, item.sha256]));
+    const missingHashes = approval.capability_ids.filter((id) => !declaredById.has(id));
+    if (missingHashes.length > 0) {
+      throw hashMismatch('写审批缺少能力哈希记录', {
+        task_id: params.taskId,
+        missing_capabilities: missingHashes,
+      });
+    }
+    for (const capabilityId of approval.capability_ids) {
+      const capability = loaded.capabilities.get(capabilityId);
+      if (!capability?.file) {
+        throw hashMismatch('写审批引用的项目能力定义缺失，无法校验能力哈希', {
+          task_id: params.taskId,
+          capability_id: capabilityId,
+        });
+      }
+      const actual = sha256File(capability.file);
+      const recorded = declaredById.get(capabilityId);
+      if (actual !== recorded) {
+        throw hashMismatch('能力文件在写审批后发生变化', {
+          task_id: params.taskId,
+          capability_id: capabilityId,
+          expected_sha256: recorded,
+          actual_sha256: actual,
+        });
+      }
+    }
   }
   return { ok: true, approval };
 }

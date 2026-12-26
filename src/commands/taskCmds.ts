@@ -19,13 +19,13 @@ import {
   type OrchestratorDeps,
   type TaskRunOutcome,
 } from '../orchestrator/index.js';
-import { createWriteCleanupHandler } from '../execute/writeCleanup.js';
 import type { LoadedProject } from '../types.js';
 import { requireOptionalExport } from '../orchestrator/stages.js';
 import { AUTONOMY_LEVELS, isAutonomyLevel, type AutonomyLevel } from '../orchestrator/autonomy.js';
 import { jsonMode, projectOf, type CliContext } from './context.js';
 import { optionalPositiveInt } from './options.js';
 import { emitV1Error, emitV1Ok } from './v1Response.js';
+import { buildWriteExecutionDeps } from './writeExecutionDeps.js';
 
 type AnyOptions = Record<string, unknown>;
 
@@ -110,19 +110,12 @@ function taskOrchestratorDeps(
   project: LoadedProject,
   taskId?: string,
 ): { deps: OrchestratorDeps; dispose: () => Promise<void> } {
-  const base = context.orchestrator ?? {};
-  if (base.cleanupPendingWrite) {
-    return { deps: base, dispose: async () => undefined };
-  }
-  const cleanup = createWriteCleanupHandler({
+  return buildWriteExecutionDeps({
     project,
+    base: context.orchestrator,
     ...(taskId ? { taskId } : {}),
     env: context.env,
   });
-  return {
-    deps: { ...base, cleanupPendingWrite: cleanup.handler },
-    dispose: () => cleanup.close(),
-  };
 }
 
 export function registerTaskCommands(program: Command, context: CliContext): void {
@@ -291,6 +284,7 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
     .description('安全取消任务并记录清理账本残留')
     .argument('[task_id]', '任务 ID')
     .option('--reason <text>', '取消原因')
+    .option('--resumable', '可恢复取消（仅含写用例且已进入执行阶段的任务）', false)
     .action(async (taskId: string | undefined, options: AnyOptions) => {
       const json = jsonMode(program);
       try {
@@ -303,15 +297,24 @@ export function registerTaskCommands(program: Command, context: CliContext): voi
         let outcome: Awaited<ReturnType<typeof runTaskCancel>>;
         try {
           outcome = await runTaskCancel(
-            { project, taskId, ...(reason ? { reason } : {}) },
+            {
+              project,
+              taskId,
+              ...(reason ? { reason } : {}),
+              ...(options.resumable === true ? { resumable: true } : {}),
+            },
             resolved.deps,
           );
         } finally {
           await resolved.dispose();
         }
+        context.exitCode = outcome.state === 'CANCELLED' ? 0 : 3;
         emitV1Ok(context, json, 'task.cancel', outcome, [
-          `任务 ${outcome.task_id}：CANCELLED`,
+          `任务 ${outcome.task_id}：${outcome.state}`,
           `清理账本：attempted=${outcome.cleanup.attempted} ok=${outcome.cleanup.ok} residue=${outcome.cleanup.residue.length}`,
+          ...(outcome.cancellation?.requested
+            ? [`取消请求：mode=${outcome.cancellation.mode}${outcome.cancellation.request_ref ? ` ref=${outcome.cancellation.request_ref}` : ''}`]
+            : []),
         ]);
       } catch (error) {
         emitV1Error(context, json, 'task.cancel', error);

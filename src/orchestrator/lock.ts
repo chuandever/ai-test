@@ -21,7 +21,8 @@ interface TaskLockPayload {
 }
 
 /** 默认租约大于任务默认最长运行时间（max_seconds_per_task=3600s），并在持有期间自动续期。 */
-const DEFAULT_STALE_MS = 2 * 60 * 60 * 1000;
+export const TASK_LOCK_STALE_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_STALE_MS = TASK_LOCK_STALE_MS;
 const MAX_RENEW_INTERVAL_MS = 60_000;
 
 function readTaskLock(file: string): TaskLockPayload | undefined {
@@ -47,6 +48,33 @@ function isStaleLock(lock: TaskLockPayload, nowMs: number, staleMs: number): boo
     return true;
   }
   return nowMs - timestamp > staleMs;
+}
+
+
+export function taskLockFile(taskDir: string): string {
+  return path.join(taskDir, 'task.lock');
+}
+
+export function readTaskLockPayload(taskDir: string): TaskLockPayload | undefined {
+  const file = taskLockFile(taskDir);
+  return exists(file) ? readTaskLock(file) : undefined;
+}
+
+/** 任务锁存在且未过期、任务非终态时视为有活动执行器。 */
+export function isTaskLockActive(
+  taskDir: string,
+  options: { now?: () => Date; staleMs?: number; terminal?: boolean } = {},
+): boolean {
+  if (options.terminal === true) {
+    return false;
+  }
+  const payload = readTaskLockPayload(taskDir);
+  if (!payload) {
+    return false;
+  }
+  const staleMs = options.staleMs ?? DEFAULT_STALE_MS;
+  const nowMs = (options.now ?? (() => new Date()))().getTime();
+  return !isStaleLock(payload, nowMs, staleMs);
 }
 
 function lockedError(file: string, existing: TaskLockPayload | undefined): V1Error {

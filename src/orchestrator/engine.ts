@@ -27,6 +27,7 @@ import { validateWithSchema } from '../contracts/loader.js';
 import { buildCapabilityTable, type CapabilityTableView } from '../plan/capability.js';
 import type {
   BrainAdapter,
+  CleanupSummary,
   ConfigV1,
   Gap,
   InputBundle,
@@ -34,6 +35,7 @@ import type {
   TestCaseV1,
   TestPlan,
   Verdict,
+  WriteApproval,
 } from '../contracts/types.js';
 import { AuditLog } from '../core/audit.js';
 import { openSession, type BrowserSession } from '../core/browser.js';
@@ -49,7 +51,7 @@ import {
   sha256File,
   writeJsonFile,
 } from '../core/fsx.js';
-import { requireEnvironment } from '../core/project.js';
+import { requireEnvironment, resolveEnvironmentSpec } from '../core/project.js';
 import { normalizeIntake, type IntakeRequest, type IntakeResult } from '../intake/index.js';
 import {
   CleanupLedger,
@@ -59,9 +61,12 @@ import {
   type TaskCaseDefinition,
   type TaskExecutionMode,
   type TaskExecutionResult,
-  type WritePlanExecution,
+  type WritePlanForContext,
+  type WritePlanOutcome,
   type CleanupLedgerEntry,
   type CleanupResidue,
+  writeWriteClosure,
+  computeCleanupSummary,
 } from '../execute/index.js';
 import { effectiveCaseCapture, type CaseDriver } from '../core/caseRunner.js';
 import { judgeCaseWithTriage } from '../judge/triage.js';
@@ -107,6 +112,15 @@ import {
   validateInputReady,
 } from './gates.js';
 import { acquireTaskLock } from './lock.js';
+import {
+  assertResumableCancelPrerequisites,
+  cancelRequestPath,
+  clearCancelRequest,
+  hasActiveExecutor,
+  readCancelRequest,
+  taskHasWriteCases,
+  writeCancelRequest,
+} from './cancelRequest.js';
 import { buildCaseStaticGateOptions } from '../design/traceability.js';
 import {
   defaultDeliverStage,
@@ -167,7 +181,11 @@ export interface OrchestratorDeps {
   driver?: CaseDriver;
   createDriver?: (context: DriverFactoryContext) => CaseDriver | Promise<CaseDriver>;
   disposeDriver?: (driver: CaseDriver, context: DriverFactoryContext) => void | Promise<void>;
-  writePlanFor?: (definition: TaskCaseDefinition, caseIndex: number) => WritePlanExecution | undefined;
+  writePlanFor?: (
+    definition: TaskCaseDefinition,
+    caseIndex: number,
+    context?: WritePlanForContext,
+  ) => WritePlanOutcome | Promise<WritePlanOutcome>;
   env?: NodeJS.ProcessEnv;
   now?: () => Date;
   timeoutMs?: number;
@@ -211,6 +229,7 @@ export interface TaskCancelOptions {
   project: LoadedProject;
   taskId: string;
   reason?: string;
+  resumable?: boolean;
 }
 
 export interface TaskRunOutcome {
@@ -237,12 +256,18 @@ export interface TaskConfirmOutcome {
 
 export interface TaskCancelOutcome {
   task_id: string;
-  state: 'CANCELLED';
+  state: 'CANCELLED' | 'BLOCKED' | 'CANCEL_REQUESTED';
   cleanup: {
     attempted: boolean;
     ok: boolean;
-    residue: Array<{ ledger_id: string; case_id: string; operation: string; target?: string; reason: string }>;
+    residue: CleanupResidue[];
   };
+  cancellation?: {
+    requested: boolean;
+    mode: 'cancel' | 'resumable';
+    request_ref?: string;
+  };
+  cleanup_summary?: CleanupSummary;
 }
 
 interface RunContext {
@@ -267,6 +292,11 @@ interface RunContext {
   caseFiles?: Record<string, string>;
   records?: ExecutedCaseRecord[];
   verdicts?: Verdict[];
+  resumeInfo?: {
+    resumed_at: string;
+    completed_before: number;
+    remaining_cases: string[];
+  };
 }
 
 function stamp(context: RunContext): string {
@@ -1419,6 +1449,7 @@ function ensureConfirmations(context: RunContext, cases: readonly TestCaseV1[]):
       taskId: context.doc.task_id,
       taskDir: context.paths.dir,
       approvals: context.doc.approvals,
+      bundle: context.bundle,
     });
     if (!verification.ok || !verification.approval) {
       pending.push('write');
@@ -1633,7 +1664,63 @@ async function settlePendingWrites(
   return { ok: recovered.ok, residue: recovered.residue };
 }
 
-async function runExecuteStage(context: RunContext): Promise<void> {
+function currentWriteCases(context: RunContext): TestCaseV1[] {
+  const cases = context.cases ?? loadTaskCases(context).cases;
+  return cases.filter(isWriteCase);
+}
+
+/** 写闭环证据与清理摘要落盘，并回填 task.json 的 artifacts/cleanup（不保存 task.json，由调用方统一落盘）。 */
+function refreshWriteEvidence(
+  context: RunContext,
+  options: {
+    cancel?: { requested_at: string; mode: 'cancel' | 'resumable'; reason?: string };
+    state?: TaskState;
+  } = {},
+): CleanupSummary | undefined {
+  const writeCases = currentWriteCases(context);
+  const closureFile = path.join(context.paths.dir, 'write-closure.json');
+  const hasClosure = exists(closureFile) || context.doc.artifacts.write_closure !== undefined;
+  const plansDir = path.join(context.paths.dir, 'write-plans');
+  if (exists(plansDir)) {
+    context.doc.artifacts.write_plans_dir = relOf(context, plansDir);
+  }
+  if (writeCases.length > 0 || hasClosure) {
+    const result = writeWriteClosure({
+      projectDir: context.projectDir,
+      taskDir: context.paths.dir,
+      taskId: context.doc.task_id,
+      state: options.state ?? context.doc.state,
+      now: context.nowFn,
+      ...(options.cancel ? { cancel: options.cancel } : {}),
+      ...(context.resumeInfo ? { resume: context.resumeInfo } : {}),
+    });
+    context.doc.artifacts.write_closure = relOf(context, result.file);
+    context.doc.cleanup = result.summary;
+    return result.summary;
+  }
+  if (exists(context.paths.cleanupLedger)) {
+    const snapshot = readJsonFileOptional<{ entries?: CleanupLedgerEntry[]; residue?: CleanupResidue[] }>(
+      context.paths.cleanupLedger,
+    );
+    if (snapshot && Array.isArray(snapshot.entries)) {
+      const summary = computeCleanupSummary({
+        entries: snapshot.entries,
+        residue: Array.isArray(snapshot.residue) ? snapshot.residue : undefined,
+        ledgerRef: relOf(context, context.paths.cleanupLedger),
+        at: stamp(context),
+      });
+      context.doc.cleanup = summary;
+      return summary;
+    }
+  }
+  return undefined;
+}
+
+function requestOfCancelState(state: { request?: ReturnType<typeof readCancelRequest> }): boolean {
+  return state.request !== undefined;
+}
+
+async function runExecuteStage(context: RunContext): Promise<TaskRunOutcome | undefined> {
   if (context.doc.state !== 'EXECUTING') {
     setState(context, 'EXECUTING');
   }
@@ -1649,6 +1736,50 @@ async function runExecuteStage(context: RunContext): Promise<void> {
   const priorRaw = rawCheckpointRecords(context);
   const priorRecords = priorRaw.length > 0 ? loadExecutedRecords(context) : [];
   const priorIds = new Set(priorRaw.map((item) => item.case_id));
+  const writeTask = casesBundle.cases.some(isWriteCase);
+  if (writeTask) {
+    writeTaskCheckpoint(context, 'EXECUTING', {
+      executedCases: priorRaw,
+      writeLedgerCursor: currentLedgerCursor(context),
+    });
+  }
+  const remaining = casesBundle.cases.filter((candidate) => !priorIds.has(candidate.id));
+  const remainingWriteCases = remaining.filter(isWriteCase);
+  let verifiedApproval: WriteApproval | undefined;
+  let executionEnvironment: EnvironmentSpec | undefined;
+  if (remainingWriteCases.length > 0) {
+    try {
+      const verification = verifyWriteApproval({
+        project: context.project,
+        projectDir: context.projectDir,
+        taskId: context.doc.task_id,
+        taskDir: context.paths.dir,
+        approvals: context.doc.approvals,
+        bundle: context.bundle,
+      });
+      if (!verification.ok || !verification.approval) {
+        throw new V1Error('BLOCKED', '写审批缺失或未通过执行前复核', {
+          reasonCode: 'write_approval_required',
+          details: { task_id: context.doc.task_id },
+        });
+      }
+      const requiredCaps = new Set(remainingWriteCases.flatMap((candidate) => caseCapabilities(candidate)));
+      const missing = [...requiredCaps].filter(
+        (capability) => !verification.approval!.capability_ids.includes(capability),
+      );
+      if (missing.length > 0) {
+        throw new V1Error('BLOCKED', `写审批未覆盖剩余写用例能力：${missing.join('、')}`, {
+          reasonCode: 'write_not_authorized',
+          details: { missing_capabilities: missing, task_id: context.doc.task_id },
+        });
+      }
+      verifiedApproval = verification.approval;
+      executionEnvironment = resolveEnvironmentSpec(context.project, context.bundle);
+    } catch (error) {
+      refreshWriteEvidence(context, { state: 'BLOCKED' });
+      blockFromError(context, error);
+    }
+  }
   const pendingLedger = CleanupLedger.load(context.paths.cleanupLedger);
   if (pendingLedger && pendingLedger.pendingEntries().length > 0) {
     const recovered = await pendingLedger.cleanupPending(context.deps.cleanupPendingWrite);
@@ -1666,6 +1797,7 @@ async function runExecuteStage(context: RunContext): Promise<void> {
         message: reason,
       });
       context.doc.blockers.push(blocker);
+      refreshWriteEvidence(context, { state: 'BLOCKED' });
       blockFromError(
         context,
         new V1Error('BLOCKED', reason, {
@@ -1675,13 +1807,15 @@ async function runExecuteStage(context: RunContext): Promise<void> {
       );
     }
   }
-  const remaining = casesBundle.cases.filter((candidate) => !priorIds.has(candidate.id));
   if (remaining.length === 0) {
     finishStage(context, 'execute', 'done');
     context.records = priorRecords;
+    if (writeTask || exists(path.join(context.paths.dir, 'write-closure.json'))) {
+      refreshWriteEvidence(context);
+    }
     context.doc.updated_at = stamp(context);
     saveTaskDocument(context.projectDir, context.doc);
-    return;
+    return undefined;
   }
   startStage(context, 'execute');
   const budget = budgetFromSnapshot(context.doc.budgets, context.config, () =>
@@ -1689,6 +1823,16 @@ async function runExecuteStage(context: RunContext): Promise<void> {
   );
   const hooks = buildDriverHooks(context);
   const checkpointRecords: CheckpointCaseRecord[] = [...priorRaw];
+  const cancelState: { request?: ReturnType<typeof readCancelRequest> } = {};
+  const shouldCancel = (): boolean => {
+    if (!cancelState.request) {
+      const request = readCancelRequest(context.paths.dir);
+      if (request) {
+        cancelState.request = request;
+      }
+    }
+    return requestOfCancelState(cancelState);
+  };
   let execution: TaskExecutionResult;
   try {
     execution = await executeTask({
@@ -1714,7 +1858,13 @@ async function runExecuteStage(context: RunContext): Promise<void> {
       env: context.deps.env ?? process.env,
       now: context.nowFn,
       ledgerFile: context.paths.cleanupLedger,
+      shouldCancel,
+      ...(verifiedApproval ? { approval: verifiedApproval } : {}),
+      ...(executionEnvironment ? { environment: executionEnvironment } : {}),
       onCaseExecuted: (record) => {
+        if (record.interrupted) {
+          return;
+        }
         checkpointRecords.push(recordToCheckpoint(context, record));
         writeTaskCheckpoint(context, 'EXECUTING', {
           executedCases: checkpointRecords,
@@ -1724,8 +1874,14 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     });
   } catch (error) {
     finishStage(context, 'execute', 'failed');
+    if (writeTask || exists(path.join(context.paths.dir, 'write-closure.json'))) {
+      refreshWriteEvidence(context, {
+        state: toV1Error(error).code === 'FAILED' ? 'FAILED' : 'BLOCKED',
+      });
+    }
     blockFromError(context, error);
   }
+  shouldCancel();
   const settled = await settlePendingWrites(context);
   if (!settled.ok) {
     const reason = `执行收尾写清理存在残留：${settled.residue.map((item) => item.reason).join('；')}`;
@@ -1745,14 +1901,108 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     (total, record) => total + Math.max(0, record.attempts - 1),
     0,
   );
-  const newRecords = execution.cases.map((record) => ({
-    ...record,
-    run_dir_relative: relOf(context, record.run_dir),
-  }));
+  const newRecords = execution.cases
+    .filter((record) => record.interrupted !== true)
+    .map((record) => ({
+      ...record,
+      run_dir_relative: relOf(context, record.run_dir),
+    }));
   const combined = [...priorRecords, ...newRecords];
   const order = new Map(casesBundle.cases.map((candidate, index) => [candidate.id, index]));
   combined.sort((left, right) => (order.get(left.case_id) ?? 0) - (order.get(right.case_id) ?? 0));
   context.records = combined;
+  const ledgerAfter = CleanupLedger.load(context.paths.cleanupLedger);
+  const residueAfter = ledgerAfter?.residue() ?? [];
+  const request = cancelState.request;
+  if (request) {
+    const mode = request.mode;
+    const hasResidue = residueAfter.length > 0 || !settled.ok;
+    const outcomeKind = hasResidue ? 'residue' : mode === 'resumable' ? 'resumable_stop' : 'cancelled';
+    clearCancelRequest(context.paths.dir);
+    const cancelMeta = {
+      requested_at: request.requested_at,
+      mode,
+      ...(request.reason ? { reason: request.reason } : {}),
+    };
+    context.doc.cancellation = {
+      requested_at: request.requested_at,
+      mode,
+      ...(request.reason ? { reason: request.reason } : {}),
+      resolved_at: stamp(context),
+      outcome: outcomeKind,
+    };
+    try {
+      const cancelAudit = new AuditLog(context.project, `task:${context.doc.task_id}`);
+      cancelAudit.record({
+        kind: 'task',
+        action: 'cancel',
+        effect: 'metadata',
+        decision: 'allow',
+        detail: `取消请求收口：mode=${mode} outcome=${outcomeKind}`,
+      });
+    } catch {
+      // 审计写入失败不应阻断取消收口。
+    }
+    if (hasResidue) {
+      const reason = `写阶段取消后清理存在残留：${residueAfter.map((item) => item.reason).join('；') || '清理未完成'}`;
+      assertTransition(context.doc.state, 'BLOCKED');
+      context.doc.state = 'BLOCKED';
+      context.doc.blockers.push(
+        normalizeBlocker({
+          code: 'blocked:irreversible',
+          category: 'irreversible',
+          reason_code: 'blocked_irreversible',
+          message: reason,
+        }),
+      );
+      context.doc.status_reason = reason;
+      finishStage(context, 'execute', 'blocked');
+      const summary = refreshWriteEvidence(context, { cancel: cancelMeta, state: 'BLOCKED' });
+      context.doc.updated_at = stamp(context);
+      saveTaskDocument(context.projectDir, context.doc);
+      throw new V1Error('BLOCKED', reason, {
+        reasonCode: 'blocked_irreversible',
+        details: {
+          residue: residueAfter,
+          cancellation: context.doc.cancellation,
+          ...(summary ? { cleanup_summary: summary } : {}),
+        },
+      });
+    }
+    if (mode === 'cancel') {
+      assertTransition(context.doc.state, 'CANCELLED');
+      context.doc.state = 'CANCELLED';
+      context.doc.status_reason = request.reason ? `取消原因：${request.reason}` : '任务已取消';
+      finishStage(context, 'execute', 'done');
+      refreshWriteEvidence(context, { cancel: cancelMeta, state: 'CANCELLED' });
+      context.doc.updated_at = stamp(context);
+      saveTaskDocument(context.projectDir, context.doc);
+      return buildOutcome(context, { verdicts: [] });
+    }
+    assertTransition(context.doc.state, 'BLOCKED');
+    context.doc.state = 'BLOCKED';
+    context.doc.blockers.push({
+      code: 'blocked:tool',
+      category: 'tool',
+      message: '写阶段已取消（可恢复）',
+    });
+    const summary = refreshWriteEvidence(context, { cancel: cancelMeta, state: 'BLOCKED' });
+    context.doc.status_reason = `写阶段取消（可恢复）${
+      summary
+        ? `：清理 attempted=${summary.attempted} ok=${summary.ok} residue=${summary.residue} pending=${summary.pending}`
+        : ''
+    }`;
+    finishStage(context, 'execute', 'blocked');
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+    throw new V1Error('BLOCKED', context.doc.status_reason, {
+      reasonCode: 'blocked_tool',
+      details: {
+        cancellation: context.doc.cancellation,
+        ...(summary ? { cleanup_summary: summary } : {}),
+      },
+    });
+  }
   context.doc.updated_at = stamp(context);
   saveTaskDocument(context.projectDir, context.doc);
   if (execution.status === 'blocked') {
@@ -1762,6 +2012,7 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     }
     const first = execution.blockers[0];
     context.doc.status_reason = first?.message ?? '执行阶段阻塞';
+    refreshWriteEvidence(context, { state: 'BLOCKED' });
     blockFromError(
       context,
       new V1Error('BLOCKED', first?.message ?? '执行阶段阻塞', {
@@ -1775,6 +2026,12 @@ async function runExecuteStage(context: RunContext): Promise<void> {
     executedCases: checkpointRecords,
     writeLedgerCursor: currentLedgerCursor(context),
   });
+  if (writeTask || exists(path.join(context.paths.dir, 'write-closure.json'))) {
+    refreshWriteEvidence(context);
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+  }
+  return undefined;
 }
 
 async function runJudgeStage(context: RunContext): Promise<void> {
@@ -1945,10 +2202,18 @@ async function runDeliverStage(context: RunContext): Promise<void> {
   );
   setState(context, 'COMPLETED');
   writeTaskCheckpoint(context, 'COMPLETED', { artifactPaths: files });
+  if (context.doc.artifacts.write_closure !== undefined || exists(path.join(context.paths.dir, 'write-closure.json'))) {
+    refreshWriteEvidence(context, { state: 'COMPLETED' });
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+  }
 }
 
 async function runExecuteJudgeDeliver(context: RunContext): Promise<TaskRunOutcome> {
-  await runExecuteStage(context);
+  const cancelled = await runExecuteStage(context);
+  if (cancelled) {
+    return cancelled;
+  }
   await runJudgeStage(context);
   await runDeliverStage(context);
   return buildOutcome(context, { verdicts: context.verdicts });
@@ -2133,8 +2398,21 @@ async function handleResumeFromBlocked(
       return handleAwaiting(context);
     case 'READY_TO_EXECUTE':
       return handleReadyToExecute(context);
-    case 'EXECUTING':
+    case 'EXECUTING': {
+      if (context.doc.cancellation) {
+        const priorRaw = rawCheckpointRecords(context);
+        const priorIds = new Set(priorRaw.map((item) => item.case_id));
+        const cases = context.cases ?? loadTaskCases(context).cases;
+        context.resumeInfo = {
+          resumed_at: stamp(context),
+          completed_before: priorRaw.length,
+          remaining_cases: cases
+            .filter((candidate) => !priorIds.has(candidate.id))
+            .map((candidate) => candidate.id),
+        };
+      }
       return runExecuteJudgeDeliver(context);
+    }
     case 'JUDGING':
       await runJudgeStage(context);
       return runDeliverStageOnly(context);
@@ -2593,18 +2871,89 @@ export async function runTaskCancel(
   const projectDir = path.resolve(options.project.dir);
   const nowFn = deps.now ?? (() => new Date());
   const taskDir = taskDirOf(projectDir, options.taskId);
-  const lock = acquireTaskLock(taskDir, options.taskId, { now: nowFn });
+  const resumable = options.resumable === true;
+  const reason = options.reason?.trim();
+  let doc = loadTaskDocument(projectDir, options.taskId);
+  const idempotentCancelled = (): TaskCancelOutcome => {
+    const ledger = CleanupLedger.load(taskPaths(projectDir, doc.task_id).cleanupLedger);
+    const residue = ledger?.residue() ?? [];
+    return {
+      task_id: doc.task_id,
+      state: 'CANCELLED',
+      cleanup: { attempted: false, ok: residue.length === 0, residue },
+    };
+  };
+  const rejectResumableTerminal = (): never => {
+    throw new V1Error('USAGE', `任务已处于终态 ${doc.state}，不支持 --resumable`, {
+      reasonCode: 'invalid_argument',
+      details: { state: doc.state },
+    });
+  };
+  if (doc.state === 'CANCELLED') {
+    if (resumable) {
+      rejectResumableTerminal();
+    }
+    return idempotentCancelled();
+  }
+  if (isTerminalState(doc.state)) {
+    throw new V1Error('USAGE', `任务已处于终态 ${doc.state}，无法取消`, {
+      reasonCode: 'invalid_argument',
+      details: { state: doc.state },
+    });
+  }
+  if (resumable) {
+    assertResumableCancelPrerequisites(taskDir, doc);
+  }
+  const writeActiveRequest = (): TaskCancelOutcome => {
+    const mode: 'cancel' | 'resumable' = resumable ? 'resumable' : 'cancel';
+    const request = writeCancelRequest(taskDir, {
+      taskId: doc.task_id,
+      mode,
+      ...(reason ? { reason } : {}),
+      requestedAt: nowIso(nowFn()),
+    });
+    try {
+      const audit = new AuditLog(options.project, `task:${doc.task_id}`);
+      audit.record({
+        kind: 'task',
+        action: 'cancel.request',
+        effect: 'metadata',
+        decision: 'allow',
+        detail: `写入取消请求：mode=${mode} reason=${reason || '未提供原因'}`,
+      });
+    } catch {
+      // 审计写入失败不阻断取消请求落盘。
+    }
+    const ledger = CleanupLedger.load(taskPaths(projectDir, doc.task_id).cleanupLedger);
+    const residue = ledger?.residue() ?? [];
+    const requestRef = portableTaskPath(projectDir, taskDir, cancelRequestPath(taskDir));
+    return {
+      task_id: doc.task_id,
+      state: 'CANCEL_REQUESTED',
+      cleanup: { attempted: false, ok: residue.length === 0, residue },
+      cancellation: { requested: true, mode, request_ref: requestRef },
+      ...(request.reason ? {} : {}),
+    };
+  };
+  if (hasActiveExecutor(taskDir, doc, nowFn)) {
+    return writeActiveRequest();
+  }
+  let lock: ReturnType<typeof acquireTaskLock>;
   try {
-    const doc = loadTaskDocument(projectDir, options.taskId);
-    const paths = taskPaths(projectDir, doc.task_id);
-    const ledger = CleanupLedger.load(paths.cleanupLedger);
+    lock = acquireTaskLock(taskDir, doc.task_id, { now: nowFn });
+  } catch (error) {
+    if (error instanceof V1Error && error.reasonCode === 'task_locked') {
+      return writeActiveRequest();
+    }
+    throw error;
+  }
+  try {
+    doc = loadTaskDocument(projectDir, options.taskId);
     if (doc.state === 'CANCELLED') {
-      const residue = ledger?.residue() ?? [];
-      return {
-        task_id: doc.task_id,
-        state: 'CANCELLED',
-        cleanup: { attempted: false, ok: residue.length === 0, residue },
-      };
+      if (resumable) {
+        rejectResumableTerminal();
+      }
+      return idempotentCancelled();
     }
     if (isTerminalState(doc.state)) {
       throw new V1Error('USAGE', `任务已处于终态 ${doc.state}，无法取消`, {
@@ -2612,33 +2961,153 @@ export async function runTaskCancel(
         details: { state: doc.state },
       });
     }
-    let cleanup: TaskCancelOutcome['cleanup'];
-    if (ledger) {
-      const recovered = await ledger.cleanupPending(deps.cleanupPendingWrite);
-      ledger.save(paths.cleanupLedger);
-      cleanup = {
-        attempted: recovered.attempted,
-        ok: recovered.ok,
-        residue: recovered.residue,
-      };
-    } else {
-      cleanup = { attempted: false, ok: true, residue: [] };
+    if (resumable) {
+      assertResumableCancelPrerequisites(taskDir, doc);
     }
-    const audit = new AuditLog(options.project, `task:${doc.task_id}`);
-    audit.record({
-      kind: 'task',
-      action: 'cancel',
-      effect: 'metadata',
-      decision: 'allow',
-      detail: `取消任务：${options.reason?.trim() || '未提供原因'}`,
-    });
-    const reason = options.reason?.trim();
+    const paths = taskPaths(projectDir, doc.task_id);
+    const mode: 'cancel' | 'resumable' = resumable ? 'resumable' : 'cancel';
+    const now = nowFn();
+    const timestamp = nowIso(now);
+    const ledger = CleanupLedger.load(paths.cleanupLedger) ?? new CleanupLedger({ now: nowFn });
+    const recovered = await ledger.cleanupPending(deps.cleanupPendingWrite);
+    ledger.save(paths.cleanupLedger);
+    const residue = ledger.residue();
+    const writeTask = taskHasWriteCases(taskDir);
+    try {
+      const audit = new AuditLog(options.project, `task:${doc.task_id}`);
+      audit.record({
+        kind: 'task',
+        action: 'cancel',
+        effect: 'metadata',
+        decision: 'allow',
+        detail: `取消任务：${reason || '未提供原因'}`,
+      });
+    } catch {
+      // 审计写入失败不阻断取消收口。
+    }
+    const cancelMeta = {
+      requested_at: timestamp,
+      mode,
+      ...(reason ? { reason } : {}),
+    };
+    let summary: CleanupSummary | undefined;
+    if (writeTask || exists(paths.cleanupLedger)) {
+      if (writeTask) {
+        const closureResult = writeWriteClosure({
+          projectDir,
+          taskDir,
+          taskId: doc.task_id,
+          state: residue.length > 0 ? 'BLOCKED' : resumable ? 'BLOCKED' : 'CANCELLED',
+          now: nowFn,
+          cancel: cancelMeta,
+        });
+        summary = closureResult.summary;
+        doc.artifacts.write_closure = portableTaskPath(projectDir, taskDir, closureResult.file);
+        const plansDir = path.join(taskDir, 'write-plans');
+        if (exists(plansDir)) {
+          doc.artifacts.write_plans_dir = portableTaskPath(projectDir, taskDir, plansDir);
+        }
+      } else {
+        const snapshot = ledger.snapshot();
+        summary = computeCleanupSummary({
+          entries: snapshot.entries,
+          residue: snapshot.residue,
+          ledgerRef: portableTaskPath(projectDir, taskDir, paths.cleanupLedger),
+          at: timestamp,
+        });
+      }
+      doc.cleanup = summary;
+    }
+    const cancellationBase = {
+      requested_at: timestamp,
+      mode,
+      ...(reason ? { reason } : {}),
+      resolved_at: timestamp,
+    };
+    if (residue.length > 0) {
+      const reasonText = `写清理存在残留：${residue.map((item) => item.reason).join('；')}`;
+      assertTransition(doc.state, 'BLOCKED');
+      doc.state = 'BLOCKED';
+      doc.blockers.push(
+        normalizeBlocker({
+          code: 'blocked:irreversible',
+          category: 'irreversible',
+          reason_code: 'blocked_irreversible',
+          message: reasonText,
+        }),
+      );
+      doc.status_reason = reasonText;
+      doc.cancellation = { ...cancellationBase, outcome: 'residue' };
+      doc.updated_at = timestamp;
+      saveTaskDocument(projectDir, doc);
+      return {
+        task_id: doc.task_id,
+        state: 'BLOCKED',
+        cleanup: { attempted: recovered.attempted, ok: recovered.ok, residue },
+        cancellation: { requested: true, mode },
+        ...(summary ? { cleanup_summary: summary } : {}),
+      };
+    }
+    if (resumable) {
+      const previousState = doc.state;
+      const executeStatus = doc.stages.execute?.status;
+      assertTransition(previousState, 'BLOCKED');
+      doc.state = 'BLOCKED';
+      doc.blockers.push({
+        code: 'blocked:tool',
+        category: 'tool',
+        message: '写阶段已取消（可恢复）',
+      });
+      doc.status_reason = `写阶段取消（可恢复）${
+        summary
+          ? `：清理 attempted=${summary.attempted} ok=${summary.ok} residue=${summary.residue} pending=${summary.pending}`
+          : ''
+      }`;
+      doc.cancellation = { ...cancellationBase, outcome: 'resumable_stop' };
+      const checkpoint = readCheckpointDocument(taskDir);
+      if (
+        checkpoint &&
+        checkpoint.last_safe_state !== 'EXECUTING' &&
+        (previousState === 'EXECUTING' ||
+          executeStatus === 'running' ||
+          executeStatus === 'blocked')
+      ) {
+        const updated = writeCheckpoint({
+          projectDir,
+          taskDir,
+          taskId: doc.task_id,
+          lastSafeState: 'EXECUTING',
+          completedCaseIds: checkpoint.completed_case_ids,
+          executedCases: checkpoint.executed_cases,
+          budget: checkpoint.budget,
+          writeLedgerCursor: checkpoint.write_ledger_cursor,
+          now: nowFn(),
+        });
+        applyCheckpointRef(doc, projectDir, updated, taskDir);
+      }
+      doc.updated_at = timestamp;
+      saveTaskDocument(projectDir, doc);
+      return {
+        task_id: doc.task_id,
+        state: 'BLOCKED',
+        cleanup: { attempted: recovered.attempted, ok: true, residue: [] },
+        cancellation: { requested: true, mode },
+        ...(summary ? { cleanup_summary: summary } : {}),
+      };
+    }
     assertTransition(doc.state, 'CANCELLED');
     doc.state = 'CANCELLED';
     doc.status_reason = reason ? `取消原因：${reason}` : '任务已取消';
-    doc.updated_at = nowIso(nowFn());
+    doc.cancellation = { ...cancellationBase, outcome: 'cancelled' };
+    doc.updated_at = timestamp;
     saveTaskDocument(projectDir, doc);
-    return { task_id: doc.task_id, state: 'CANCELLED', cleanup };
+    return {
+      task_id: doc.task_id,
+      state: 'CANCELLED',
+      cleanup: { attempted: recovered.attempted, ok: true, residue: [] },
+      cancellation: { requested: true, mode },
+      ...(summary ? { cleanup_summary: summary } : {}),
+    };
   } finally {
     lock.release();
   }

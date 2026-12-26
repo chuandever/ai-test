@@ -7,4 +7,5 @@ export * from './checkpoint.js';
 export * from './lock.js';
 export * from './budgets.js';
 export * from './stages.js';
+export * from './cancelRequest.js';
 export * from './engine.js';

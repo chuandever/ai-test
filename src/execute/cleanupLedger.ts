@@ -72,6 +72,7 @@ export interface CleanupLedgerTotals {
 }
 
 export interface CleanupLedgerSnapshot {
+  schema?: 'aitest/cleanup-ledger@1';
   entries: CleanupLedgerEntry[];
   residue: CleanupResidue[];
   totals: CleanupLedgerTotals;
@@ -702,6 +703,7 @@ export class CleanupLedger {
       residue: this.records.filter((entry) => entry.residue).length,
     };
     return {
+      schema: 'aitest/cleanup-ledger@1',
       entries: this.records.map((entry) => structuredClone(entry)),
       residue: this.residue(),
       totals,

@@ -98,6 +98,8 @@ export interface WritePlanExecution {
 export interface WritePlanForContext {
   definition: TaskCaseDefinition;
   caseIndex: number;
+  /** 当前任务 ID；写计划工厂据此定位 write-plans 落盘目录。 */
+  taskId?: string;
   runId: string;
   runDir: string;
   evidenceDir: string;
@@ -144,7 +146,7 @@ export interface TaskExecutorOptions {
     definition: TaskCaseDefinition,
     caseIndex: number,
     context?: WritePlanForContext,
-  ) => WritePlanOutcome;
+  ) => WritePlanOutcome | Promise<WritePlanOutcome>;
   mode?: TaskExecutionMode;
   budget?: TaskBudget;
   retry?: Partial<RetryPolicy>;
@@ -181,6 +183,8 @@ export interface ExecutedCaseRecord {
   capability_missing: string[];
   route: 'readonly' | 'write' | 'preflight';
   ledger_entries: string[];
+  /** 写阶段被取消请求中断的未完成运行；不写入 checkpoint 与判定。 */
+  interrupted?: boolean;
 }
 
 export interface SkippedCase {
@@ -400,7 +404,7 @@ function blockerFromError(error: unknown): Blocker {
       typeof error.details?.reason_code === 'string' ? error.details.reason_code : undefined;
     const category = isBlockedCategory(error.details?.category) ? error.details.category : undefined;
     return normalizeBlocker({
-      code: error.code === 'BLOCKED' ? 'blocked:tool' : error.code,
+      code: error.code === 'BLOCKED' ? `blocked:${category ?? 'tool'}` : error.code,
       ...(category ? { category } : {}),
       ...(reasonCode ? { reason_code: reasonCode } : {}),
       message: error.message,
@@ -558,6 +562,16 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
   for (let index = 0; index < options.cases.length; index += 1) {
     const item = options.cases[index] as TaskCaseInput;
     const caseId = item.definition.id;
+    if (
+      !stopped &&
+      options.shouldCancel?.() &&
+      (index > 0 || !isWriteCaseDefinition(item.definition))
+    ) {
+      stopped = true;
+      stopReason = '写阶段取消';
+      skipped.push({ case_id: caseId, case_file: item.caseFile, reason: stopReason });
+      continue;
+    }
     if (stopped) {
       skipped.push({ case_id: caseId, case_file: item.caseFile, reason: stopReason });
       continue;
@@ -601,6 +615,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
     let stepRetriesUsed = 0;
     let capabilityMissing: string[] = [];
     let skipCurrent = false;
+    let cancelledThisCase = false;
 
     try {
       capabilityMissing = missingCaseCapabilities(item.definition, isCapabilityAvailable);
@@ -632,6 +647,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
           const writePlanContext: WritePlanForContext = {
             definition: item.definition,
             caseIndex: index,
+            taskId: options.taskId,
             runId,
             runDir,
             evidenceDir,
@@ -640,7 +656,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
             ...(options.approval ? { approval: options.approval } : {}),
             ...(options.environment ? { environment: options.environment } : {}),
           };
-          const planOutcome = options.writePlanFor?.(item.definition, index, writePlanContext);
+          const planOutcome = await options.writePlanFor?.(item.definition, index, writePlanContext);
           const compileFailure =
             planOutcome && 'ok' in planOutcome && planOutcome.ok === false ? planOutcome : undefined;
           const planExecution = compileFailure
@@ -713,7 +729,23 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
                   },
                   ...(options.shouldCancel ? { shouldCancel: options.shouldCancel } : {}),
                 });
+                if (!run.case) {
+                  run.case = caseMeta(item.definition, item.caseFile);
+                }
                 ledger.recordRunResult(caseId, run);
+                const cancelledRun =
+                  options.shouldCancel?.() === true &&
+                  run.blockers.some(
+                    (blocker) =>
+                      blocker.code === 'blocked:tool' &&
+                      typeof blocker.message === 'string' &&
+                      blocker.message.includes('写阶段取消'),
+                  );
+                if (cancelledRun) {
+                  cancelledThisCase = true;
+                  stopped = true;
+                  stopReason = '写阶段取消';
+                }
                 const caseLedgerEntries = ledger.list().slice(ledgerStart);
                 if (caseLedgerEntries.some((entry) => entry.residue) && run.status !== 'blocked') {
                   run.status = 'blocked';
@@ -853,6 +885,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
       capability_missing: capabilityMissing,
       route,
       ledger_entries: ledgerEntries,
+      ...(cancelledThisCase ? { interrupted: true } : {}),
     };
     totalStepRetries += stepRetriesUsed;
     executed.push(record);
