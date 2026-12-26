@@ -270,7 +270,7 @@ describe('execute/writePlanRuntime 生产写计划工厂', () => {
     expect(sessionCalls).toBe(0);
   });
 
-  it('写审批交叉核对：能力哈希不一致与未覆盖能力均返回 write_approval_required', async () => {
+  it('写审批交叉核对：写能力未覆盖拒绝；能力哈希不一致/缺失/冲突按 CONFIG/confirmation_hash_mismatch 拒绝', async () => {
     const project = writableProject();
     const audit = new AuditLog(project, 'run-1');
     let sessionCalls = 0;
@@ -306,8 +306,33 @@ describe('execute/writePlanRuntime 生产写计划工厂', () => {
         ...approval,
         capability_hashes: [{ capability_id: 'items.create', sha256: 'a'.repeat(64) }],
       },
+    }).catch((error) => error);
+    expect(mismatch).toMatchObject({
+      code: 'CONFIG',
+      reasonCode: 'confirmation_hash_mismatch',
     });
-    expect(mismatch).toMatchObject({ ok: false, reasonCode: 'write_approval_required' });
+    const missingHash = await factory(definition as unknown as WritePlanForContext['definition'], 0, {
+      ...context,
+      approval: { ...approval, capability_hashes: [] },
+    }).catch((error) => error);
+    expect(missingHash).toMatchObject({
+      code: 'CONFIG',
+      reasonCode: 'confirmation_hash_mismatch',
+    });
+    const conflict = await factory(definition as unknown as WritePlanForContext['definition'], 0, {
+      ...context,
+      approval: {
+        ...approval,
+        capability_hashes: [
+          ...(approval.capability_hashes ?? []),
+          { capability_id: 'items.create', sha256: 'f'.repeat(64) },
+        ],
+      },
+    }).catch((error) => error);
+    expect(conflict).toMatchObject({
+      code: 'CONFIG',
+      reasonCode: 'confirmation_hash_mismatch',
+    });
     const uncovered = await factory(definition as unknown as WritePlanForContext['definition'], 0, {
       ...context,
       approval: { ...approval, capability_ids: ['other.capability'] },
@@ -315,6 +340,97 @@ describe('execute/writePlanRuntime 生产写计划工厂', () => {
     expect(uncovered).toMatchObject({ ok: false, reasonCode: 'write_approval_required' });
     expect(sessionCalls).toBe(0);
     expect(fs.existsSync(path.join(taskDir, 'write-plans', 'manifest.json'))).toBe(false);
+  });
+
+  it('只读能力步骤不入写审批也能编译执行：审批只覆盖写能力，计划清单记录全部能力', async () => {
+    const base = writableProject();
+    fs.writeFileSync(
+      path.join(base.dir, 'capabilities', 'items-read.yaml'),
+      `id: items.read
+title: 读取记录
+effect: read
+operation: data.query
+scope: data
+request:
+  method: GET
+  path: /api/items
+readback:
+  json_path: ok
+  exists: true
+`,
+      'utf8',
+    );
+    const project = loadProject(base.dir);
+    const audit = new AuditLog(project, 'run-1');
+    const events: string[] = [];
+    let sessionCalls = 0;
+    const factory = createWritePlanExecutionFactory({
+      project,
+      now: () => NOW,
+      sessionFactory: async () => {
+        sessionCalls += 1;
+        return fakeSession({ project, audit, events }).session;
+      },
+    });
+    const { definition, context } = contextFor(project, audit);
+    const withReadStep = {
+      ...definition,
+      steps: [
+        ...definition.steps,
+        {
+          id: 's-read',
+          action: 'seed_data',
+          capability: 'items.read',
+          covers: ['ei-1'],
+          evidence: { types: ['data'], on: 'always' },
+        },
+      ],
+      cleanup: {
+        steps: [
+          { id: 'c1', action: 'cleanup_data', handle: 'record' },
+          { id: 'c2', action: 'seed_data', capability: 'items.read' },
+        ],
+        always_run: true as const,
+      },
+    };
+    const approval = createWriteApproval({
+      project,
+      projectDir: project.dir,
+      taskId: 'task-runtime',
+      bundle: bundle({}, { execution_mode: 'readonly_then_write' }),
+      plan: plan(),
+      cases: [withReadStep as unknown as ReturnType<typeof writeCaseDef>],
+      selectedCaseIds: ['tc-runtime'],
+      approvalRef: 'ref-1',
+      approvedBy: 'operator',
+      now: NOW,
+    }).approval;
+    expect(approval.capability_ids).toEqual(['items.create']);
+    expect(approval.capability_hashes?.map((item) => item.capability_id)).toEqual(['items.create']);
+    const outcome = await factory(
+      withReadStep as unknown as WritePlanForContext['definition'],
+      0,
+      { ...context, approval },
+    );
+    expect(outcome && !('ok' in outcome)).toBe(true);
+    expect(sessionCalls).toBe(1);
+    if (!outcome || 'ok' in outcome) {
+      throw new Error('expected write plan execution');
+    }
+    const manifest = JSON.parse(
+      fs.readFileSync(
+        path.join(project.dir, 'tasks', 'task-runtime', 'write-plans', 'manifest.json'),
+        'utf8',
+      ),
+    ) as {
+      plans: Array<{ capability_ids: string[]; capability_hashes: Array<{ capability_id: string }> }>;
+    };
+    expect(manifest.plans[0]?.capability_ids).toEqual(['items.create', 'items.read']);
+    expect(manifest.plans[0]?.capability_hashes.map((item) => item.capability_id)).toEqual([
+      'items.create',
+      'items.read',
+    ]);
+    await outcome.dispose?.();
   });
 
   it('写会话准备失败抛环境类阻塞并关闭已打开会话', async () => {
@@ -343,6 +459,68 @@ describe('execute/writePlanRuntime 生产写计划工厂', () => {
       details: expect.objectContaining({ category: 'environment', reason_code: 'browser_unavailable' }),
     });
     expect(closed).toBe(1);
+  });
+
+
+  it('工厂抛出的审批哈希不一致在任务执行器中收口为带 reason_code 的阻塞运行且不打开会话', async () => {
+    const project = writableProject();
+    const audit = new AuditLog(project, 'run-hash-blocked');
+    let sessionCalls = 0;
+    const factory = createWritePlanExecutionFactory({
+      project,
+      now: () => NOW,
+      sessionFactory: async () => {
+        sessionCalls += 1;
+        return fakeSession({ project, audit, events: [] }).session;
+      },
+    });
+    const { definition, context } = contextFor(project, audit, 'task-hash-blocked');
+    const approval = createWriteApproval({
+      project,
+      projectDir: project.dir,
+      taskId: 'task-hash-blocked',
+      bundle: bundle({}, { execution_mode: 'readonly_then_write' }),
+      plan: plan(),
+      cases: [definition],
+      selectedCaseIds: ['tc-runtime'],
+      approvalRef: 'ref-1',
+      approvedBy: 'operator',
+      now: NOW,
+    }).approval;
+    const taskDir = path.join(project.dir, 'tasks', 'task-hash-blocked');
+    const result = await executeTask({
+      taskId: 'task-hash-blocked',
+      project,
+      cases: [
+        {
+          definition: definition as unknown as import('../../../src/execute/taskExecutor.js').TaskCaseDefinition,
+          caseFile: 'cases/draft/tc-runtime.yaml',
+        },
+      ],
+      mode: 'readonly_then_write',
+      taskDir,
+      writePlanFor: async (item, index, ctx) => {
+        if (!ctx) {
+          throw new Error('missing write context');
+        }
+        return factory(item, index, {
+          ...ctx,
+          approval: {
+            ...approval,
+            capability_hashes: [{ capability_id: 'items.create', sha256: 'a'.repeat(64) }],
+          },
+        });
+      },
+      now: () => NOW,
+      env: process.env,
+    });
+    expect(sessionCalls).toBe(0);
+    expect(result.cases[0]?.run.status).toBe('blocked');
+    expect(result.cases[0]?.run.blockers[0]).toMatchObject({
+      code: 'CONFIG',
+      reason_code: 'confirmation_hash_mismatch',
+    });
+    expect(context.taskId).toBe('task-hash-blocked');
   });
 
   it('写锁顺序：会话准备前无写锁、写请求期间持锁、锁释放后才释放会话', async () => {

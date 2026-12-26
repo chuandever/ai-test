@@ -769,6 +769,300 @@ describe('orchestrator 写阶段取消与恢复协议', () => {
     expect(writeCalls).toBe(1);
   });
 
+
+  it('活动执行器在交付阶段收到默认取消：收口为 CANCELLED 并清理请求文件与写入 cancellation', async () => {
+    const project = writableProject();
+    const taskId = 'task-deliver-cancel';
+    await prepareWriteTask(project, taskId);
+    const { paths } = readTaskWithPaths(project.dir, taskId);
+    const stages = stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] });
+    const baseDeliver = stages.deliver!;
+    let triggered = false;
+    const deps: OrchestratorDeps = {
+      ...baseDeps(),
+      stages: {
+        ...stages,
+        deliver: async (input) => {
+          const result = await baseDeliver(input);
+          if (!triggered) {
+            triggered = true;
+            writeCancelRequest(paths.dir, {
+              taskId,
+              mode: 'cancel',
+              reason: '交付阶段取消',
+            });
+          }
+          return result;
+        },
+      },
+      writePlanFor: () => planExecution(project, memoryDriver()),
+    };
+    const outcome = await runTaskResume({ project, taskId }, deps);
+    expect(outcome.state).toBe('CANCELLED');
+    expect(fs.existsSync(path.join(paths.dir, 'cancel.request.json'))).toBe(false);
+    const doc = readTaskStatus(project.dir, taskId).doc;
+    expect(doc.state).toBe('CANCELLED');
+    expect(doc.status_reason).toContain('交付阶段取消');
+    expect(doc.cancellation).toMatchObject({
+      mode: 'cancel',
+      outcome: 'cancelled',
+      reason: '交付阶段取消',
+    });
+    const closure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as {
+      cases: Array<{ completed: boolean; status: string }>;
+      cancel: { mode: string; reason: string };
+      resume?: unknown;
+    };
+    expect(closure.cases).toEqual([
+      expect.objectContaining({ completed: true, status: 'passed' }),
+    ]);
+    expect(closure.cancel).toMatchObject({ mode: 'cancel', reason: '交付阶段取消' });
+    expect(closure.resume).toBeUndefined();
+  });
+
+  it('活动执行器在交付阶段收到 --resumable 取消：BLOCKED 后 resume 续跑交付并刷新 closure.resume', async () => {
+    const project = writableProject();
+    const taskId = 'task-deliver-resumable';
+    await prepareWriteTask(project, taskId);
+    const { paths } = readTaskWithPaths(project.dir, taskId);
+    const stages = stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] });
+    const baseDeliver = stages.deliver!;
+    let triggered = false;
+    const deps: OrchestratorDeps = {
+      ...baseDeps(),
+      stages: {
+        ...stages,
+        deliver: async (input) => {
+          const result = await baseDeliver(input);
+          if (!triggered) {
+            triggered = true;
+            writeCancelRequest(paths.dir, {
+              taskId,
+              mode: 'resumable',
+              reason: '交付阶段可恢复取消',
+            });
+          }
+          return result;
+        },
+      },
+      writePlanFor: () => planExecution(project, memoryDriver()),
+    };
+    const stopped = expectV1(
+      await runTaskResume({ project, taskId }, deps).catch((error) => error),
+    );
+    expect(stopped.code).toBe('BLOCKED');
+    expect(stopped.reasonCode).toBe('blocked_tool');
+    expect(fs.existsSync(path.join(paths.dir, 'cancel.request.json'))).toBe(false);
+    const blocked = readTaskStatus(project.dir, taskId).doc;
+    expect(blocked.state).toBe('BLOCKED');
+    expect(blocked.cancellation).toMatchObject({ mode: 'resumable', outcome: 'resumable_stop' });
+    expect(blocked.checkpoint?.last_safe_state).toBe('DELIVERING');
+    expect(blocked.blockers).toEqual([
+      { code: 'blocked:tool', category: 'tool', message: '写阶段已取消（可恢复）' },
+    ]);
+    const closureAfterStop = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as { cancel: { mode: string; reason: string } };
+    expect(closureAfterStop.cancel).toMatchObject({
+      mode: 'resumable',
+      reason: '交付阶段可恢复取消',
+    });
+
+    const resumed = await runTaskResume({ project, taskId }, deps);
+    expect(resumed.state).toBe('COMPLETED');
+    const doc = readTaskStatus(project.dir, taskId).doc;
+    expect(doc.state).toBe('COMPLETED');
+    const closure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as {
+      cases: Array<{ completed: boolean; status: string }>;
+      cancel: { mode: string };
+      resume: { final_state: string; completed_before: number; remaining_cases: string[] };
+    };
+    expect(closure.cases).toEqual([
+      expect.objectContaining({ completed: true, status: 'passed' }),
+    ]);
+    expect(closure.cancel.mode).toBe('resumable');
+    expect(closure.resume).toMatchObject({
+      final_state: 'COMPLETED',
+      completed_before: 1,
+      remaining_cases: [],
+    });
+  });
+
+
+  it('交付阶段阻塞后空闲 --resumable 取消：BLOCKED 保留下 resume 完成并写入 closure.resume', async () => {
+    const project = writableProject();
+    const taskId = 'task-deliver-blocked-resume';
+    await prepareWriteTask(project, taskId);
+    const { paths } = readTaskWithPaths(project.dir, taskId);
+    const stages = stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] });
+    const deps: OrchestratorDeps = {
+      ...baseDeps(),
+      stages: {
+        ...stages,
+        deliver: async () => {
+          throw new V1Error('BLOCKED', '交付阶段临时故障', { reasonCode: 'gate_failed' });
+        },
+      },
+      writePlanFor: () => planExecution(project, memoryDriver()),
+    };
+    const failed = expectV1(
+      await runTaskResume({ project, taskId }, deps).catch((error) => error),
+    );
+    expect(failed.code).toBe('BLOCKED');
+    const blocked = readTaskStatus(project.dir, taskId).doc;
+    expect(blocked.state).toBe('BLOCKED');
+    expect(blocked.checkpoint?.last_safe_state).toBe('DELIVERING');
+
+    const cancelled = await runTaskCancel(
+      { project, taskId, resumable: true, reason: '交付阶段可恢复取消' },
+      { ...baseDeps(), writePlanFor: () => planExecution(project, memoryDriver()) },
+    );
+    expect(cancelled.state).toBe('BLOCKED');
+    const cancelledDoc = readTaskStatus(project.dir, taskId).doc;
+    expect(cancelledDoc.state).toBe('BLOCKED');
+    expect(cancelledDoc.cancellation).toMatchObject({
+      mode: 'resumable',
+      outcome: 'resumable_stop',
+      reason: '交付阶段可恢复取消',
+    });
+    expect(cancelledDoc.checkpoint?.last_safe_state).toBe('DELIVERING');
+    expect(cancelledDoc.blockers).toEqual(
+      expect.arrayContaining([
+        { code: 'blocked:tool', category: 'tool', message: '写阶段已取消（可恢复）' },
+      ]),
+    );
+
+    const resumed = await runTaskResume(
+      { project, taskId },
+      { ...baseDeps(), writePlanFor: () => planExecution(project, memoryDriver()) },
+    );
+    expect(resumed.state).toBe('COMPLETED');
+    const closure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as {
+      cancel: { mode: string; reason: string };
+      resume: { final_state: string; completed_before: number; remaining_cases: string[] };
+    };
+    expect(closure.cancel).toMatchObject({
+      mode: 'resumable',
+      reason: '交付阶段可恢复取消',
+    });
+    expect(closure.resume).toMatchObject({
+      final_state: 'COMPLETED',
+      completed_before: 1,
+      remaining_cases: [],
+    });
+  });
+
+
+  it('交付阶段取消且存在清理残留：边界收口 BLOCKED + blocked_irreversible，closure 记录残留', async () => {
+    const project = writableProject();
+    const taskId = 'task-deliver-residue';
+    await prepareWriteTask(project, taskId);
+    const { paths } = readTaskWithPaths(project.dir, taskId);
+    const stages = stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] });
+    const baseDeliver = stages.deliver!;
+    let triggered = false;
+    const deps: OrchestratorDeps = {
+      ...baseDeps(),
+      stages: {
+        ...stages,
+        deliver: async (input) => {
+          const result = await baseDeliver(input);
+          if (!triggered) {
+            triggered = true;
+            writeCancelRequest(paths.dir, { taskId, mode: 'cancel', reason: '交付阶段取消' });
+            fs.writeFileSync(
+              paths.cleanupLedger,
+              JSON.stringify({
+                schema: 'aitest/cleanup-ledger@1',
+                entries: [
+                  {
+                    ledger_id: 'ldg-deliver-residue',
+                    case_id: 'tc-write',
+                    operation: 'data.seed',
+                    before: null,
+                    readback: { passed: true },
+                    cleanup: { attempted: true, ok: false, kind: 'cleanup', message: '清理失败' },
+                    status: 'residue',
+                    residue: true,
+                    residue_reason: '清理失败',
+                    at: new Date().toISOString(),
+                  },
+                ],
+                residue: [
+                  {
+                    ledger_id: 'ldg-deliver-residue',
+                    case_id: 'tc-write',
+                    operation: 'data.seed',
+                    reason: '清理失败',
+                  },
+                ],
+                totals: { writes: 1, cleaned: 0, restored: 0, applied: 1, aborted: 0, residue: 1 },
+              }),
+              'utf8',
+            );
+          }
+          return result;
+        },
+      },
+      writePlanFor: () => planExecution(project, memoryDriver()),
+    };
+    const stopped = expectV1(
+      await runTaskResume({ project, taskId }, deps).catch((error) => error),
+    );
+    expect(stopped.code).toBe('BLOCKED');
+    expect(stopped.reasonCode).toBe('blocked_irreversible');
+    expect(fs.existsSync(path.join(paths.dir, 'cancel.request.json'))).toBe(false);
+    const doc = readTaskStatus(project.dir, taskId).doc;
+    expect(doc.state).toBe('BLOCKED');
+    expect(doc.cancellation).toMatchObject({ mode: 'cancel', outcome: 'residue' });
+    expect(doc.blockers.some((item) => item.reason_code === 'blocked_irreversible')).toBe(true);
+    expect(doc.cleanup?.residue).toBe(1);
+    const closure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as { residue: Array<{ ledger_id: string }>; cleanup: { residue: number }; cancel: { mode: string } };
+    expect(closure.residue).toEqual([
+      expect.objectContaining({ ledger_id: 'ldg-deliver-residue' }),
+    ]);
+    expect(closure.cleanup.residue).toBe(1);
+    expect(closure.cancel.mode).toBe('cancel');
+  });
+
+  it('只读任务空闲取消：不落空账本与 cleanup，并清除遗留取消请求文件', async () => {
+    const project = createTestProject({ baseUrl: 'http://127.0.0.1:4173' });
+    dirs.push(path.dirname(path.dirname(project.dir)));
+    const deps: OrchestratorDeps = {
+      stages: stageHandlers(),
+      driver: new FakeCaseDriver({ queries: { '#ok': { visible: true, text: 'ok', count: 1 } } }),
+      adapter: quickAdapter(),
+    };
+    const taskId = 'task-ro-cancel';
+    const file = writeBundleFile(
+      project.dir,
+      bundle({}, { task_id: taskId, autonomy_level: 'L2' }),
+      `${taskId}.yaml`,
+    );
+    await runTaskStart({ project, bundlePath: file, dryRun: true }, deps);
+    const { paths } = readTaskWithPaths(project.dir, taskId);
+    writeCancelRequest(paths.dir, { taskId, mode: 'cancel', reason: '遗留请求' });
+    const outcome = await runTaskCancel({ project, taskId }, deps);
+    expect(outcome.state).toBe('CANCELLED');
+    expect(outcome.cleanup).toEqual({ attempted: false, ok: true, residue: [] });
+    expect(outcome.cleanup_summary).toBeUndefined();
+    const { doc } = readTaskWithPaths(project.dir, taskId);
+    expect(doc.state).toBe('CANCELLED');
+    expect(doc.cleanup).toBeUndefined();
+    expect(doc.artifacts.write_closure).toBeUndefined();
+    expect(doc.cancellation).toMatchObject({ mode: 'cancel', outcome: 'cancelled' });
+    expect(fs.existsSync(paths.cleanupLedger)).toBe(false);
+    expect(fs.existsSync(path.join(paths.dir, 'cancel.request.json'))).toBe(false);
+  });
+
   it('错误信息与状态：runTaskResume 在 --fail-on 之前先处理取消请求', async () => {
     const project = writableProject();
     const taskId = 'task-cancel-then-failon';

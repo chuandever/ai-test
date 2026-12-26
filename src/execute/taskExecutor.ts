@@ -9,6 +9,7 @@ import { ensureDir, exists, nowIso, relativePosix, timestampId } from '../core/f
 import { acquireWriteLock } from '../core/lock.js';
 import { writeRunArtifacts } from '../core/report.js';
 import { environmentMeta, versionMeta } from '../core/runMeta.js';
+import { V1Error } from '../contracts/errors.js';
 import { shortHash8 } from '../contracts/loader.js';
 import type { EvidenceType, TestCaseV1, WriteApproval } from '../contracts/types.js';
 import type {
@@ -399,6 +400,16 @@ export function buildPreflightBlockedRunResult(input: {
 }
 
 function blockerFromError(error: unknown): Blocker {
+  if (error instanceof V1Error) {
+    const category = isBlockedCategory(error.details?.category) ? error.details.category : undefined;
+    return normalizeBlocker({
+      code: error.code === 'BLOCKED' ? `blocked:${category ?? 'tool'}` : error.code,
+      ...(category ? { category } : {}),
+      ...(error.reasonCode ? { reason_code: error.reasonCode } : {}),
+      message: error.message,
+      ...(error.hint ? { hint: error.hint } : {}),
+    });
+  }
   if (error instanceof AitestError) {
     const reasonCode =
       typeof error.details?.reason_code === 'string' ? error.details.reason_code : undefined;

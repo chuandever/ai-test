@@ -2112,7 +2112,7 @@ function resolveDeliverFile(context: RunContext, file: string): string {
   return fromProject;
 }
 
-async function runDeliverStage(context: RunContext): Promise<void> {
+async function runDeliverStage(context: RunContext): Promise<TaskRunOutcome | undefined> {
   requirePlan(context);
   const cases = context.cases ?? loadTaskCases(context).cases;
   const records = context.records ?? loadExecutedRecords(context);
@@ -2194,6 +2194,10 @@ async function runDeliverStage(context: RunContext): Promise<void> {
   if (exists(evidenceDir)) {
     context.doc.artifacts.evidence_pack = relOf(context, evidenceDir);
   }
+  const deliverCancelled = await settleCancelBoundary(context, { stage: 'deliver' });
+  if (deliverCancelled) {
+    return deliverCancelled;
+  }
   finishStage(
     context,
     'deliver',
@@ -2207,6 +2211,120 @@ async function runDeliverStage(context: RunContext): Promise<void> {
     context.doc.updated_at = stamp(context);
     saveTaskDocument(context.projectDir, context.doc);
   }
+  return undefined;
+}
+
+/**
+ * 执行阶段之后的取消边界收口：消费 cancel.request.json，清理待清理写条目并写
+ * task.json.cancellation/cleanup 与 write-closure.json。默认取消无残留返回 CANCELLED 结果，
+ * 可恢复停止与残留阻塞抛 BLOCKED 错误。
+ */
+async function settleCancelBoundary(
+  context: RunContext,
+  options: { stage?: StageName } = {},
+): Promise<TaskRunOutcome | undefined> {
+  const request = readCancelRequest(context.paths.dir);
+  if (!request) {
+    return undefined;
+  }
+  const settled = await settlePendingWrites(context);
+  const ledgerAfter = CleanupLedger.load(context.paths.cleanupLedger);
+  const residueAfter = ledgerAfter?.residue() ?? [];
+  const hasResidue = residueAfter.length > 0 || !settled.ok;
+  const mode = request.mode;
+  const outcomeKind = hasResidue ? 'residue' : mode === 'resumable' ? 'resumable_stop' : 'cancelled';
+  clearCancelRequest(context.paths.dir);
+  const cancelMeta = {
+    requested_at: request.requested_at,
+    mode,
+    ...(request.reason ? { reason: request.reason } : {}),
+  };
+  context.doc.cancellation = {
+    ...cancelMeta,
+    resolved_at: stamp(context),
+    outcome: outcomeKind,
+  };
+  try {
+    const cancelAudit = new AuditLog(context.project, `task:${context.doc.task_id}`);
+    cancelAudit.record({
+      kind: 'task',
+      action: 'cancel',
+      effect: 'metadata',
+      decision: 'allow',
+      detail: `取消请求收口：mode=${mode} outcome=${outcomeKind}`,
+    });
+  } catch {
+    // 审计写入失败不应阻断取消收口。
+  }
+  if (hasResidue) {
+    const reason = `取消后清理存在残留：${residueAfter.map((item) => item.reason).join('；') || '清理未完成'}`;
+    if (context.doc.state !== 'BLOCKED') {
+      assertTransition(context.doc.state, 'BLOCKED');
+    }
+    context.doc.state = 'BLOCKED';
+    context.doc.blockers.push(
+      normalizeBlocker({
+        code: 'blocked:irreversible',
+        category: 'irreversible',
+        reason_code: 'blocked_irreversible',
+        message: reason,
+      }),
+    );
+    context.doc.status_reason = reason;
+    if (options.stage) {
+      finishStage(context, options.stage, 'blocked');
+    }
+    const summary = refreshWriteEvidence(context, { cancel: cancelMeta, state: 'BLOCKED' });
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+    throw new V1Error('BLOCKED', reason, {
+      reasonCode: 'blocked_irreversible',
+      details: {
+        residue: residueAfter,
+        cancellation: context.doc.cancellation,
+        ...(summary ? { cleanup_summary: summary } : {}),
+      },
+    });
+  }
+  if (mode === 'cancel') {
+    assertTransition(context.doc.state, 'CANCELLED');
+    context.doc.state = 'CANCELLED';
+    context.doc.status_reason = request.reason ? `取消原因：${request.reason}` : '任务已取消';
+    if (options.stage) {
+      finishStage(context, options.stage, 'done');
+    }
+    refreshWriteEvidence(context, { cancel: cancelMeta, state: 'CANCELLED' });
+    context.doc.updated_at = stamp(context);
+    saveTaskDocument(context.projectDir, context.doc);
+    return buildOutcome(context, { verdicts: context.verdicts ?? [] });
+  }
+  if (context.doc.state !== 'BLOCKED') {
+    assertTransition(context.doc.state, 'BLOCKED');
+  }
+  context.doc.state = 'BLOCKED';
+  context.doc.blockers.push({
+    code: 'blocked:tool',
+    category: 'tool',
+    message: '写阶段已取消（可恢复）',
+  });
+  const summary = refreshWriteEvidence(context, { cancel: cancelMeta, state: 'BLOCKED' });
+  context.doc.status_reason = `写阶段取消（可恢复）${
+    summary
+      ? `：清理 attempted=${summary.attempted} ok=${summary.ok} residue=${summary.residue} pending=${summary.pending}`
+      : ''
+  }`;
+  if (options.stage) {
+    finishStage(context, options.stage, 'blocked');
+  }
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  throw new V1Error('BLOCKED', context.doc.status_reason, {
+    reasonCode: 'blocked_tool',
+    details: {
+      cancellation: context.doc.cancellation,
+      ...(summary ? { cleanup_summary: summary } : {}),
+    },
+  });
 }
 
 async function runExecuteJudgeDeliver(context: RunContext): Promise<TaskRunOutcome> {
@@ -2214,8 +2332,19 @@ async function runExecuteJudgeDeliver(context: RunContext): Promise<TaskRunOutco
   if (cancelled) {
     return cancelled;
   }
+  const beforeJudge = await settleCancelBoundary(context);
+  if (beforeJudge) {
+    return beforeJudge;
+  }
   await runJudgeStage(context);
-  await runDeliverStage(context);
+  const beforeDeliver = await settleCancelBoundary(context);
+  if (beforeDeliver) {
+    return beforeDeliver;
+  }
+  const delivered = await runDeliverStage(context);
+  if (delivered) {
+    return delivered;
+  }
   return buildOutcome(context, { verdicts: context.verdicts });
 }
 
@@ -2328,6 +2457,23 @@ async function handleResumeFromBlocked(
   }
   context.doc.blockers = [];
   setState(context, lastSafe);
+  if (context.doc.cancellation) {
+    const priorRaw = rawCheckpointRecords(context);
+    const priorIds = new Set(priorRaw.map((item) => item.case_id));
+    let cases: TestCaseV1[] = [];
+    try {
+      cases = context.cases ?? loadTaskCases(context).cases;
+    } catch {
+      cases = [];
+    }
+    context.resumeInfo = {
+      resumed_at: stamp(context),
+      completed_before: priorRaw.length,
+      remaining_cases: cases
+        .filter((candidate) => !priorIds.has(candidate.id))
+        .map((candidate) => candidate.id),
+    };
+  }
   switch (lastSafe) {
     case 'CREATED': {
       const raw = loadBundleFile(context.paths.inputBundle);
@@ -2398,21 +2544,8 @@ async function handleResumeFromBlocked(
       return handleAwaiting(context);
     case 'READY_TO_EXECUTE':
       return handleReadyToExecute(context);
-    case 'EXECUTING': {
-      if (context.doc.cancellation) {
-        const priorRaw = rawCheckpointRecords(context);
-        const priorIds = new Set(priorRaw.map((item) => item.case_id));
-        const cases = context.cases ?? loadTaskCases(context).cases;
-        context.resumeInfo = {
-          resumed_at: stamp(context),
-          completed_before: priorRaw.length,
-          remaining_cases: cases
-            .filter((candidate) => !priorIds.has(candidate.id))
-            .map((candidate) => candidate.id),
-        };
-      }
+    case 'EXECUTING':
       return runExecuteJudgeDeliver(context);
-    }
     case 'JUDGING':
       await runJudgeStage(context);
       return runDeliverStageOnly(context);
@@ -2427,7 +2560,14 @@ async function handleResumeFromBlocked(
 }
 
 async function runDeliverStageOnly(context: RunContext): Promise<TaskRunOutcome> {
-  await runDeliverStage(context);
+  const beforeDeliver = await settleCancelBoundary(context);
+  if (beforeDeliver) {
+    return beforeDeliver;
+  }
+  const delivered = await runDeliverStage(context);
+  if (delivered) {
+    return delivered;
+  }
   return buildOutcome(context, { verdicts: context.verdicts ?? loadVerdictFiles(context) });
 }
 
@@ -2560,6 +2700,8 @@ export async function runTaskResume(
   const nowFn = deps.now ?? (() => new Date());
   const initialDoc = loadTaskDocument(projectDir, options.taskId);
   if (initialDoc.state === 'COMPLETED') {
+    const completedTaskDir = taskDirOf(projectDir, initialDoc.task_id);
+    clearCancelRequest(completedTaskDir);
     const outcome = outcomeFromCompletedDoc(projectDir, initialDoc);
     outcome.verdicts = readVerdictFiles(taskPaths(projectDir, initialDoc.task_id).verdicts);
     applyFailOn(outcome, options.failOn ?? []);
@@ -2875,6 +3017,7 @@ export async function runTaskCancel(
   const reason = options.reason?.trim();
   let doc = loadTaskDocument(projectDir, options.taskId);
   const idempotentCancelled = (): TaskCancelOutcome => {
+    clearCancelRequest(taskDir);
     const ledger = CleanupLedger.load(taskPaths(projectDir, doc.task_id).cleanupLedger);
     const residue = ledger?.residue() ?? [];
     return {
@@ -2906,7 +3049,7 @@ export async function runTaskCancel(
   }
   const writeActiveRequest = (): TaskCancelOutcome => {
     const mode: 'cancel' | 'resumable' = resumable ? 'resumable' : 'cancel';
-    const request = writeCancelRequest(taskDir, {
+    writeCancelRequest(taskDir, {
       taskId: doc.task_id,
       mode,
       ...(reason ? { reason } : {}),
@@ -2932,7 +3075,6 @@ export async function runTaskCancel(
       state: 'CANCEL_REQUESTED',
       cleanup: { attempted: false, ok: residue.length === 0, residue },
       cancellation: { requested: true, mode, request_ref: requestRef },
-      ...(request.reason ? {} : {}),
     };
   };
   if (hasActiveExecutor(taskDir, doc, nowFn)) {
@@ -2968,11 +3110,19 @@ export async function runTaskCancel(
     const mode: 'cancel' | 'resumable' = resumable ? 'resumable' : 'cancel';
     const now = nowFn();
     const timestamp = nowIso(now);
-    const ledger = CleanupLedger.load(paths.cleanupLedger) ?? new CleanupLedger({ now: nowFn });
-    const recovered = await ledger.cleanupPending(deps.cleanupPendingWrite);
-    ledger.save(paths.cleanupLedger);
-    const residue = ledger.residue();
+    clearCancelRequest(taskDir);
     const writeTask = taskHasWriteCases(taskDir);
+    const existingLedger = CleanupLedger.load(paths.cleanupLedger);
+    let recovered: { attempted: boolean; ok: boolean; residue: CleanupResidue[] } = {
+      attempted: false,
+      ok: existingLedger ? existingLedger.residue().length === 0 : true,
+      residue: existingLedger?.residue() ?? [],
+    };
+    if (existingLedger) {
+      recovered = await existingLedger.cleanupPending(deps.cleanupPendingWrite);
+      existingLedger.save(paths.cleanupLedger);
+    }
+    const residue = existingLedger ? existingLedger.residue() : [];
     try {
       const audit = new AuditLog(options.project, `task:${doc.task_id}`);
       audit.record({
@@ -2991,31 +3141,30 @@ export async function runTaskCancel(
       ...(reason ? { reason } : {}),
     };
     let summary: CleanupSummary | undefined;
-    if (writeTask || exists(paths.cleanupLedger)) {
-      if (writeTask) {
-        const closureResult = writeWriteClosure({
-          projectDir,
-          taskDir,
-          taskId: doc.task_id,
-          state: residue.length > 0 ? 'BLOCKED' : resumable ? 'BLOCKED' : 'CANCELLED',
-          now: nowFn,
-          cancel: cancelMeta,
-        });
-        summary = closureResult.summary;
-        doc.artifacts.write_closure = portableTaskPath(projectDir, taskDir, closureResult.file);
-        const plansDir = path.join(taskDir, 'write-plans');
-        if (exists(plansDir)) {
-          doc.artifacts.write_plans_dir = portableTaskPath(projectDir, taskDir, plansDir);
-        }
-      } else {
-        const snapshot = ledger.snapshot();
-        summary = computeCleanupSummary({
-          entries: snapshot.entries,
-          residue: snapshot.residue,
-          ledgerRef: portableTaskPath(projectDir, taskDir, paths.cleanupLedger),
-          at: timestamp,
-        });
+    if (writeTask) {
+      const closureResult = writeWriteClosure({
+        projectDir,
+        taskDir,
+        taskId: doc.task_id,
+        state: residue.length > 0 ? 'BLOCKED' : resumable ? 'BLOCKED' : 'CANCELLED',
+        now: nowFn,
+        cancel: cancelMeta,
+      });
+      summary = closureResult.summary;
+      doc.artifacts.write_closure = portableTaskPath(projectDir, taskDir, closureResult.file);
+      const plansDir = path.join(taskDir, 'write-plans');
+      if (exists(plansDir)) {
+        doc.artifacts.write_plans_dir = portableTaskPath(projectDir, taskDir, plansDir);
       }
+      doc.cleanup = summary;
+    } else if (existingLedger) {
+      const snapshot = existingLedger.snapshot();
+      summary = computeCleanupSummary({
+        entries: snapshot.entries,
+        residue: snapshot.residue,
+        ledgerRef: portableTaskPath(projectDir, taskDir, paths.cleanupLedger),
+        at: timestamp,
+      });
       doc.cleanup = summary;
     }
     const cancellationBase = {
@@ -3026,7 +3175,9 @@ export async function runTaskCancel(
     };
     if (residue.length > 0) {
       const reasonText = `写清理存在残留：${residue.map((item) => item.reason).join('；')}`;
-      assertTransition(doc.state, 'BLOCKED');
+      if (doc.state !== 'BLOCKED') {
+        assertTransition(doc.state, 'BLOCKED');
+      }
       doc.state = 'BLOCKED';
       doc.blockers.push(
         normalizeBlocker({
@@ -3051,7 +3202,9 @@ export async function runTaskCancel(
     if (resumable) {
       const previousState = doc.state;
       const executeStatus = doc.stages.execute?.status;
-      assertTransition(previousState, 'BLOCKED');
+      if (previousState !== 'BLOCKED') {
+        assertTransition(previousState, 'BLOCKED');
+      }
       doc.state = 'BLOCKED';
       doc.blockers.push({
         code: 'blocked:tool',

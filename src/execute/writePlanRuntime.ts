@@ -99,10 +99,40 @@ function sortedCapabilityHashes(hashes: readonly CapabilityHash[]): CapabilityHa
     .map(([capability_id, sha256]) => ({ capability_id, sha256 }));
 }
 
+/** 从用例声明提取写审批需要覆盖的能力：requires ∪ capability_claims（只读能力不强制入审批）。 */
+function approvalCapabilitiesOf(definition: {
+  requires?: unknown;
+  capability_claims?: unknown;
+}): string[] {
+  const ids = new Set<string>();
+  if (Array.isArray(definition.requires)) {
+    for (const item of definition.requires) {
+      if (typeof item === 'string' && item.trim() !== '') {
+        ids.add(item.trim());
+      }
+    }
+  }
+  if (Array.isArray(definition.capability_claims)) {
+    for (const claim of definition.capability_claims) {
+      if (
+        claim &&
+        typeof claim === 'object' &&
+        typeof (claim as { capability?: unknown }).capability === 'string'
+      ) {
+        const capability = (claim as { capability: string }).capability.trim();
+        if (capability !== '') {
+          ids.add(capability);
+        }
+      }
+    }
+  }
+  return [...ids];
+}
+
 function crossCheckApproval(
   approval: WriteApproval | undefined,
   plan: WritePlan,
-  capabilityIds: readonly string[],
+  approvalCapabilities: readonly string[],
   capabilityHashes: readonly CapabilityHash[],
 ): WritePlanCompileOutcomeFailure | undefined {
   if (!approval) {
@@ -116,7 +146,7 @@ function crossCheckApproval(
       details: { expected: plan.approval_ref, recorded: approval.approval_ref },
     };
   }
-  const uncovered = capabilityIds.filter((id) => !approval.capability_ids.includes(id));
+  const uncovered = approvalCapabilities.filter((id) => !approval.capability_ids.includes(id));
   if (uncovered.length > 0) {
     return {
       ok: false,
@@ -126,39 +156,29 @@ function crossCheckApproval(
     };
   }
   if (approval.capability_hashes !== undefined) {
-    let declared: CapabilityHash[];
-    try {
-      declared = sortedCapabilityHashes(approval.capability_hashes);
-    } catch (error) {
-      return {
-        ok: false,
-        reasonCode: 'write_approval_required',
-        message: errorMessage(error),
-        details: { cause: 'capability_hashes_conflict' },
-      };
-    }
-    const byId = new Map(declared.map((item) => [item.capability_id, item.sha256]));
-    for (const hash of capabilityHashes) {
-      const recorded = byId.get(hash.capability_id);
-      if (recorded === undefined) {
-        return {
-          ok: false,
-          reasonCode: 'write_approval_required',
-          message: `写审批缺少能力哈希：${hash.capability_id}`,
-          details: { capability_id: hash.capability_id },
-        };
+    const declared = sortedCapabilityHashes(approval.capability_hashes);
+    const declaredById = new Map(declared.map((item) => [item.capability_id, item.sha256]));
+    const compiledById = new Map(capabilityHashes.map((item) => [item.capability_id, item.sha256]));
+    for (const capabilityId of approval.capability_ids) {
+      const compiledSha = compiledById.get(capabilityId);
+      if (compiledSha === undefined) {
+        // 审批覆盖的测试点能力可能未被当前用例引用；能力文件存在性由 verifyWriteApproval 校验。
+        continue;
       }
-      if (recorded !== hash.sha256) {
-        return {
-          ok: false,
-          reasonCode: 'write_approval_required',
-          message: `写审批能力哈希与当前能力定义不一致：${hash.capability_id}`,
-          details: {
-            capability_id: hash.capability_id,
-            expected: hash.sha256,
-            recorded,
-          },
-        };
+      const recorded = declaredById.get(capabilityId);
+      if (recorded === undefined) {
+        throw new V1Error('CONFIG', `写审批缺少能力哈希：${capabilityId}`, {
+          reasonCode: 'confirmation_hash_mismatch',
+          hint: '重新执行 aitest task confirm --scope write 生成与当前能力文件绑定的审批',
+          details: { capability_id: capabilityId },
+        });
+      }
+      if (recorded !== compiledSha) {
+        throw new V1Error('CONFIG', `写审批能力哈希与当前能力定义不一致：${capabilityId}`, {
+          reasonCode: 'confirmation_hash_mismatch',
+          hint: '能力文件变化后旧审批失效；重新执行 aitest task confirm --scope write',
+          details: { capability_id: capabilityId, expected: compiledSha, recorded },
+        });
       }
     }
   }
@@ -279,7 +299,9 @@ export function createWritePlanExecutionFactory(
     const crossCheck = crossCheckApproval(
       context?.approval,
       compiled.plan,
-      compiled.capabilityIds,
+      approvalCapabilitiesOf(
+        definition as unknown as { requires?: unknown; capability_claims?: unknown },
+      ),
       compiled.capabilityHashes,
     );
     if (crossCheck) {
