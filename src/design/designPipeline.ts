@@ -215,7 +215,7 @@ const DESIGN_ACTION_REFERENCE: Record<string, { required: string[]; optional?: s
   },
   screenshot: { required: ['name'], optional: ['mode', 'selector'], note: '只取证，不构成断言；每条用例至少要有 1 个观测动作步骤' },
   assert_data_distinct: { required: ['selector', 'min_distinct'] },
-  assert_series_order: { required: ['selector', 'order'] },
+  assert_series_order: { required: ['selector', 'order'], note: 'order 只能取 asc、desc、non-increasing、non-decreasing' },
   assert_row_pattern: { required: ['row_selector', 'cell_selector'] },
   assert_rows_in_set: { required: ['selector', 'expected'] },
   assert_row_set: { required: ['selector', 'expected'] },

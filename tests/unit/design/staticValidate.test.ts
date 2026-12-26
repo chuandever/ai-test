@@ -587,6 +587,35 @@ describe('design/staticValidate G4 capture 接口声明', () => {
     return candidate;
   }
 
+  it('assert_series_order 的 order 枚举不在允许范围时被 G4 拦截', () => {
+    const badOrder = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's2', action: 'assert_series_order', selector: '.row', order: 'ascending' as never, covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([badOrder], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('order 只支持'),
+      ),
+    ).toBe(true);
+    const goodOrder = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        {
+          id: 's-order',
+          action: 'assert_series_order',
+          selector: '.row',
+          order: 'desc',
+          covers: ['ei-1', 'ei-2'],
+        } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(validateCasesStatic([goodOrder], examplePlan(), options()).errors.some((error) =>
+      error.message.includes('order 只支持'),
+    )).toBe(false);
+  });
+
   it('引用 interface 但未在 capture.interfaces 声明时被 G4 拦截（含项目 capture.response=all）', () => {
     const undeclared = caseWithResponseStep((step) => {
       step.interface = 'if-login';

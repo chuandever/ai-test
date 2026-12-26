@@ -450,6 +450,18 @@ export function validateCasesStatic(
       if (OBSERVATION_ACTIONS.has(action)) {
         observedActions.add(action);
       }
+      if (action === 'assert_series_order') {
+        const order = (step as unknown as Record<string, unknown>).order;
+        const allowedOrders = ['asc', 'desc', 'non-increasing', 'non-decreasing'];
+        if (typeof order !== 'string' || !allowedOrders.includes(order)) {
+          push(
+            errors,
+            `${stepPath}.order`,
+            'case_static_invalid',
+            `步骤 ${stepId} 的 order 只支持 asc、desc、non-increasing、non-decreasing`,
+          );
+        }
+      }
       if (action === 'wait_for_response' || action === 'expect_response') {
         const stepRecord = step as unknown as Record<string, unknown>;
         const interfaceId = typeof stepRecord.interface === 'string' ? stepRecord.interface.trim() : '';
