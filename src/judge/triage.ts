@@ -18,22 +18,45 @@ import type {
 import type { RunResult } from '../types.js';
 import { judgeCase, type JudgeInput } from './verdictEngine.js';
 
+type TriageSource = Verdict['triage_source'];
+const ATTRIBUTION_CONFIDENCES = ['high', 'medium', 'low'] as const;
+const ATTRIBUTION_ITEM_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  required: [
+    'attribution_id',
+    'case_id',
+    'category',
+    'hypothesis',
+    'evidence_refs',
+    'confidence',
+    'suggested_next_action',
+  ],
+  additionalProperties: false,
+  properties: {
+    attribution_id: { type: 'string' },
+    case_id: { type: 'string' },
+    category: { enum: [...ATTRIBUTION_CATEGORIES] },
+    hypothesis: { type: 'string' },
+    evidence_refs: { type: 'array', items: { type: 'string' } },
+    confidence: { enum: [...ATTRIBUTION_CONFIDENCES] },
+    supporting_expected_item_ids: { type: 'array', items: { type: 'string' } },
+    suggested_next_action: { type: 'string' },
+  },
+};
+
 const TRIAGE_OUTPUT_SPEC: BrainRequestOutputSpec = {
   schema_id: 'aitest/brain-response@1#triage',
   json_schema: {
     type: 'object',
     required: ['attributions', 'summary', 'questions', 'unknowns'],
     properties: {
-      attributions: { type: 'array' },
+      attributions: { type: 'array', items: ATTRIBUTION_ITEM_SCHEMA },
       summary: { type: 'string' },
-      questions: { type: 'array' },
-      unknowns: { type: 'array' },
+      questions: { type: 'array', items: { type: 'object' } },
+      unknowns: { type: 'array', items: { type: 'object' } },
     },
   },
 };
-
-type TriageSource = Verdict['triage_source'];
-const ATTRIBUTION_CONFIDENCES = new Set(['high', 'medium', 'low']);
 
 export interface TriageCaseSummary {
   id: string;
@@ -143,6 +166,12 @@ function buildTriageContext(
     evidence_refs: evidenceRefs,
     system_model_refs: options.systemModelRefs ?? [],
     history_lessons: options.historyLessons ?? [],
+    output_guidance: {
+      attribution_rule:
+        'attributions[] 每项必须严格使用字段 attribution_id、case_id、category、hypothesis、evidence_refs、confidence、suggested_next_action（可选 supporting_expected_item_ids），不得添加其他字段；category 取英文枚举 product_defect/environment/data/test_defect/tool_capability/flaky/unknown，confidence 取 high/medium/low；evidence_refs 只能引用本次上下文 evidence_refs 中出现的引用，case_id 必须等于当前用例 id。',
+      category_rule:
+        '归因判断须以 failed_steps 的断言期望/实际值与证据为准：① 若列表/查询结果本身与需求预期一致（如筛选返回 3 行、数据内容正确），但汇总/计数字段（articlesCount、total 等）与列表长度或需求期望计数矛盾（例如 articlesCount=14 而列表 3 行且需求期望 3）→ category=product_defect（产品计数/列表不一致），不要归因为 data；② 只有当实际数据内容本身缺失/被改写/偏离种子基线（列表行数或字段值也错误、明显被前次写入污染）才归因 data；③ 页面/接口按需求本应重定向或拦截却未发生 → product_defect；④ 用例预期写法、选择器、断言口径与页面/接口实际不符 → test_defect；⑤ 浏览器/凭据/网络超时或能力缺失 → environment/tool_capability；⑥ 多次重复结果不一致 → flaky。',
+    },
   };
 }
 
@@ -170,7 +199,7 @@ function normalizeAttribution(
     typeof hypothesis !== 'string' ||
     hypothesis.trim().length === 0 ||
     typeof confidence !== 'string' ||
-    !ATTRIBUTION_CONFIDENCES.has(confidence) ||
+    !(ATTRIBUTION_CONFIDENCES as readonly string[]).includes(confidence) ||
     typeof nextAction !== 'string' ||
     nextAction.trim().length === 0
   ) {

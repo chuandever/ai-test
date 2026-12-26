@@ -140,6 +140,11 @@ describe('runUnderstand 主链路（mock Brain + 示例夹具）', () => {
     const request = result.request;
     expect(validateBrainRequest(request)).toEqual([]);
     expect(request.output.schema_id).toBe('aitest/brain-response@1#understand');
+    const understandSchema = request.output.json_schema as {
+      properties: { system_model: { properties: { unknowns: { description?: string } } }; questions: { items: { description?: string } } };
+    };
+    expect(understandSchema.properties.questions.items.description).toContain('blocking=true');
+    expect(understandSchema.properties.system_model.properties.unknowns.description).toContain('blocking=false');
     expect(request.context.input_bundle_ref).toBe(bundle.bundle_id);
     expect(request.context.objective).toContain('系统模型');
     expect((request.context.runtime_observation as Record<string, unknown>).pages).toHaveLength(1);
@@ -156,6 +161,9 @@ describe('runUnderstand 主链路（mock Brain + 示例夹具）', () => {
       recipes: [],
       lessons: [],
     });
+    expect(
+      (request.context.output_guidance as Record<string, unknown>).unknowns_rule,
+    ).toContain('blocking=true');
     expect(request.untrusted_materials[0]?.material_id).toBe('mat-001');
     expect(request.untrusted_materials[0]?.truncated).toBe(false);
     expect(request.untrusted_materials[0]?.sha256).toMatch(/^[0-9a-f]{64}$/);

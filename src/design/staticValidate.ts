@@ -7,7 +7,7 @@ import type {
   TestPlan,
   TestPoint,
 } from '../contracts/types.js';
-import { CASE_ACTIONS } from '../core/caseRunner.js';
+import { CASE_ACTIONS, stepWithoutEvidence } from '../core/caseRunner.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import { checkExpectedItemKnowledgeSource } from '../knowledge/sourceGuard.js';
 import type { KnowledgeStore } from '../knowledge/store.js';
@@ -61,6 +61,19 @@ const READ_ONLY_ACTION_CAPABILITY: Record<string, string> = {
   expect_visual: 'visual_compare',
   expect_a11y: 'a11y_check',
 };
+
+/** 当前阶段实际可用的动作名（基础动作 + 扩展动作中能力已启用的部分）。 */
+export function allowedDesignActions(): string[] {
+  return CASE_ACTIONS_V1.filter(
+    (action) =>
+      CASE_ACTION_SET.has(action) || (EXTENSION_ACTIONS.has(action) && actionCapabilityAvailable(action)),
+  );
+}
+
+/** 扩展动作与所需能力的对应关系；用于向设计侧说明能力声明口径。 */
+export function extensionActionCapabilityMap(): Record<string, string> {
+  return { ...READ_ONLY_ACTION_CAPABILITY };
+}
 
 type JsonRecord = Record<string, unknown>;
 
@@ -207,6 +220,72 @@ function syntheticTestPointId(caseId: string): string {
   return `tp-legacy-${caseId}`;
 }
 
+
+type CaptureResponseMode = 'declared' | 'all' | 'none';
+
+interface ResolvedCaseCapture {
+  /** 未显式声明 capture 且无项目捕获范围上下文时为 undefined（仅执行 interface 声明校验，不推断内联匹配）。 */
+  response: CaptureResponseMode | undefined;
+  interfaces: Array<Record<string, unknown>>;
+}
+
+function resolveCaseCapture(
+  candidate: TestCaseV1,
+  defaultResponse: CaptureResponseMode | undefined,
+): ResolvedCaseCapture {
+  const raw = isRecord(candidate.capture) ? candidate.capture : undefined;
+  if (!raw) {
+    return { response: defaultResponse, interfaces: [] };
+  }
+  const response = raw.response === 'all' || raw.response === 'none' || raw.response === 'declared'
+    ? raw.response
+    : 'declared';
+  const interfaces = Array.isArray(raw.interfaces)
+    ? raw.interfaces.filter((item): item is Record<string, unknown> => isRecord(item))
+    : [];
+  return { response, interfaces };
+}
+
+/** 内联地址是否被已声明捕获接口覆盖；规则与运行期一致，只接受等于或更窄的匹配。 */
+function matchesDeclaredCaptureInterface(
+  item: Record<string, unknown>,
+  step: Record<string, unknown>,
+): boolean {
+  const itemMethod = typeof item.method === 'string' ? item.method.toUpperCase() : undefined;
+  const stepMethod = typeof step.method === 'string' ? step.method.toUpperCase() : undefined;
+  if (itemMethod && stepMethod && itemMethod !== stepMethod) {
+    return false;
+  }
+  const stepContains = typeof step.url_contains === 'string' ? step.url_contains : undefined;
+  const stepEquals = typeof step.url_equals === 'string' ? step.url_equals : undefined;
+  const stepRegex = typeof step.url_regex === 'string' ? step.url_regex : undefined;
+  if (typeof item.url_equals === 'string' && item.url_equals.length > 0) {
+    return stepEquals === item.url_equals;
+  }
+  if (typeof item.url_contains === 'string' && item.url_contains.length > 0) {
+    if (stepEquals) {
+      return stepEquals.includes(item.url_contains);
+    }
+    if (stepContains) {
+      return stepContains.includes(item.url_contains);
+    }
+    return false;
+  }
+  if (typeof item.url_regex === 'string' && item.url_regex.length > 0) {
+    if (stepRegex) {
+      return stepRegex === item.url_regex;
+    }
+    if (stepContains) {
+      try {
+        return new RegExp(item.url_regex).test(stepContains);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * G4 用例静态校验：契约 Schema、动作白名单、预期来源与追溯、预期覆盖与空断言、
  * 证据计划绑定、能力声明与写操作阶段限制。仅校验已规范化的 v1 用例。
@@ -336,9 +415,17 @@ export function validateCasesStatic(
     }
 
     const steps = Array.isArray(candidate.steps) ? candidate.steps : [];
+    const capture = resolveCaseCapture(candidate, options.projectCaptureResponse);
+    const generatedCase = candidate.source?.kind === 'generated';
+    const declaredCaptureIds = new Set(
+      capture.interfaces
+        .map((item) => (typeof item.id === 'string' ? item.id.trim() : ''))
+        .filter((id) => id.length > 0),
+    );
     const seenStepIds = new Set<string>();
     const stepById = new Map<string, CaseStepV1>();
     const observedActions = new Set<string>();
+    let expectResponseStreak = 0;
     steps.forEach((step, stepIndex) => {
       const stepPath = `${basePath}.steps[${stepIndex}]`;
       const stepId = typeof step.id === 'string' ? step.id : '';
@@ -364,6 +451,103 @@ export function validateCasesStatic(
       }
       if (OBSERVATION_ACTIONS.has(action)) {
         observedActions.add(action);
+      }
+      if (action === 'assert_series_order') {
+        const stepRecord = step as unknown as Record<string, unknown>;
+        const order = stepRecord.order;
+        const allowedOrders = ['asc', 'desc', 'non-increasing', 'non-decreasing'];
+        if (typeof order !== 'string' || !allowedOrders.includes(order)) {
+          push(
+            errors,
+            `${stepPath}.order`,
+            'case_static_invalid',
+            `步骤 ${stepId} 的 order 只支持 asc、desc、non-increasing、non-decreasing`,
+          );
+        }
+        if (generatedCase) {
+          const selector = stepRecord.selector;
+          const looksLikeJsonPath =
+            typeof selector !== 'string' ||
+            selector.trim().length === 0 ||
+            selector.trim().startsWith('$') ||
+            selector.includes('[]') ||
+            /\]\.[A-Za-z_]/.test(selector) ||
+            /\[\d+\]/.test(selector);
+          if (looksLikeJsonPath) {
+            push(
+              errors,
+              `${stepPath}.selector`,
+              'case_static_invalid',
+              `步骤 ${stepId} 的 assert_series_order.selector 必须是页面 DOM 的 CSS 选择器，不能使用 JSON 路径/接口字段：${String(selector)}`,
+            );
+          }
+        }
+      }
+      if (action === 'expect_url' && generatedCase) {
+        const equals = (step as unknown as Record<string, unknown>).equals;
+        if (equals !== undefined && (typeof equals !== 'string' || !/^https?:\/\//i.test(equals.trim()))) {
+          push(
+            errors,
+            `${stepPath}.equals`,
+            'case_static_invalid',
+            `步骤 ${stepId} 的 expect_url.equals 必须为完整 URL（含 http:// 或 https://）；路径匹配请使用 contains`,
+          );
+        }
+      }
+      if (
+        generatedCase &&
+        stepWithoutEvidence(steps as unknown as Parameters<typeof stepWithoutEvidence>[0], stepIndex)
+      ) {
+        push(
+          errors,
+          stepPath,
+          'case_static_invalid',
+          `步骤 ${stepId} 为交互动作且其后没有观测断言（或紧跟另一交互动作）；需要登录态的用例请改用 action: login，或在每个交互步骤后紧跟 expect_* 观测断言`,
+        );
+      }
+      if (action === 'expect_response') {
+        expectResponseStreak += 1;
+        if (generatedCase && expectResponseStreak > 1) {
+          push(
+            errors,
+            stepPath,
+            'case_static_invalid',
+            `步骤 ${stepId} 连续使用 expect_response：同一捕获响应只能被一个 expect_response 断言消费（consume:true），多字段断言请拆分为独立用例并重新请求，或改用 http_get 分别回读`,
+          );
+        }
+      } else {
+        expectResponseStreak = 0;
+      }
+      if (action === 'wait_for_response' || action === 'expect_response') {
+        const stepRecord = step as unknown as Record<string, unknown>;
+        const interfaceId = typeof stepRecord.interface === 'string' ? stepRecord.interface.trim() : '';
+        if (capture.response === 'none') {
+          push(
+            errors,
+            stepPath,
+            'case_static_invalid',
+            `用例 ${caseId} 步骤 ${stepId} 需要响应捕获，但捕获范围为 none`,
+          );
+        } else if (interfaceId) {
+          if (!declaredCaptureIds.has(interfaceId)) {
+            push(
+              errors,
+              `${stepPath}.interface`,
+              'case_static_invalid',
+              `步骤 ${stepId} 引用了未声明的捕获接口：${interfaceId}（需在用例 capture.interfaces 声明同 id 接口，或改用内联 url_contains/url_equals/url_regex）`,
+            );
+          }
+        } else if (capture.response === 'declared') {
+          const matched = capture.interfaces.some((item) => matchesDeclaredCaptureInterface(item, stepRecord));
+          if (!matched) {
+            push(
+              errors,
+              stepPath,
+              'case_static_invalid',
+              `步骤 ${stepId} 的内联地址未在 capture.interfaces 声明（默认只捕获声明接口）`,
+            );
+          }
+        }
       }
       if (step.requirement_ids) {
         checkRequirementIds(step.requirement_ids, `${stepPath}.requirement_ids`, caseId);
@@ -582,10 +766,68 @@ export function validateCasesStatic(
       }
     }
 
+    if (generatedCase) {
+      const hasLoginIntent = steps.some((step) => {
+        const record = step as unknown as Record<string, unknown>;
+        if (record.action === 'login') {
+          return true;
+        }
+        return (
+          record.action === 'fill' &&
+          typeof record.value_ref === 'string' &&
+          record.value_ref.startsWith('env:')
+        );
+      });
+      if (!hasLoginIntent) {
+        const texts = [
+          candidate.title,
+          candidate.description,
+          ...(Array.isArray(candidate.preconditions)
+            ? candidate.preconditions.map((item) =>
+                typeof item?.description === 'string' ? item.description : '',
+              )
+            : []),
+          ...expectedItems.map((item) =>
+            typeof item?.description === 'string' ? item.description : '',
+          ),
+          ...steps.map((step) => {
+            const record = step as unknown as Record<string, unknown>;
+            return typeof record.description === 'string' ? record.description : '';
+          }),
+        ]
+          .filter((text): text is string => typeof text === 'string' && text.length > 0)
+          .join('\n');
+        const sanitizedTexts = texts.replace(
+          /无已登录|未登录|无登录态|没有已登录|没有登录态|非登录态|匿名(existing)?会话|匿名状态|未认证/g,
+          '',
+        );
+        if (/已登录|登录后|登录成功|登录态|logged[- ]?in/i.test(sanitizedTexts)) {
+          push(
+            errors,
+            `${basePath}.steps`,
+            'case_static_invalid',
+            `用例 ${caseId} 假设了预置登录会话或登录后状态但步骤中没有登录（action: login 或 env 凭据登录表单）；用例之间不共享登录态，请补充登录步骤`,
+          );
+        }
+      }
+    }
+
     const evidencePlan = candidate.evidence_plan;
     if (isRecord(evidencePlan) && Array.isArray(evidencePlan.items)) {
       const evidenceIds = new Set<string>();
       const requiredBindings = new Map<string, Set<string>>();
+      const stepIndexById = new Map(
+        steps.map((step, index) => [typeof step.id === 'string' ? step.id : '', index]),
+      );
+      const firstObservationIndex = steps.findIndex(
+        (step) => typeof step.action === 'string' && OBSERVATION_ACTIONS.has(step.action),
+      );
+      const continueOnFailure = candidate.on_failure === 'continue_readonly';
+      const expectedById = new Map(
+        expectedItems
+          .filter((item) => typeof item.id === 'string')
+          .map((item) => [item.id as string, item] as const),
+      );
       if (
         evidencePlan.min_completeness !== undefined &&
         (typeof evidencePlan.min_completeness !== 'number' ||
@@ -655,6 +897,78 @@ export function validateCasesStatic(
             'case_static_invalid',
             `binding:${evidenceId}:no_expected_item`,
           );
+        }
+        const evidenceType = typeof rawEvidence.type === 'string' ? rawEvidence.type : '';
+        const boundStepRecord = boundStep as unknown as Record<string, unknown> | undefined;
+        const stepEvidence = isRecord(boundStepRecord?.evidence) ? boundStepRecord?.evidence : undefined;
+        const stepEvidenceTypes = asStringArray(stepEvidence?.types);
+        const boundStepAction = typeof boundStep?.action === 'string' ? boundStep.action : '';
+        if (generatedCase && evidenceType === 'manual') {
+          if (rawEvidence.required === true) {
+            push(
+              errors,
+              `${evidencePath}.required`,
+              'case_static_invalid',
+              `证据项 ${evidenceId} 为 manual 类型，不得设为 required:true；机器可断言项必须使用可自动采集证据`,
+            );
+          }
+          const boundToMachine = [...boundIds].some(
+            (expectedId) => expectedById.get(expectedId)?.criterion !== 'manual',
+          );
+          if (boundToMachine) {
+            push(
+              errors,
+              `${evidencePath}.expected_item_ids`,
+              'case_static_invalid',
+              `manual 证据只能绑定 manual 预期项：${evidenceId}`,
+            );
+          }
+        }
+        if (generatedCase && evidenceType === 'screenshot' && boundStep) {
+          if (boundStepAction !== 'screenshot' && !stepEvidenceTypes.includes('screenshot')) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `截图证据项 ${evidenceId} 绑定的步骤 ${stepId} 未声明 screenshot 证据采集（需 action=screenshot 或在步骤 evidence.types 包含 screenshot）`,
+            );
+          }
+        }
+        if (generatedCase && evidenceType === 'api' && boundStep) {
+          const apiActions = new Set(['http_get', 'wait_for_response', 'expect_response', 'http_request']);
+          if (!apiActions.has(boundStepAction) && !stepEvidenceTypes.includes('api')) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `api 证据项 ${evidenceId} 绑定的步骤 ${stepId} 不产生接口证据（需绑定 http_get/wait_for_response/expect_response 或声明 evidence.types 含 api 的步骤）`,
+            );
+          }
+        }
+        if (generatedCase && boundStep && !continueOnFailure && firstObservationIndex >= 0) {
+          const boundIndex = stepIndexById.get(stepId) ?? -1;
+          if (evidenceType === 'screenshot' && boundStepAction === 'screenshot' && boundIndex > firstObservationIndex) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `截图证据项 ${evidenceId} 绑定在首个断言之后的独立截图步骤 ${stepId}；未设置 on_failure: continue_readonly 时前序断言失败会导致截图缺失，请设置 on_failure: continue_readonly 或改用断言步骤的 evidence.types 含 screenshot`,
+            );
+          }
+          const earlierObservation = steps
+            .slice(0, Math.max(0, boundIndex))
+            .some((step) => {
+              const action = typeof step.action === 'string' ? step.action : '';
+              return OBSERVATION_ACTIONS.has(action) || action === 'http_get';
+            });
+          if (evidenceType === 'api' && rawEvidence.required === true && earlierObservation) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `必需接口证据项 ${evidenceId} 绑定在步骤 ${stepId}，其前存在断言步骤；未设置 on_failure: continue_readonly 时前序断言失败会导致该证据缺失，请设置 on_failure: continue_readonly 或把必需证据绑定到更早的 http_get 步骤`,
+            );
+          }
         }
         if (rawEvidence.required === true) {
           for (const bound of boundIds) {
