@@ -786,7 +786,11 @@ export function validateCasesStatic(
         ]
           .filter((text): text is string => typeof text === 'string' && text.length > 0)
           .join('\n');
-        if (/已登录|登录后|登录成功|登录态|logged[- ]?in/i.test(texts)) {
+        const sanitizedTexts = texts.replace(
+          /无已登录|未登录|无登录态|没有已登录|没有登录态|非登录态|匿名(existing)?会话|匿名状态|未认证/g,
+          '',
+        );
+        if (/已登录|登录后|登录成功|登录态|logged[- ]?in/i.test(sanitizedTexts)) {
           push(
             errors,
             `${basePath}.steps`,

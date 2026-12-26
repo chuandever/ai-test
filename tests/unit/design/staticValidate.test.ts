@@ -959,6 +959,21 @@ describe('design/staticValidate G4 断言写法与消费语义', () => {
 
 describe('design/staticValidate G4 用例登录自包含', () => {
   it('假设预置已登录会话但无登录步骤的生成用例被 G4 拦截，补充 login 后通过', () => {
+    const anonymousCase = caseWith((item) => {
+      item.title = '未登录访问 /editor 重定向到 /login';
+      item.description = '匿名会话直接访问 /editor，应重定向到 /login。';
+      item.preconditions = [{ id: 'pre-1', description: '浏览器无已登录会话（匿名状态）。' }];
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/editor' },
+        { id: 's2', action: 'expect_url', contains: '/login', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([anonymousCase], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(false);
+
     const noLogin = caseWith((item) => {
       item.title = '已登录会话访问首页显示当前用户';
       item.steps = [
