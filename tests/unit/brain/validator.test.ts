@@ -12,6 +12,7 @@ import {
   validateBrainResponse,
 } from '../../../src/brain/validator.js';
 import type { BrainRequest, BrainResponse, BrainTask } from '../../../src/contracts/types.js';
+import { buildDesignOutputSchema } from '../../../src/design/designPipeline.js';
 
 const OUTPUT_SPECS: Record<BrainTask, { schema_id: string; json_schema: Record<string, unknown> }> = {
   understand: {
@@ -1191,6 +1192,63 @@ describe('design 语义不变量', () => {
       request,
     );
     expect(validResult.errors).toEqual([]);
+
+    const writeOutput = buildDesignOutputSchema('write_sandbox');
+    const outputStep = (writeOutput.json_schema.$defs as Record<string, { properties?: Record<string, { enum?: string[] }> }>).step;
+    expect(outputStep?.properties?.action?.enum).toEqual(['seed_data', 'cleanup_data']);
+    const schemaRequest = makeRequest('design', context, { output: writeOutput });
+    const schemaResult = validateBrainResponse(
+      makeResponse(schemaRequest, designOutput([writeCase], [{ test_point_id: 'tp-2', case_ids: ['tc-write-cap'] }])),
+      schemaRequest,
+    );
+    expect(schemaResult.errors).toEqual([]);
+
+    const cleanupCovered = validCase({
+      id: 'tc-write-cleanup-covered',
+      write: true,
+      read_only: false,
+      test_point_ids: ['tp-2'],
+      capability_claims: [
+        { capability: 'items.create', available_at_design_time: true, fallback: 'blocked' },
+      ],
+      expected_items: [
+        {
+          id: 'ei-1',
+          description: '清理动作不应作为覆盖',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['data'],
+          step_ids: ['c1'],
+        },
+      ],
+      evidence_plan: {
+        items: [
+          {
+            evidence_id: 'ev-1',
+            type: 'data',
+            step_id: 'c1',
+            expected_item_ids: ['ei-1'],
+            purpose: '清理动作',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      },
+      steps: [{ id: 's1', action: 'seed_data', capability: 'items.create', handle: 'record' }],
+      cleanup: {
+        steps: [{ id: 'c1', action: 'cleanup_data', handle: 'record', covers: ['ei-1'] }],
+        always_run: true,
+      },
+    });
+    const cleanupCoveredResult = validateBrainResponse(
+      makeResponse(request, designOutput([cleanupCovered], [{ test_point_id: 'tp-2', case_ids: ['tc-write-cleanup-covered'] }])),
+      request,
+    );
+    expect(
+      cleanupCoveredResult.semantic_errors.some(
+        (error) => error.code === 'case_empty_assertion' && error.message.includes('缺少断言/回读步骤'),
+      ),
+    ).toBe(true);
 
     const badCleanup = validCase({
       id: 'tc-write-bad-cleanup',

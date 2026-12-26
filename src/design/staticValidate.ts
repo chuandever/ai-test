@@ -169,9 +169,6 @@ function actionCapabilityAvailable(action: string): boolean {
 }
 
 function readOnlyActionAllowed(action: string): boolean {
-  if (WRITE_CAPABILITY_ACTIONS.has(action)) {
-    return false;
-  }
   return CASE_ACTION_SET.has(action) || (EXTENSION_ACTIONS.has(action) && actionCapabilityAvailable(action));
 }
 
@@ -839,7 +836,7 @@ export function validateCasesStatic(
           !coveringSteps.some((step) => {
             const action = typeof step.action === 'string' ? step.action : '';
             return writeCase
-              ? WRITE_CAPABILITY_ACTIONS.has(action)
+              ? action === 'seed_data'
               : OBSERVATION_ACTIONS.has(action);
           })
         ) {
@@ -1352,6 +1349,13 @@ export function validateCasesStatic(
           }
           if (record.expect !== undefined && !isRecord(record.expect)) {
             push(errors, `${stepPath}.expect`, 'case_static_invalid', '只读能力步骤 expect 必须是对象');
+          } else if (record.expect === undefined && entry?.readback !== true) {
+            push(
+              errors,
+              `${stepPath}.expect`,
+              'case_empty_assertion',
+              `只读能力步骤既无 expect 且能力未声明 readback，无法产生断言：${String(step.id)}`,
+            );
           }
           return;
         }
@@ -1503,6 +1507,18 @@ export function validateCasesStatic(
         }
         if (record.expect !== undefined && !isRecord(record.expect)) {
           push(errors, `${stepPath}.expect`, 'case_static_invalid', '只读能力步骤 expect 必须是对象');
+        } else if (
+          record.expect === undefined &&
+          entry !== undefined &&
+          entry.effect === 'read' &&
+          entry.readback !== true
+        ) {
+          push(
+            errors,
+            `${stepPath}.expect`,
+            'case_empty_assertion',
+            `只读能力步骤既无 expect 且能力未声明 readback，无法产生断言：${String(step.id)}`,
+          );
         }
       });
       const claimedCapabilities = new Set(

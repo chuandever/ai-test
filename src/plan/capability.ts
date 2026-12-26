@@ -10,6 +10,8 @@ export interface CapabilityTableEntry {
   effect?: CapabilityEffect;
   reversible?: 'cleanup' | 'restore' | 'none';
   scope?: string;
+  /** 能力是否声明了可独立判定的 readback（只读能力步骤省略 expect 时依赖它产生断言）。 */
+  readback?: boolean;
 }
 
 export interface CapabilityTableView {
@@ -51,6 +53,7 @@ export function loadProjectCapabilityEntries(project: LoadedProject): Capability
       effect: capability.effect,
       reversible: capability.reversible,
       scope: capability.scope,
+      readback: capability.readback !== undefined,
     });
   }
   return entries;

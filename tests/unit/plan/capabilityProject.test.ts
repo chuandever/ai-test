@@ -147,6 +147,7 @@ describe('plan 项目能力表合并', () => {
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
+      readback: true,
     });
     expect(entries.find((entry) => entry.capability === 'items.get')).toMatchObject({
       capability: 'items.get',
@@ -155,8 +156,12 @@ describe('plan 项目能力表合并', () => {
       effect: 'read',
       reversible: 'none',
       scope: 'data',
+      readback: true,
     });
-    expect(entries.find((entry) => entry.capability === 'items.broken')?.available).toBe(false);
+    expect(entries.find((entry) => entry.capability === 'items.broken')).toMatchObject({
+      available: false,
+      readback: false,
+    });
     expect(entries.some((entry) => entry.capability === 'data_prepare_cleanup')).toBe(false);
 
     const bundle = loadExampleBundle();
@@ -203,6 +208,7 @@ describe('plan 项目能力表合并', () => {
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
+      readback: true,
     });
     const guidance = context.capability_guidance as {
       rule: string;

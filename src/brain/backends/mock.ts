@@ -100,6 +100,7 @@ interface MockPoint {
   title?: string;
   needs_write?: boolean;
   acceptance_criterion_ids?: string[];
+  capability_requirements?: string[];
 }
 
 function extractAcceptanceCriteria(context: Record<string, unknown>): Array<{ id: string; text: string }> {
@@ -266,11 +267,100 @@ function selectPoints(context: Record<string, unknown>): MockPoint[] {
         title: planned?.title ?? (isRecord(item) && typeof item.title === 'string' ? item.title : undefined),
         needs_write: planned?.needs_write,
         acceptance_criterion_ids: planned?.acceptance_criterion_ids,
+        capability_requirements: planned?.capability_requirements,
       });
     }
     return points;
   }
   return Array.from(planPoints.values());
+}
+
+function pickWriteCapability(context: Record<string, unknown>, point: MockPoint): string | undefined {
+  const table = Array.isArray(context.capability_table) ? context.capability_table : [];
+  const entries = table.filter(isRecord);
+  const usable = entries.filter(
+    (entry) =>
+      entry.available === true && (entry.effect === 'write' || entry.effect === 'destructive'),
+  );
+  for (const name of point.capability_requirements ?? []) {
+    if (typeof name === 'string' && usable.some((entry) => entry.capability === name)) {
+      return name;
+    }
+  }
+  const first = usable.find((entry) => typeof entry.capability === 'string');
+  return typeof first?.capability === 'string' ? first.capability : undefined;
+}
+
+function buildMockWriteCase(
+  request: BrainRequest,
+  point: MockPoint,
+  caseId: string,
+  acRef: string,
+  capability: string,
+  now: Date,
+  model: string,
+): Record<string, unknown> {
+  return {
+    schema: 'aitest/case@1',
+    id: caseId,
+    title: `验证 ${point.title ?? point.test_point_id}`,
+    read_only: false,
+    write: true,
+    phase: 2,
+    plan_id: isRecord(request.context.test_plan) && typeof request.context.test_plan.plan_id === 'string'
+      ? request.context.test_plan.plan_id
+      : 'plan-mock',
+    test_point_ids: [point.test_point_id],
+    source: {
+      kind: 'generated',
+      generator: 'aitest-brain',
+      prompt_version: request.prompt_version,
+      model,
+      generated_at: now.toISOString(),
+    },
+    capability_claims: [
+      { capability, available_at_design_time: true, fallback: 'blocked' },
+    ],
+    expected_items: [
+      {
+        id: 'ei-1',
+        description: `满足测试点 ${point.test_point_id} 的写后回读预期`,
+        criterion: 'machine',
+        source: { kind: 'requirement', ref: acRef },
+        evidence_type: ['data'],
+        step_ids: ['write-1'],
+      },
+    ],
+    evidence_plan: {
+      items: [
+        {
+          evidence_id: 'ev-1',
+          type: 'data',
+          step_id: 'write-1',
+          expected_item_ids: ['ei-1'],
+          purpose: '写后回读断言',
+          required: true,
+        },
+      ],
+      min_completeness: 0.95,
+    },
+    steps: [
+      {
+        id: 'write-1',
+        action: 'seed_data',
+        capability,
+        handle: 'record',
+        input: { name: 'mock-${run.short}' },
+        covers: ['ei-1'],
+        evidence: { types: ['data'], on: 'failure' },
+      },
+    ],
+    cleanup: {
+      steps: [{ id: 'cleanup-1', action: 'cleanup_data', handle: 'record' }],
+      always_run: true,
+    },
+    metadata: { created_at: now.toISOString(), tags: [], version: 1 },
+  };
 }
 
 function buildDesignOutput(
@@ -282,6 +372,8 @@ function buildDesignOutput(
   const points = selectPoints(context);
   const plan = isRecord(context.test_plan) ? context.test_plan : undefined;
   const planId = plan && typeof plan.plan_id === 'string' ? plan.plan_id : 'plan-mock';
+  const constraints = isRecord(context.constraints) ? context.constraints : {};
+  const writeBatch = constraints.phase === 'write_sandbox' || constraints.read_only === false;
   const cases: Record<string, unknown>[] = [];
   const coverageMap: Array<{ test_point_id: string; case_ids: string[] }> = [];
   points.forEach((point, index) => {
@@ -289,6 +381,14 @@ function buildDesignOutput(
     const acRef = Array.isArray(point.acceptance_criterion_ids) && point.acceptance_criterion_ids.length > 0
       ? point.acceptance_criterion_ids[0]
       : 'AC-1';
+    if (writeBatch) {
+      const capability = pickWriteCapability(context, point);
+      if (capability) {
+        cases.push(buildMockWriteCase(request, point, caseId, acRef, capability, now, model));
+        coverageMap.push({ test_point_id: point.test_point_id, case_ids: [caseId] });
+        return;
+      }
+    }
     cases.push({
       schema: 'aitest/case@1',
       id: caseId,

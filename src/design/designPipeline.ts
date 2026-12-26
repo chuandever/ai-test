@@ -243,6 +243,14 @@ function caseSchemaForDesign(phase: StrategyPhase = 'readonly'): Record<string, 
   const step = isRecord(defs.step) ? defs.step : {};
   const stepProps = isRecord(step.properties) ? step.properties : {};
   const allowed = allowedDesignActions(phase);
+  const mergeStepProp = (name: string, extra: JsonRecord): JsonRecord => {
+    const existing = isRecord(stepProps[name]) ? (stepProps[name] as JsonRecord) : {};
+    const merged: JsonRecord = { ...existing, ...extra };
+    if (isRecord(existing.properties) && isRecord(extra.properties)) {
+      merged.properties = { ...existing.properties, ...extra.properties };
+    }
+    return merged;
+  };
   const augmentedStep: JsonRecord = {
     ...step,
     properties: {
@@ -266,11 +274,23 @@ function caseSchemaForDesign(phase: StrategyPhase = 'readonly'): Record<string, 
       equals: { description: '相等断言（文本、数字或 JSON 值）' },
       min: { type: 'number', description: '计数下界' },
       max: { type: 'number', description: '计数上界' },
-      capability: { type: 'string', description: '写用例能力步骤引用的项目能力 ID（capability_table 中 available=true）' },
-      handle: { type: 'string', description: '句柄名；reversible!=none 的写能力步骤必填，只读能力步骤禁止声明' },
-      input: { type: 'object', description: '能力输入；支持 ${handle.path}、${run.id}、${run.short}、${env.*}、${project.*} 模板，禁止包含 ${secret:...}' },
-      expect: { type: 'object', description: '只读能力步骤断言；写能力步骤禁止声明' },
-      expect_rejection: {
+      capability: mergeStepProp('capability', {
+        type: 'string',
+        description: '写用例能力步骤引用的项目能力 ID（capability_table 中 available=true）',
+      }),
+      handle: mergeStepProp('handle', {
+        type: 'string',
+        description: '句柄名；reversible!=none 的写能力步骤必填，只读能力步骤禁止声明',
+      }),
+      input: mergeStepProp('input', {
+        type: 'object',
+        description: '能力输入；支持 ${handle.path}、${run.id}、${run.short}、${env.*}、${project.*} 模板，禁止包含 ${secret:...}',
+      }),
+      expect: mergeStepProp('expect', {
+        type: 'object',
+        description: '只读能力步骤断言；写能力步骤禁止声明',
+      }),
+      expect_rejection: mergeStepProp('expect_rejection', {
         type: 'object',
         required: ['status'],
         properties: {
@@ -278,8 +298,11 @@ function caseSchemaForDesign(phase: StrategyPhase = 'readonly'): Record<string, 
           body_contains: { type: 'string', minLength: 1 },
         },
         description: '仅写能力步骤可用：预期写请求被 4xx 拒绝；body_contains 为响应体全文大小写敏感子串',
-      },
-      idempotency_key: { type: 'string', description: '幂等键模板；禁止包含 ${secret:...}' },
+      }),
+      idempotency_key: mergeStepProp('idempotency_key', {
+        type: 'string',
+        description: '幂等键模板；禁止包含 ${secret:...}',
+      }),
       evidence: {
         type: 'object',
         properties: {
@@ -296,9 +319,11 @@ function caseSchemaForDesign(phase: StrategyPhase = 'readonly'): Record<string, 
 }
 
 /** 构造 Brain design 输出 Schema：cases（v1 用例）、coverage_map、questions、gaps。 */
-export function buildDesignOutputSchema(): { schema_id: string; json_schema: Record<string, unknown> } {
+export function buildDesignOutputSchema(
+  phase: StrategyPhase = 'readonly',
+): { schema_id: string; json_schema: Record<string, unknown> } {
   const planSchema = loadSchema('test-plan');
-  const caseSchema = caseSchemaForDesign();
+  const caseSchema = caseSchemaForDesign(phase);
   const modelSchema = loadSchema('system-model');
   const planDefs = isRecord(planSchema.$defs) ? planSchema.$defs : {};
   const caseDefs = isRecord(caseSchema.$defs) ? caseSchema.$defs : {};
@@ -501,7 +526,7 @@ async function runBatch(
 ): Promise<{ success: BatchSuccess; attempts: number }> {
   const { options, capabilityTable, staticOptions, language, maxAttempts, sleep, baseDelayMs, now } = context;
   const selectedIds = new Set(batch.testPointIds);
-  const output = buildDesignOutputSchema();
+  const output = buildDesignOutputSchema(batch.phase);
   const adapterModel =
     typeof input.adapter.describe === 'function' ? input.adapter.describe().model : null;
   const promptVersion = options.promptVersion ?? input.config.brain.prompt_version ?? 'brain.v1';

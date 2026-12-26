@@ -38,7 +38,6 @@ const EXPECTED_SOURCE_KINDS = new Set<string>([
 ]);
 const EVIDENCE_TYPES = new Set<string>(['dom', 'api', 'data', 'screenshot', 'file', 'manual']);
 const PHASE_WRITE = 'write_sandbox';
-const WRITE_CAPABILITY_ACTIONS = new Set<string>(['seed_data', 'cleanup_data']);
 
 type JsonRecord = Record<string, unknown>;
 
@@ -1124,9 +1123,7 @@ function validateDesignOutput(
       }
       const hasObservation = coveringSteps.some((step) => {
         const action = typeof step.action === 'string' ? step.action : '';
-        return (
-          OBSERVATION_ACTIONS.has(action) || (writeCase && WRITE_CAPABILITY_ACTIONS.has(action))
-        );
+        return OBSERVATION_ACTIONS.has(action) || (writeCase && action === 'seed_data');
       });
       if (!hasObservation) {
         pushError(errors, `${caseBase}.expected_items`, 'case_empty_assertion', `machine 预期项缺少断言/回读步骤：${itemId}`);

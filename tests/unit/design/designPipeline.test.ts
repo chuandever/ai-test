@@ -32,6 +32,7 @@ import { adaptLegacyCase } from '../../../src/design/legacyAdapter.js';
 import { buildCapabilityTable } from '../../../src/plan/capability.js';
 import { computeModelHash, validateTestPlan } from '../../../src/plan/planValidator.js';
 import { buildCaseStaticGateOptions } from '../../../src/design/traceability.js';
+import { validateBrainResponse } from '../../../src/brain/validator.js';
 import { createTestProject, cleanup } from '../../helpers.js';
 
 const NOW = new Date('2026-12-25T05:00:00.000Z');
@@ -274,7 +275,24 @@ describe('design/runDesign', () => {
       designInput(adapter, {
         bundle,
         plan,
-        options: { sleep: async () => {}, batchLimit: 2 },
+        options: {
+          sleep: async () => {},
+          batchLimit: 2,
+          capabilityTable: {
+            entries: [
+              {
+                capability: 'mock.create',
+                available: true,
+                summary: 'mock 写能力',
+                effect: 'write',
+                reversible: 'cleanup',
+                scope: 'data',
+                readback: true,
+              },
+            ],
+            names: ['mock.create'],
+          },
+        },
       }),
     );
     expect(result.attempts).toBe(2);
@@ -890,6 +908,7 @@ cleanup:
       plan.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-1'] }];
       const bundle = bundleWithMaterials([], 'readonly_then_write');
       const requests: BrainRequest[] = [];
+      let rawResponse: BrainResponse | undefined;
       const adapter: BrainAdapter = {
         backend: 'mock',
         describe: () => ({
@@ -904,7 +923,7 @@ cleanup:
         },
         invokeSingleAttempt: async (request) => {
           requests.push(request);
-          return {
+          rawResponse = {
             schema: 'aitest/brain-response@1',
             request_id: request.request_id,
             task: 'design',
@@ -916,6 +935,7 @@ cleanup:
               context_hash: request.metadata.context_hash,
             },
           } as unknown as BrainResponse;
+          return rawResponse;
         },
       };
       const result = await runDesign(
@@ -967,6 +987,12 @@ cleanup:
         $defs: { step: { properties: { action: { enum?: string[] } } } };
       };
       expect(caseSchema.$defs.step.properties.action.enum).toEqual(['seed_data', 'cleanup_data']);
+      const outputSchema = requests[0]!.output.json_schema as {
+        $defs: { step: { properties: { action: { enum?: string[] } } } };
+      };
+      expect(outputSchema.$defs.step.properties.action.enum).toEqual(['seed_data', 'cleanup_data']);
+      const validated = validateBrainResponse(rawResponse!, requests[0]!);
+      expect(validated.errors).toEqual([]);
     } finally {
       cleanup(path.dirname(path.dirname(project.dir)));
     }

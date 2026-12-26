@@ -56,6 +56,7 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
+      readback: true,
     },
     {
       capability: 'items.restore',
@@ -64,6 +65,7 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'write',
       reversible: 'restore',
       scope: 'data',
+      readback: true,
     },
     {
       capability: 'items.irreversible',
@@ -72,6 +74,7 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'destructive',
       reversible: 'none',
       scope: 'data',
+      readback: true,
     },
     {
       capability: 'items.get',
@@ -80,6 +83,16 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'read',
       reversible: 'none',
       scope: 'data',
+      readback: true,
+    },
+    {
+      capability: 'items.noreadback',
+      available: true,
+      summary: '无 readback 的只读能力',
+      effect: 'read',
+      reversible: 'none',
+      scope: 'data',
+      readback: false,
     },
     {
       capability: 'items.broken',
@@ -88,6 +101,7 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
+      readback: false,
     },
   ];
 }
@@ -683,6 +697,56 @@ describe('design/staticValidate G4 写用例（contract-v2）', () => {
       ];
     });
     expect(validateCasesStatic([onlyCleanupCoverage], writePlan(), options()).passed).toBe(true);
+  });
+
+  it('只读能力步骤省略 expect 时要求能力声明 readback，否则报空断言', () => {
+    const implicitReadback = writeCase((item) => {
+      delete (item.steps[1] as unknown as Record<string, unknown>).expect;
+      delete (item.cleanup!.steps[1] as unknown as Record<string, unknown>).expect;
+    });
+    expect(validateCasesStatic([implicitReadback], writePlan(), options()).passed).toBe(true);
+
+    const mainWithoutAssertion = writeCase((item) => {
+      const readStep = item.steps[1] as unknown as Record<string, unknown>;
+      readStep.capability = 'items.noreadback';
+      delete readStep.expect;
+    });
+    const mainErrors = errorsOf([mainWithoutAssertion]);
+    expect(
+      mainErrors.some(
+        (error) =>
+          error.code === 'case_empty_assertion' &&
+          error.path.includes('steps[1].expect'),
+      ),
+    ).toBe(true);
+
+    const cleanupWithoutAssertion = writeCase((item) => {
+      const readStep = item.cleanup!.steps[1] as unknown as Record<string, unknown>;
+      readStep.capability = 'items.noreadback';
+      delete readStep.expect;
+    });
+    const cleanupErrors = errorsOf([cleanupWithoutAssertion]);
+    expect(
+      cleanupErrors.some(
+        (error) =>
+          error.code === 'case_empty_assertion' &&
+          error.path.includes('cleanup.steps[1].expect'),
+      ),
+    ).toBe(true);
+  });
+
+  it('cleanup_data 不作为 machine 预期项的断言/回读覆盖步骤', () => {
+    const cleanupDataOnly = writeCase((item) => {
+      item.expected_items[1]!.step_ids = ['c-delete'];
+      item.cleanup!.steps[1]!.covers = [];
+    });
+    expect(
+      errorsOf([cleanupDataOnly]).some(
+        (error) =>
+          error.code === 'case_empty_assertion' &&
+          error.message.includes('machine 预期项缺少断言/回读步骤'),
+      ),
+    ).toBe(true);
   });
 
   it('写批次与只读批次的允许动作集分开', () => {
