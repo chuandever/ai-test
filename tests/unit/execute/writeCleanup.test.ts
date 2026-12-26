@@ -1015,3 +1015,90 @@ describe('写清理执行器', () => {
     expect(ledger.pendingEntries()).toHaveLength(1);
   });
 });
+
+
+describe('写清理凭据引用解析', () => {
+  it('清理请求头中的 secret 引用按注入 env 与项目目录解析', async () => {
+    const project = projectWith();
+    const secretDir = path.join(project.dir, 'secrets');
+    fs.mkdirSync(secretDir, { recursive: true });
+    fs.writeFileSync(path.join(secretDir, 'cleanup-token.txt'), 'file-token-value\n', 'utf8');
+    const secretCleanupCap = cap({
+      id: 'items.secret-cleanup',
+      title: '带凭据头清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        headers: {
+          Authorization: 'Token ${secret:env:TASK_CLEANUP_TOKEN}',
+          'X-File-Token': '${secret:file:secrets/cleanup-token.txt}',
+        },
+        readback: { path: '/api/items/${result.id}', exists: false },
+      },
+    });
+    const items = new Map([[7, { id: 7, name: '新项' }]]);
+    const driver = new FakeWriteDriver(itemsHandler({ items }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      env: { TASK_CLEANUP_TOKEN: 'env-token-value' },
+      capabilities: loadedCapabilities(secretCleanupCap),
+    });
+    const ledger = ledgerWith([
+      entry({
+        cleanup_context: {
+          capability: 'items.secret-cleanup',
+          kind: 'cleanup',
+          input: { name: '新项' },
+          result: { id: 7 },
+        },
+      }),
+    ]);
+    const result = await ledger.cleanupPending(handler.handler);
+    expect(result).toEqual({ attempted: true, ok: true, residue: [] });
+    const deleteRequest = driver.requests.find((request) => request.method === 'DELETE');
+    expect(deleteRequest?.headers?.Authorization).toBe('Token env-token-value');
+    expect(deleteRequest?.headers?.['X-File-Token']).toBe('file-token-value');
+  });
+
+  it('清理凭据引用缺失时按失败处理并保留残留', async () => {
+    const project = projectWith();
+    const secretCleanupCap = cap({
+      id: 'items.secret-missing',
+      title: '缺失凭据清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      request: { method: 'POST', path: '/api/items' },
+      readback: { path: '/api/items/${result.id}', exists: true },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        headers: { Authorization: 'Token ${secret:env:TASK_CLEANUP_MISSING_TOKEN}' },
+        readback: { path: '/api/items/${result.id}', exists: false },
+      },
+    });
+    const driver = new FakeWriteDriver(itemsHandler({ items: new Map([[7, { id: 7, name: '新项' }]]) }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      env: {},
+      capabilities: loadedCapabilities(secretCleanupCap),
+    });
+    const ledger = ledgerWith([
+      entry({
+        cleanup_context: { capability: 'items.secret-missing', kind: 'cleanup', input: {}, result: { id: 7 } },
+      }),
+    ]);
+    const result = await ledger.cleanupPending(handler.handler);
+    expect(result.ok).toBe(false);
+    expect(result.residue[0]?.reason).toContain('TASK_CLEANUP_MISSING_TOKEN');
+    expect(driver.requests).toEqual([]);
+  });
+});

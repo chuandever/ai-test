@@ -206,10 +206,43 @@ describe('design/traceability', () => {
       expect(withProject.traceability?.knowledgeStore).toBe(withProject.knowledgeStore);
       expect(withProject.requiredTestPointIds).toEqual(['tp-auth-guard']);
       expect(withProject.capabilityTable).toEqual(['cell_series_read']);
+      expect(withProject.projectCaptureResponse).toBeUndefined();
 
       const noProject = buildCaseStaticGateOptions({ plan: loadPlan(), now: NOW });
       expect(noProject.knowledgeStore).toBeNull();
       expect(noProject.traceability?.knowledgeStore).toBeNull();
+      expect(noProject.projectCaptureResponse).toBeUndefined();
+
+      const captureDir = tempDir('aitest-design-capture-');
+      try {
+        fs.cpSync(path.join(process.cwd(), 'examples'), path.join(captureDir, 'examples'), { recursive: true });
+        fs.writeFileSync(
+          path.join(captureDir, 'project.yaml'),
+          YAML.stringify({
+            schema: 'aitest/project@1',
+            identity: { id: 'project-test', name: 'demo', created_at: NOW.toISOString() },
+            status: 'ready_readonly',
+            environments: [{ id: 'local', base_url: 'http://127.0.0.1:4173', allowed_hosts: ['127.0.0.1'], tls: 'default' }],
+            network: { capture: { response: 'all', max_body_bytes: 1024 } },
+          }),
+          'utf8',
+        );
+        const withCapture = buildCaseStaticGateOptions({ plan: loadPlan(), projectDir: captureDir, now: NOW });
+        expect(withCapture.projectCaptureResponse).toBe('all');
+        expect(
+          buildCaseStaticGateOptions({
+            plan: loadPlan(),
+            projectDir: captureDir,
+            projectCaptureResponse: 'declared',
+            now: NOW,
+          }).projectCaptureResponse,
+        ).toBe('declared');
+
+        fs.writeFileSync(path.join(captureDir, 'project.yaml'), 'identity: [broken', 'utf8');
+        expect(buildCaseStaticGateOptions({ plan: loadPlan(), projectDir: captureDir, now: NOW }).projectCaptureResponse).toBeUndefined();
+      } finally {
+        cleanup(captureDir);
+      }
     } finally {
       cleanup(dir);
     }

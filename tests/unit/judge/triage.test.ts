@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateById } from '../../../src/contracts/loader.js';
+import { loadSchema, validateById } from '../../../src/contracts/loader.js';
 import { MockBrainAdapter } from '../../../src/brain/backends/mock.js';
 import type {
   BrainAdapter,
@@ -11,8 +11,8 @@ import type {
 import type { JudgeCase } from '../../../src/judge/evidenceGate.js';
 import {
   applyTriage,
-  judgeCaseWithTriage,
   runTriage,
+  judgeCaseWithTriage,
 } from '../../../src/judge/triage.js';
 import { judgeCase } from '../../../src/judge/verdictEngine.js';
 import type { RunResult } from '../../../src/types.js';
@@ -548,5 +548,51 @@ describe('triage 降级与输出校验', () => {
       warnings: [],
     });
     expect(defaultSource.triage_source).toBe('brain');
+  });
+});
+
+
+describe('triage 输出 Schema 对齐契约 Attribution 形状', () => {
+  it('请求 output schema 的归因项包含契约必需字段与枚举，拒绝自创字段', async () => {
+    const adapter = new MockBrainAdapter({
+      handler: (request) => ({
+        response: validResponse(request, [validAttribution({ category: 'not-a-category' })]),
+      }),
+    });
+    const outcome = await runTriage({
+      taskId: 'task-1',
+      caseDefinition: failureCase(),
+      run: failureRun(),
+      verdict: judgeCase({ taskId: 'task-1', caseDefinition: failureCase(), run: failureRun() }),
+      adapter: adapter as unknown as BrainAdapter,
+    });
+    const schema = outcome.request?.output.json_schema as {
+      properties: { attributions: { items: { required: string[]; additionalProperties: boolean; properties: Record<string, { enum?: string[] }> } } };
+    };
+    const item = schema.properties.attributions.items;
+    const contract = (loadSchema('brain-response') as { $defs: { attribution: { required: string[]; properties: Record<string, { enum?: string[] }> } } }).$defs.attribution;
+    expect([...item.required].sort()).toEqual([...contract.required].sort());
+    expect(Object.keys(item.properties).sort()).toEqual(Object.keys(contract.properties).sort());
+    expect(item.properties.category.enum).toEqual(contract.properties.category.enum);
+    expect(item.properties.confidence.enum).toEqual(contract.properties.confidence.enum);
+    expect(item.additionalProperties).toBe(false);
+    expect(outcome.attribution).toBeNull();
+    expect(outcome.warnings).toContain('triage_failed');
+  });
+
+  it('合规归因项可被适配器与校验层接受并写入判定', async () => {
+    const adapter = new MockBrainAdapter({
+      handler: (request) => ({ response: validResponse(request, [validAttribution()]) }),
+    });
+    const outcome = await runTriage({
+      taskId: 'task-1',
+      caseDefinition: failureCase(),
+      run: failureRun(),
+      verdict: judgeCase({ taskId: 'task-1', caseDefinition: failureCase(), run: failureRun() }),
+      adapter: adapter as unknown as BrainAdapter,
+    });
+    expect(outcome.warnings).not.toContain('triage_failed');
+    expect(outcome.attribution?.category).toBe('product_defect');
+    expect(outcome.attribution?.suggested_next_action).toContain('检查');
   });
 });

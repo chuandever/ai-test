@@ -12,6 +12,7 @@ import { exists } from '../core/fsx.js';
 import { acquireWriteLock, type ProjectLock } from '../core/lock.js';
 import { requireEnvironment } from '../core/project.js';
 import { redactUrl } from '../core/redact.js';
+import { resolveSecretRef } from '../core/secrets.js';
 import { templateValue, type TemplateScope } from '../core/template.js';
 import { authorizeWrite } from '../core/writeAuth.js';
 import { PlaywrightWriteDriver, type WriteDriver } from '../core/writeDriver.js';
@@ -225,6 +226,7 @@ function cleanupScope(
   entry: CleanupLedgerEntry,
   environment: EnvironmentSpec,
   project: LoadedProject,
+  env: NodeJS.ProcessEnv,
 ): TemplateScope {
   const context = entry.cleanup_context;
   const result = context?.result !== undefined ? context.result : entry.after;
@@ -246,6 +248,7 @@ function cleanupScope(
     ...(context?.run ? { run: context.run } : {}),
     env: { id: environment.id, base_url: environment.base_url },
     project: { id: project.data.identity.id, name: project.data.identity.name },
+    $secret: (ref: string) => resolveSecretRef(ref, { env, baseDir: project.dir }),
   };
 }
 
@@ -337,7 +340,7 @@ export function createWriteCleanupHandler(options: WriteCleanupOptions): WriteCl
           };
         } else {
           const environment = options.environment ?? requireEnvironment(options.project);
-          const scope = cleanupScope(entry, environment, options.project);
+          const scope = cleanupScope(entry, environment, options.project, env);
           if (kind === 'restore' && entry.cleanup_context?.before?.sensitive === true) {
             result = {
               ok: false,

@@ -605,9 +605,6 @@ export function checkCase(
       );
       continue;
     }
-    if (capture.response === 'all') {
-      continue;
-    }
     const interfaceId = typeof step.interface === 'string' ? step.interface : undefined;
     if (interfaceId && !capture.interfaces.some((item) => item.id === interfaceId)) {
       gateIssue(
@@ -615,6 +612,9 @@ export function checkCase(
         `步骤 ${step.id} 引用了未声明的捕获接口：${interfaceId}`,
         step.id,
       );
+      continue;
+    }
+    if (capture.response === 'all') {
       continue;
     }
     if (!interfaceId) {

@@ -18,22 +18,45 @@ import type {
 import type { RunResult } from '../types.js';
 import { judgeCase, type JudgeInput } from './verdictEngine.js';
 
+type TriageSource = Verdict['triage_source'];
+const ATTRIBUTION_CONFIDENCES = ['high', 'medium', 'low'] as const;
+const ATTRIBUTION_ITEM_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  required: [
+    'attribution_id',
+    'case_id',
+    'category',
+    'hypothesis',
+    'evidence_refs',
+    'confidence',
+    'suggested_next_action',
+  ],
+  additionalProperties: false,
+  properties: {
+    attribution_id: { type: 'string' },
+    case_id: { type: 'string' },
+    category: { enum: [...ATTRIBUTION_CATEGORIES] },
+    hypothesis: { type: 'string' },
+    evidence_refs: { type: 'array', items: { type: 'string' } },
+    confidence: { enum: [...ATTRIBUTION_CONFIDENCES] },
+    supporting_expected_item_ids: { type: 'array', items: { type: 'string' } },
+    suggested_next_action: { type: 'string' },
+  },
+};
+
 const TRIAGE_OUTPUT_SPEC: BrainRequestOutputSpec = {
   schema_id: 'aitest/brain-response@1#triage',
   json_schema: {
     type: 'object',
     required: ['attributions', 'summary', 'questions', 'unknowns'],
     properties: {
-      attributions: { type: 'array' },
+      attributions: { type: 'array', items: ATTRIBUTION_ITEM_SCHEMA },
       summary: { type: 'string' },
-      questions: { type: 'array' },
-      unknowns: { type: 'array' },
+      questions: { type: 'array', items: { type: 'object' } },
+      unknowns: { type: 'array', items: { type: 'object' } },
     },
   },
 };
-
-type TriageSource = Verdict['triage_source'];
-const ATTRIBUTION_CONFIDENCES = new Set(['high', 'medium', 'low']);
 
 export interface TriageCaseSummary {
   id: string;
@@ -143,6 +166,10 @@ function buildTriageContext(
     evidence_refs: evidenceRefs,
     system_model_refs: options.systemModelRefs ?? [],
     history_lessons: options.historyLessons ?? [],
+    output_guidance: {
+      attribution_rule:
+        'attributions[] 每项必须严格使用字段 attribution_id、case_id、category、hypothesis、evidence_refs、confidence、suggested_next_action（可选 supporting_expected_item_ids），不得添加其他字段；category 取英文枚举 product_defect/environment/data/test_defect/tool_capability/flaky/unknown，confidence 取 high/medium/low；evidence_refs 只能引用本次上下文 evidence_refs 中出现的引用，case_id 必须等于当前用例 id。',
+    },
   };
 }
 
@@ -170,7 +197,7 @@ function normalizeAttribution(
     typeof hypothesis !== 'string' ||
     hypothesis.trim().length === 0 ||
     typeof confidence !== 'string' ||
-    !ATTRIBUTION_CONFIDENCES.has(confidence) ||
+    !(ATTRIBUTION_CONFIDENCES as readonly string[]).includes(confidence) ||
     typeof nextAction !== 'string' ||
     nextAction.trim().length === 0
   ) {

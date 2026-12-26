@@ -207,11 +207,11 @@ const DESIGN_ACTION_REFERENCE: Record<string, { required: string[]; optional?: s
   expect_no_request: { required: ['path 或 url'], optional: ['contains'] },
   wait_for_response: {
     required: ['url_contains 或 url_equals 或 url_regex 或 interface', 'expect'],
-    note: 'URL/方法匹配写在步骤顶层字段 url_contains/url_equals/url_regex/interface（可选 method），不要把匹配条件写进 expect；expect 支持 status/json_path/min_length/equals/contains/exists。只等待/捕获响应，不构成断言；machine 预期项不能用它作为唯一覆盖步骤，需由 expect_response 覆盖。',
+    note: 'URL/方法匹配写在步骤顶层字段 url_contains/url_equals/url_regex/interface（可选 method），不要把匹配条件写进 expect；expect 支持 status/json_path/min_length/equals/contains/exists。若使用 interface，必须在用例顶层声明 capture: { response: declared, interfaces: [{ id: <同 id>, url_contains: <接口路径片段>, method: <方法> }] }，否则 G4 与本步骤都会因未声明接口被拒；只等待/捕获响应，不构成断言；machine 预期项不能用它作为唯一覆盖步骤，需由 expect_response 覆盖。',
   },
   expect_response: {
     required: ['url_contains 或 url_equals 或 url_regex 或 interface', 'expect'],
-    note: '同 wait_for_response 的顶层匹配字段；断言已捕获响应，expect 支持 status/json_path/min_length/equals/contains/exists；其 covers 必须覆盖对应的 machine 预期项（状态码、字段等）。',
+    note: '同 wait_for_response 的顶层匹配字段与 capture.interfaces 声明要求（用 interface 必须声明同 id 捕获接口）；断言已捕获响应，expect 支持 status/json_path/min_length/equals/contains/exists；其 covers 必须覆盖对应的 machine 预期项（状态码、字段等）。',
   },
   screenshot: { required: ['name'], optional: ['mode', 'selector'], note: '只取证，不构成断言；每条用例至少要有 1 个观测动作步骤' },
   assert_data_distinct: { required: ['selector', 'min_distinct'] },
@@ -353,7 +353,7 @@ function buildDesignContext(
       unavailable_capabilities: unavailable,
       rule: '普通动作（goto/login/click_link/click/fill/expect_*/http_get/screenshot 等）不需要在 case.requires 或 capability_claims 中声明任何能力；只有使用扩展动作（http_request/assert_json/assert_data/seed_data/cleanup_data/interact/expect_visual/expect_a11y）时才声明对应能力。available=false 的能力不得写入 requires，否则执行前会被判 blocked。',
       observation_rule: '每条用例至少有 1 个观测动作步骤；每个 machine 预期项必须被至少一个观测动作步骤的 covers（或 step_ids）覆盖：expect_visible/expect_text/expect_value/expect_count/expect_url/assert_data_distinct/assert_series_order/assert_row_pattern/assert_rows_in_set/assert_row_set/expect_no_request/http_get/expect_response/expect_file/expect_document。断言“元素不显示/不存在/无分页”用 expect_count + equals: 0（selector 指向该元素），不要只用 screenshot。goto/login/fill/click/click_link/wait_for_response/screenshot 不算断言；用 wait_for_response + expect_response 时，expect_response 的 covers 要包含状态码与响应字段对应的全部 machine 预期项。',
-      parser_rule: '用例必须同时通过 aitest/case@1 解析：wait_for_response/expect_response 必须在步骤顶层提供 url_contains/url_equals/url_regex/interface 之一；data_preconditions 可省略，若声明则 min_distinct 必须是 >=2 的整数（凭据/环境前提写进 preconditions，不要写 min_distinct: 1）。',
+      parser_rule: '用例必须同时通过 aitest/case@1 解析与 G4 静态校验：wait_for_response/expect_response 必须在步骤顶层提供 url_contains/url_equals/url_regex/interface 之一；引用 interface 必须在用例顶层 capture.interfaces 声明同 id 接口（含 url_contains/url_equals/url_regex 之一），内联 url 匹配在默认 capture.response=declared 下也需被 capture.interfaces 覆盖；data_preconditions 可省略，若声明则 min_distinct 必须是 >=2 的整数（凭据/环境前提写进 preconditions，不要写 min_distinct: 1）。',
       requirement_ids_rule: 'requirement_ids 与步骤 requirement_ids 只能填写 acceptance_criteria 中出现的 id（如 AC-1..AC-5），不得编造 r-001 等未出现的 ID；来源引用（req:... / 需求片段）只写在 expected_items[].source.ref 与 locator。不确定时省略 requirement_ids 字段。',
     },
     data_plan: input.plan.data_plan,

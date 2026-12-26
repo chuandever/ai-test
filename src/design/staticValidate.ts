@@ -220,6 +220,72 @@ function syntheticTestPointId(caseId: string): string {
   return `tp-legacy-${caseId}`;
 }
 
+
+type CaptureResponseMode = 'declared' | 'all' | 'none';
+
+interface ResolvedCaseCapture {
+  /** 未显式声明 capture 且无项目捕获范围上下文时为 undefined（仅执行 interface 声明校验，不推断内联匹配）。 */
+  response: CaptureResponseMode | undefined;
+  interfaces: Array<Record<string, unknown>>;
+}
+
+function resolveCaseCapture(
+  candidate: TestCaseV1,
+  defaultResponse: CaptureResponseMode | undefined,
+): ResolvedCaseCapture {
+  const raw = isRecord(candidate.capture) ? candidate.capture : undefined;
+  if (!raw) {
+    return { response: defaultResponse, interfaces: [] };
+  }
+  const response = raw.response === 'all' || raw.response === 'none' || raw.response === 'declared'
+    ? raw.response
+    : 'declared';
+  const interfaces = Array.isArray(raw.interfaces)
+    ? raw.interfaces.filter((item): item is Record<string, unknown> => isRecord(item))
+    : [];
+  return { response, interfaces };
+}
+
+/** 内联地址是否被已声明捕获接口覆盖；规则与运行期一致，只接受等于或更窄的匹配。 */
+function matchesDeclaredCaptureInterface(
+  item: Record<string, unknown>,
+  step: Record<string, unknown>,
+): boolean {
+  const itemMethod = typeof item.method === 'string' ? item.method.toUpperCase() : undefined;
+  const stepMethod = typeof step.method === 'string' ? step.method.toUpperCase() : undefined;
+  if (itemMethod && stepMethod && itemMethod !== stepMethod) {
+    return false;
+  }
+  const stepContains = typeof step.url_contains === 'string' ? step.url_contains : undefined;
+  const stepEquals = typeof step.url_equals === 'string' ? step.url_equals : undefined;
+  const stepRegex = typeof step.url_regex === 'string' ? step.url_regex : undefined;
+  if (typeof item.url_equals === 'string' && item.url_equals.length > 0) {
+    return stepEquals === item.url_equals;
+  }
+  if (typeof item.url_contains === 'string' && item.url_contains.length > 0) {
+    if (stepEquals) {
+      return stepEquals.includes(item.url_contains);
+    }
+    if (stepContains) {
+      return stepContains.includes(item.url_contains);
+    }
+    return false;
+  }
+  if (typeof item.url_regex === 'string' && item.url_regex.length > 0) {
+    if (stepRegex) {
+      return stepRegex === item.url_regex;
+    }
+    if (stepContains) {
+      try {
+        return new RegExp(item.url_regex).test(stepContains);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * G4 用例静态校验：契约 Schema、动作白名单、预期来源与追溯、预期覆盖与空断言、
  * 证据计划绑定、能力声明与写操作阶段限制。仅校验已规范化的 v1 用例。
@@ -349,6 +415,12 @@ export function validateCasesStatic(
     }
 
     const steps = Array.isArray(candidate.steps) ? candidate.steps : [];
+    const capture = resolveCaseCapture(candidate, options.projectCaptureResponse);
+    const declaredCaptureIds = new Set(
+      capture.interfaces
+        .map((item) => (typeof item.id === 'string' ? item.id.trim() : ''))
+        .filter((id) => id.length > 0),
+    );
     const seenStepIds = new Set<string>();
     const stepById = new Map<string, CaseStepV1>();
     const observedActions = new Set<string>();
@@ -377,6 +449,37 @@ export function validateCasesStatic(
       }
       if (OBSERVATION_ACTIONS.has(action)) {
         observedActions.add(action);
+      }
+      if (action === 'wait_for_response' || action === 'expect_response') {
+        const stepRecord = step as unknown as Record<string, unknown>;
+        const interfaceId = typeof stepRecord.interface === 'string' ? stepRecord.interface.trim() : '';
+        if (capture.response === 'none') {
+          push(
+            errors,
+            stepPath,
+            'case_static_invalid',
+            `用例 ${caseId} 步骤 ${stepId} 需要响应捕获，但捕获范围为 none`,
+          );
+        } else if (interfaceId) {
+          if (!declaredCaptureIds.has(interfaceId)) {
+            push(
+              errors,
+              `${stepPath}.interface`,
+              'case_static_invalid',
+              `步骤 ${stepId} 引用了未声明的捕获接口：${interfaceId}（需在用例 capture.interfaces 声明同 id 接口，或改用内联 url_contains/url_equals/url_regex）`,
+            );
+          }
+        } else if (capture.response === 'declared') {
+          const matched = capture.interfaces.some((item) => matchesDeclaredCaptureInterface(item, stepRecord));
+          if (!matched) {
+            push(
+              errors,
+              stepPath,
+              'case_static_invalid',
+              `步骤 ${stepId} 的内联地址未在 capture.interfaces 声明（默认只捕获声明接口）`,
+            );
+          }
+        }
       }
       if (step.requirement_ids) {
         checkRequirementIds(step.requirement_ids, `${stepPath}.requirement_ids`, caseId);

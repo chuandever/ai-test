@@ -740,3 +740,36 @@ describe('追溯与操作者', () => {
     expect(trace.case.hash_verified).toBe(true);
   });
 });
+describe('capture interface 声明校验（response=all）', () => {
+  it('capture.response=all 时引用未声明 interface 仍报 CAPTURE_INTERFACE_UNDECLARED', () => {
+    const { project } = setup();
+    const file = writeCase(
+      project,
+      'capture-all-interface',
+      `id: capture-all-interface
+title: capture all 但接口未声明
+read_only: true
+capture:
+  response: all
+  max_body_bytes: 1024
+  interfaces: []
+steps:
+  - id: go
+    action: goto
+    path: /login
+  - id: wait
+    action: wait_for_response
+    interface: if-login
+    expect:
+      status: 200
+  - id: check
+    action: expect_response
+    interface: if-login
+    expect:
+      status: 200
+`,
+    );
+    const check = checkCase(project, loadCaseFile(file));
+    expect(check.errors.some((item) => item.code === 'CAPTURE_INTERFACE_UNDECLARED')).toBe(true);
+  });
+});

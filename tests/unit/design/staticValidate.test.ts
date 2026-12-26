@@ -575,3 +575,200 @@ describe('design/staticValidate G4', () => {
     expect(extensionActionCapabilityMap().interact).toBe('complex_interaction');
   });
 });
+
+describe('design/staticValidate G4 capture 接口声明', () => {
+  function caseWithResponseStep(mutateStep: (step: Record<string, unknown>) => void, mutateCase?: (item: TestCaseV1) => void): TestCaseV1 {
+    const candidate = caseWith((item) => {
+      const step: Record<string, unknown> = { id: 'resp', action: 'wait_for_response', expect: { status: 200 } };
+      mutateStep(step);
+      item.steps = [...item.steps, step as unknown as TestCaseV1['steps'][number]];
+      mutateCase?.(item);
+    });
+    return candidate;
+  }
+
+  it('引用 interface 但未在 capture.interfaces 声明时被 G4 拦截（含项目 capture.response=all）', () => {
+    const undeclared = caseWithResponseStep((step) => {
+      step.interface = 'if-login';
+    });
+    const errors = validateCasesStatic([undeclared], examplePlan(), options()).errors;
+    expect(errors.some((error) => error.message.includes('未声明的捕获接口：if-login'))).toBe(true);
+
+    const allResponse = caseWithResponseStep(
+      (step) => {
+        step.interface = 'if-login';
+      },
+      (item) => {
+        item.capture = { response: 'all', max_body_bytes: 1024, interfaces: [] };
+      },
+    );
+    expect(
+      validateCasesStatic([allResponse], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('未声明的捕获接口：if-login'),
+      ),
+    ).toBe(true);
+  });
+
+  it('在用例 capture.interfaces 声明同 id 接口后通过；内联地址按捕获范围校验', () => {
+    const declared = caseWithResponseStep(
+      (step) => {
+        step.interface = 'if-login';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'if-login', url_contains: '/api/users/login', method: 'POST' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([declared], examplePlan(), options()).passed).toBe(true);
+
+    const inline = caseWithResponseStep((step) => {
+      step.url_contains = '/api/users/login';
+      step.method = 'POST';
+    });
+    expect(
+      validateCasesStatic([inline], examplePlan(), {
+        ...options(),
+        projectCaptureResponse: 'declared',
+      }).errors.some((error) => error.message.includes('未在 capture.interfaces 声明')),
+    ).toBe(true);
+    expect(
+      validateCasesStatic([inline], examplePlan(), { ...options(), projectCaptureResponse: 'all' }).passed,
+    ).toBe(true);
+    expect(
+      validateCasesStatic([inline], examplePlan(), options()).passed,
+    ).toBe(true);
+
+    const noneResponse = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+      },
+      (item) => {
+        item.capture = { response: 'none', max_body_bytes: 1024, interfaces: [] };
+      },
+    );
+    expect(
+      validateCasesStatic([noneResponse], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('捕获范围为 none'),
+      ),
+    ).toBe(true);
+
+    const invalidShape = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+      },
+      (item) => {
+        item.capture = { response: 'weird', max_body_bytes: 1024, interfaces: ['bad', { id: 'no-url' }, { id: 'm1', url_contains: '/api/users/login', method: 'POST' }] };
+      },
+    );
+    expect(validateCasesStatic([invalidShape], examplePlan(), options()).passed).toBe(true);
+
+    const methodMismatch = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+        step.method = 'GET';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'm1', url_contains: '/api/users/login', method: 'POST' }, { id: 'empty' }],
+        };
+      },
+    );
+    expect(
+      validateCasesStatic([methodMismatch], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).errors.some((error) =>
+        error.message.includes('未在 capture.interfaces 声明'),
+      ),
+    ).toBe(true);
+
+    const equalsMatch = caseWithResponseStep(
+      (step) => {
+        step.url_equals = '/api/users/login';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'eq', url_equals: '/api/users/login' }, { id: 'rx', url_regex: '^/api/users/.*' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([equalsMatch], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const equalsContains = caseWithResponseStep(
+      (step) => {
+        step.url_equals = 'http://x/api/users/login?next=1';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'eq', url_equals: '/api/users/login' }, { id: 'c', url_contains: '/api/users' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([equalsContains], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const regexMatch = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'rx', url_regex: '^/api/users/' }, { id: 'badrx', url_regex: '[' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([regexMatch], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const regexToRegex = caseWithResponseStep(
+      (step) => {
+        step.url_regex = '^/api/users/';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'rx', url_regex: '^/api/users/' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([regexToRegex], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed).toBe(true);
+
+    const noStepUrl = caseWithResponseStep(
+      (step) => {
+        step.expect = { status: 200 };
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'c', url_contains: '/api/users' }],
+        };
+      },
+    );
+    expect(
+      validateCasesStatic([noStepUrl], examplePlan(), { ...options(), projectCaptureResponse: 'declared' }).passed,
+    ).toBe(false);
+
+    const matchedDeclared = caseWithResponseStep(
+      (step) => {
+        step.url_contains = '/api/users/login';
+        step.method = 'POST';
+      },
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'if-login', url_contains: '/api/users/login', method: 'POST' }],
+        };
+      },
+    );
+    expect(validateCasesStatic([matchedDeclared], examplePlan(), options()).passed).toBe(true);
+  });
+});
