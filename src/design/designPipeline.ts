@@ -356,6 +356,7 @@ function buildDesignContext(
       parser_rule: '用例必须同时通过 aitest/case@1 解析与 G4 静态校验：wait_for_response/expect_response 必须在步骤顶层提供 url_contains/url_equals/url_regex/interface 之一；引用 interface 必须在用例顶层 capture.interfaces 声明同 id 接口（含 url_contains/url_equals/url_regex 之一），内联 url 匹配在默认 capture.response=declared 下也需被 capture.interfaces 覆盖；data_preconditions 可省略，若声明则 min_distinct 必须是 >=2 的整数（凭据/环境前提写进 preconditions，不要写 min_distinct: 1）。',
       requirement_ids_rule: 'requirement_ids 与步骤 requirement_ids 只能填写 acceptance_criteria 中出现的 id（如 AC-1..AC-5），不得编造 r-001 等未出现的 ID；来源引用（req:... / 需求片段）只写在 expected_items[].source.ref 与 locator。不确定时省略 requirement_ids 字段。',
       evidence_plan_rule: 'evidence_plan.items 的可自动采集证据（dom/api/data/screenshot/file）才能设为 required:true；type=manual 的证据项（或仅靠人工确认的预期项）不要设 required:true，否则 fail/blocked 用例证据完整率会低于 0.95 门禁；machine 预期项必须绑定至少一个 dom/api/data/screenshot/file 类型的 required 证据项。',
+      data_rule: '登录凭据的 fill 步骤 value_ref 必须使用项目已配置的 env 引用（材料中出现的 env:AITEST_USER、env:AITEST_PASSWORD），不得编造 REALWORLD_LOGIN_* 等未声明环境变量名；http_get 的 expect.json_path 只支持对象字段路径（如 articles、articlesCount、tags、article.title），不支持数组 .length，数组长度用 min_length 或断言 articlesCount/tags 字段。',
     },
     data_plan: input.plan.data_plan,
     constraints: designConstraints(batch, input.bundle),
