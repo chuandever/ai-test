@@ -755,6 +755,48 @@ export function validateCasesStatic(
       }
     }
 
+    if (generatedCase) {
+      const hasLoginIntent = steps.some((step) => {
+        const record = step as unknown as Record<string, unknown>;
+        if (record.action === 'login') {
+          return true;
+        }
+        return (
+          record.action === 'fill' &&
+          typeof record.value_ref === 'string' &&
+          record.value_ref.startsWith('env:')
+        );
+      });
+      if (!hasLoginIntent) {
+        const texts = [
+          candidate.title,
+          candidate.description,
+          ...(Array.isArray(candidate.preconditions)
+            ? candidate.preconditions.map((item) =>
+                typeof item?.description === 'string' ? item.description : '',
+              )
+            : []),
+          ...expectedItems.map((item) =>
+            typeof item?.description === 'string' ? item.description : '',
+          ),
+          ...steps.map((step) => {
+            const record = step as unknown as Record<string, unknown>;
+            return typeof record.description === 'string' ? record.description : '';
+          }),
+        ]
+          .filter((text): text is string => typeof text === 'string' && text.length > 0)
+          .join('\n');
+        if (/已登录|登录后|登录成功|登录态|logged[- ]?in/i.test(texts)) {
+          push(
+            errors,
+            `${basePath}.steps`,
+            'case_static_invalid',
+            `用例 ${caseId} 假设了预置登录会话或登录后状态但步骤中没有登录（action: login 或 env 凭据登录表单）；用例之间不共享登录态，请补充登录步骤`,
+          );
+        }
+      }
+    }
+
     const evidencePlan = candidate.evidence_plan;
     if (isRecord(evidencePlan) && Array.isArray(evidencePlan.items)) {
       const evidenceIds = new Set<string>();
