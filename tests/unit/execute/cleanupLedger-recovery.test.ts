@@ -104,6 +104,47 @@ describe('CleanupLedger 中断恢复清理', () => {
     expect(restoreLedger.list()[0]?.status).toBe('restored');
   });
 
+  it('提供清理执行器时重试已记残留条目：成功清零，失败保持残留', async () => {
+    const okLedger = ledgerWith([
+      entry({
+        ledger_id: 'ldg-retry-ok',
+        status: 'residue',
+        residue: true,
+        residue_reason: '之前失败',
+        cleanup: { attempted: true, ok: false, kind: 'cleanup', message: '之前失败' },
+      }),
+    ]);
+    const calls: string[] = [];
+    const ok = await okLedger.cleanupPending((target) => {
+      calls.push(target.ledger_id);
+      return { ok: true, message: '重试成功' };
+    });
+    expect(calls).toEqual(['ldg-retry-ok']);
+    expect(ok).toEqual({ attempted: true, ok: true, residue: [] });
+    expect(okLedger.residue()).toEqual([]);
+    const retried = okLedger.list()[0]!;
+    expect(retried.status).toBe('cleaned');
+    expect(retried.residue).toBe(false);
+    expect(retried.cleanup.ok).toBe(true);
+    expect(retried.residue_reason).toBeUndefined();
+
+    const failLedger = ledgerWith([
+      entry({
+        ledger_id: 'ldg-retry-fail',
+        status: 'residue',
+        residue: true,
+        residue_reason: '之前失败',
+        cleanup: { attempted: true, ok: false, kind: 'cleanup', message: '之前失败' },
+      }),
+    ]);
+    const failed = await failLedger.cleanupPending(() => ({ ok: false, message: '仍失败' }));
+    expect(failed.attempted).toBe(true);
+    expect(failed.ok).toBe(false);
+    expect(failed.residue).toEqual([
+      expect.objectContaining({ ledger_id: 'ldg-retry-fail', reason: '仍失败' }),
+    ]);
+  });
+
   it('没有待清理条目时 attempted=false，并根据已有残留判断 ok', async () => {
     const clean = ledgerWith([
       entry({

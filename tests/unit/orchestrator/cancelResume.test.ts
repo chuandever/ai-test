@@ -142,6 +142,41 @@ function planExecution(project: LoadedProject, driver: FakeWriteDriver) {
   };
 }
 
+function twoStepPlanExecution(project: LoadedProject, driver: FakeWriteDriver) {
+  const steps: WritePlanStep[] = [
+    {
+      id: 'create-1',
+      action: 'seed',
+      capability: 'items.create',
+      input: { name: '新项一' },
+      handle: 'h1',
+    },
+    {
+      id: 'create-2',
+      action: 'seed',
+      capability: 'items.create',
+      input: { name: '新项二' },
+      handle: 'h2',
+    },
+  ];
+  const plan: WritePlan = {
+    id: 'write-plan-tc-write',
+    title: '两步写计划',
+    read_only: false,
+    environment: 'local',
+    scope: 'data',
+    approval_ref: 'ref-1',
+    steps,
+  };
+  return {
+    plan,
+    planFile: 'plans/write-two-step.yaml',
+    capabilities: loadCapabilities(project),
+    driver,
+    environment: project.data.environments[0]!,
+  };
+}
+
 function baseDeps(): OrchestratorDeps {
   return {
     stages: stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] }),
@@ -967,11 +1002,13 @@ describe('orchestrator 写阶段取消与恢复协议', () => {
     const stages = stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] });
     const baseDeliver = stages.deliver!;
     let triggered = false;
+    let deliverCalls = 0;
     const deps: OrchestratorDeps = {
       ...baseDeps(),
       stages: {
         ...stages,
         deliver: async (input) => {
+          deliverCalls += 1;
           const result = await baseDeliver(input);
           if (!triggered) {
             triggered = true;
@@ -1031,6 +1068,158 @@ describe('orchestrator 写阶段取消与恢复协议', () => {
     ]);
     expect(closure.cleanup.residue).toBe(1);
     expect(closure.cancel.mode).toBe('cancel');
+    expect(deliverCalls).toBe(1);
+
+    // 残留未清：resume 保持 BLOCKED，不进入交付
+    const stillBlocked = expectV1(
+      await runTaskResume(
+        { project, taskId },
+        {
+          ...deps,
+          cleanupPendingWrite: () => ({ ok: false, message: '仍失败' }),
+        },
+      ).catch((error) => error),
+    );
+    expect(stillBlocked.code).toBe('BLOCKED');
+    expect(stillBlocked.reasonCode).toBe('blocked_irreversible');
+    expect(deliverCalls).toBe(1);
+    expect(readTaskStatus(project.dir, taskId).doc.state).toBe('BLOCKED');
+    const stillClosure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as { residue: Array<{ ledger_id: string }>; cleanup: { residue: number } };
+    expect(stillClosure.cleanup.residue).toBe(1);
+    expect(stillClosure.residue).toHaveLength(1);
+
+    // 残留清零后 resume 才继续交付并 COMPLETED
+    const resumed = await runTaskResume(
+      { project, taskId },
+      {
+        ...deps,
+        cleanupPendingWrite: () => ({ ok: true, message: 'cleaned' }),
+      },
+    );
+    expect(resumed.state).toBe('COMPLETED');
+    expect(deliverCalls).toBe(2);
+    const completedDoc = readTaskStatus(project.dir, taskId).doc;
+    expect(completedDoc.state).toBe('COMPLETED');
+    expect(completedDoc.cleanup?.residue).toBe(0);
+    const resumedClosure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as {
+      residue: unknown[];
+      cleanup: { residue: number };
+      cancel: { mode: string };
+      resume: { final_state: string; completed_before: number; remaining_cases: string[] };
+    };
+    expect(resumedClosure.residue).toEqual([]);
+    expect(resumedClosure.cleanup.residue).toBe(0);
+    expect(resumedClosure.cancel.mode).toBe('cancel');
+    expect(resumedClosure.resume).toMatchObject({ final_state: 'COMPLETED' });
+  });
+
+  it('EXECUTING 残留阻塞后 resume：未清残留保持 BLOCKED 不发新写，清零后再 resume 才完成', async () => {
+    const project = writableProject();
+    const taskId = 'task-executing-residue-resume';
+    await prepareWriteTask(project, taskId);
+    const { paths } = readTaskWithPaths(project.dir, taskId);
+    let cancelWritten = false;
+    let requestCount = 0;
+    const failingDriver = memoryDriver({
+      failCleanup: true,
+      onRequest: () => {
+        requestCount += 1;
+        if (!cancelWritten) {
+          cancelWritten = true;
+          writeCancelRequest(paths.dir, {
+            taskId,
+            mode: 'resumable',
+            reason: '写后取消且清理失败',
+          });
+        }
+      },
+    });
+    let writeCalls = 0;
+    const writePlanFor = () => {
+      writeCalls += 1;
+      return twoStepPlanExecution(project, failingDriver);
+    };
+    const stopped = expectV1(
+      await runTaskResume(
+        { project, taskId },
+        { ...baseDeps(), writePlanFor },
+      ).catch((error) => error),
+    );
+    expect(stopped.code).toBe('BLOCKED');
+    expect(stopped.reasonCode).toBe('blocked_irreversible');
+    expect(writeCalls).toBe(1);
+    expect(requestCount).toBeGreaterThan(0);
+    const requestsAfterStop = requestCount;
+    const checkpointAfter = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'checkpoint.json'), 'utf8'),
+    ) as { executed_cases: Array<{ case_id: string }> };
+    expect(checkpointAfter.executed_cases).toEqual([]);
+    const ledgerAfter = JSON.parse(fs.readFileSync(paths.cleanupLedger, 'utf8')) as {
+      residue: Array<{ ledger_id: string }>;
+    };
+    expect(ledgerAfter.residue.length).toBeGreaterThan(0);
+
+    // 清理失败：保持 BLOCKED，不调用 writePlanFor / 不发新写请求
+    const still = expectV1(
+      await runTaskResume(
+        { project, taskId },
+        {
+          ...baseDeps(),
+          cleanupPendingWrite: () => ({ ok: false, message: '仍失败' }),
+          writePlanFor,
+        },
+      ).catch((error) => error),
+    );
+    expect(still.code).toBe('BLOCKED');
+    expect(still.reasonCode).toBe('blocked_irreversible');
+    expect(writeCalls).toBe(1);
+    expect(requestCount).toBe(requestsAfterStop);
+    const stillDoc = readTaskStatus(project.dir, taskId).doc;
+    expect(stillDoc.state).toBe('BLOCKED');
+    expect(stillDoc.checkpoint?.last_safe_state).toBe('EXECUTING');
+    const stillClosure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as { residue: Array<{ ledger_id: string }>; cleanup: { residue: number } };
+    expect(stillClosure.cleanup.residue).toBeGreaterThan(0);
+    expect(stillClosure.residue.length).toBeGreaterThan(0);
+
+    // 清理成功：残留清零后才重跑剩余用例并完成
+    let resumedDriverRequests = 0;
+    const resumedDriver = memoryDriver({ onRequest: () => { resumedDriverRequests += 1; } });
+    const resumed = await runTaskResume(
+      { project, taskId },
+      {
+        ...baseDeps(),
+        cleanupPendingWrite: () => ({ ok: true, message: 'cleaned' }),
+        writePlanFor: () => {
+          writeCalls += 1;
+          return twoStepPlanExecution(project, resumedDriver);
+        },
+      },
+    );
+    expect(resumed.state).toBe('COMPLETED');
+    expect(writeCalls).toBe(2);
+    expect(resumedDriverRequests).toBeGreaterThan(0);
+    const completedDoc = readTaskStatus(project.dir, taskId).doc;
+    expect(completedDoc.state).toBe('COMPLETED');
+    expect(completedDoc.cleanup?.residue).toBe(0);
+    const closure = JSON.parse(
+      fs.readFileSync(path.join(paths.dir, 'write-closure.json'), 'utf8'),
+    ) as {
+      cases: Array<{ completed: boolean }>;
+      residue: unknown[];
+      cleanup: { residue: number };
+      resume: { final_state: string };
+    };
+    expect(closure.residue).toEqual([]);
+    expect(closure.cleanup.residue).toBe(0);
+    expect(closure.cases.some((item) => item.completed === false)).toBe(true);
+    expect(closure.cases.some((item) => item.completed === true)).toBe(true);
+    expect(closure.resume.final_state).toBe('COMPLETED');
   });
 
   it('只读任务空闲取消：不落空账本与 cleanup，并清除遗留取消请求文件', async () => {

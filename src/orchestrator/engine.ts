@@ -1656,12 +1656,70 @@ async function settlePendingWrites(
   context: RunContext,
 ): Promise<{ ok: boolean; residue: CleanupResidue[] }> {
   const ledger = CleanupLedger.load(context.paths.cleanupLedger);
-  if (!ledger || ledger.pendingEntries().length === 0) {
+  if (!ledger) {
+    return { ok: true, residue: [] };
+  }
+  if (ledger.pendingEntries().length === 0 && ledger.residue().length === 0) {
     return { ok: true, residue: [] };
   }
   const recovered = await ledger.cleanupPending(context.deps.cleanupPendingWrite);
   ledger.save(context.paths.cleanupLedger);
   return { ok: recovered.ok, residue: recovered.residue };
+}
+
+function blockOnResidue(
+  context: RunContext,
+  residue: readonly CleanupResidue[],
+  options: { reasonPrefix?: string; stage?: StageName } = {},
+): never {
+  const reason = `${options.reasonPrefix ?? '写清理存在残留'}：${
+    residue.map((item) => item.reason).join('；') || '清理未完成'
+  }`;
+  if (context.doc.state !== 'BLOCKED') {
+    assertTransition(context.doc.state, 'BLOCKED');
+  }
+  context.doc.state = 'BLOCKED';
+  context.doc.blockers.push(
+    normalizeBlocker({
+      code: 'blocked:irreversible',
+      category: 'irreversible',
+      reason_code: 'blocked_irreversible',
+      message: reason,
+    }),
+  );
+  context.doc.status_reason = reason;
+  if (options.stage) {
+    finishStage(context, options.stage, 'blocked');
+  }
+  refreshWriteEvidence(context, { state: 'BLOCKED' });
+  context.doc.updated_at = stamp(context);
+  saveTaskDocument(context.projectDir, context.doc);
+  throw new V1Error('BLOCKED', reason, {
+    reasonCode: 'blocked_irreversible',
+    details: { residue: [...residue] },
+  });
+}
+
+/** 执行写/判定/交付前复核账本：重试待清理与已记残留条目，仍有残留则保持 BLOCKED 不继续。 */
+async function enforceResidueFree(
+  context: RunContext,
+  options: { reasonPrefix?: string; stage?: StageName } = {},
+): Promise<void> {
+  const ledger = CleanupLedger.load(context.paths.cleanupLedger);
+  if (!ledger) {
+    return;
+  }
+  if (ledger.pendingEntries().length === 0 && ledger.residue().length === 0) {
+    return;
+  }
+  const settled = await settlePendingWrites(context);
+  const residue =
+    settled.residue.length > 0
+      ? settled.residue
+      : (CleanupLedger.load(context.paths.cleanupLedger)?.residue() ?? []);
+  if (!settled.ok || residue.length > 0) {
+    blockOnResidue(context, residue, options);
+  }
 }
 
 function currentWriteCases(context: RunContext): TestCaseV1[] {
@@ -1781,30 +1839,17 @@ async function runExecuteStage(context: RunContext): Promise<TaskRunOutcome | un
     }
   }
   const pendingLedger = CleanupLedger.load(context.paths.cleanupLedger);
-  if (pendingLedger && pendingLedger.pendingEntries().length > 0) {
-    const recovered = await pendingLedger.cleanupPending(context.deps.cleanupPendingWrite);
-    pendingLedger.save(context.paths.cleanupLedger);
+  if (
+    pendingLedger &&
+    (pendingLedger.pendingEntries().length > 0 || pendingLedger.residue().length > 0)
+  ) {
+    const recovered = await settlePendingWrites(context);
     writeTaskCheckpoint(context, 'EXECUTING', {
       executedCases: priorRaw,
       writeLedgerCursor: currentLedgerCursor(context),
     });
-    if (!recovered.ok) {
-      const reason = `恢复前写清理存在残留：${recovered.residue.map((item) => item.reason).join('；')}`;
-      const blocker = normalizeBlocker({
-        code: 'blocked:irreversible',
-        category: 'irreversible',
-        reason_code: 'blocked_irreversible',
-        message: reason,
-      });
-      context.doc.blockers.push(blocker);
-      refreshWriteEvidence(context, { state: 'BLOCKED' });
-      blockFromError(
-        context,
-        new V1Error('BLOCKED', reason, {
-          reasonCode: 'blocked_irreversible',
-          details: { residue: recovered.residue },
-        }),
-      );
+    if (!recovered.ok || recovered.residue.length > 0) {
+      blockOnResidue(context, recovered.residue, { reasonPrefix: '恢复前写清理存在残留' });
     }
   }
   if (remaining.length === 0) {
@@ -2035,6 +2080,7 @@ async function runExecuteStage(context: RunContext): Promise<TaskRunOutcome | un
 }
 
 async function runJudgeStage(context: RunContext): Promise<void> {
+  await enforceResidueFree(context, { reasonPrefix: '判定前写清理存在残留', stage: 'judge' });
   requirePlan(context);
   const cases = context.cases ?? loadTaskCases(context).cases;
   const records = context.records ?? loadExecutedRecords(context);
@@ -2126,6 +2172,7 @@ async function runDeliverStage(context: RunContext): Promise<TaskRunOutcome | un
   if (context.doc.state !== 'DELIVERING') {
     setState(context, 'DELIVERING');
   }
+  await enforceResidueFree(context, { reasonPrefix: '交付前写清理存在残留', stage: 'deliver' });
   startStage(context, 'deliver');
   saveTaskDocument(context.projectDir, context.doc);
   const handler =
@@ -2198,6 +2245,7 @@ async function runDeliverStage(context: RunContext): Promise<TaskRunOutcome | un
   if (deliverCancelled) {
     return deliverCancelled;
   }
+  await enforceResidueFree(context, { reasonPrefix: '交付收尾写清理存在残留', stage: 'deliver' });
   finishStage(
     context,
     'deliver',
@@ -2564,6 +2612,10 @@ async function runDeliverStageOnly(context: RunContext): Promise<TaskRunOutcome>
   if (beforeDeliver) {
     return beforeDeliver;
   }
+  await enforceResidueFree(context, {
+    reasonPrefix: '交付前写清理存在残留',
+    stage: 'deliver',
+  });
   const delivered = await runDeliverStage(context);
   if (delivered) {
     return delivered;

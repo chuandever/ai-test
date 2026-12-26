@@ -619,7 +619,7 @@ export class CleanupLedger {
   }
 
   /**
-   * 对尚未清理的写入执行清理/恢复：提供 handler 时逐条调用，否则如实记为残留。
+   * 对尚未清理或已记残留的写入执行清理/恢复：提供 handler 时逐条重试，否则如实保留残留。
    * attempted 仅表示本次恢复动作是否真正尝试处理了待清理条目。
    */
   async cleanupPending(
@@ -628,16 +628,18 @@ export class CleanupLedger {
       | LedgerCleanupResult,
   ): Promise<{ attempted: boolean; ok: boolean; residue: CleanupResidue[] }> {
     const pending = this.pendingEntries();
-    if (pending.length === 0) {
+    const existingResidue = this.records.filter((entry) => entry.residue);
+    const candidates = [...pending, ...existingResidue];
+    if (candidates.length === 0) {
       return { attempted: false, ok: this.residue().length === 0, residue: this.residue() };
     }
     if (!handler) {
       for (const entry of pending) {
         this.markResidueEntry(entry.ledger_id, '清理未执行：缺少清理执行上下文');
       }
-      return { attempted: false, ok: false, residue: this.residue() };
+      return { attempted: false, ok: this.residue().length === 0, residue: this.residue() };
     }
-    for (const entry of pending) {
+    for (const entry of candidates) {
       let outcome: LedgerCleanupResult;
       try {
         outcome = await handler(structuredClone(entry));
