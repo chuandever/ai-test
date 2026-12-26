@@ -288,7 +288,7 @@ function buildInputs(
     inputs[name] = value;
   }
   for (const name of Object.keys(raw)) {
-    if (!(name in capability.inputs)) {
+    if (!Object.hasOwn(capability.inputs, name)) {
       throw configError(`能力 ${capability.id} 未声明输入：${name}`, '检查计划中的 input 字段是否拼写正确。');
     }
   }
@@ -607,7 +607,7 @@ export class ApplyRunner {
 
     const workScope = this.scoped({ input });
     let before: { value: unknown; body: unknown; sensitive?: boolean } | undefined;
-    if (!step.expect_rejection && capability.before) {
+    if (capability.before) {
       const outcome = await evaluateCheck(
         capability.before,
         this.options.driver,
@@ -1360,8 +1360,19 @@ export class ApplyRunner {
     }
   }
 
+  private cleanupPhaseHandles(): Set<string> {
+    const covered = new Set<string>();
+    for (const step of this.options.plan.cleanup_steps ?? []) {
+      if (step.action === 'cleanup' && step.handle) {
+        covered.add(step.handle);
+      }
+    }
+    return covered;
+  }
+
   private async teardownAll(): Promise<void> {
-    const pending = [...this.openHandles].reverse();
+    const covered = this.cleanupPhaseHandles();
+    const pending = [...this.openHandles].reverse().filter((name) => !covered.has(name));
     for (const name of pending) {
       const handle = this.handles.get(name);
       if (!handle) {

@@ -1081,7 +1081,26 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
   it('写计划工厂拿到运行上下文并返回编译失败时按原因码生成预检阻塞', async () => {
     const project = writableProject();
     const contexts: Array<Record<string, unknown>> = [];
-    const cases: Array<{ reasonCode: string; message: string; expectedCode: string; expectedReason: string }> = [
+    const approval = {
+      schema: 'aitest/write-approval@1' as const,
+      task_id: 'task-compile-0',
+      capability_ids: ['items.create'],
+      scopes: ['data'],
+      environment: 'demo-test',
+      approval_ref: 'ref-1',
+      approved_by: 'tester',
+      approved_at: '2026-12-26T10:00:00.000Z',
+      irreversible: false,
+      write_policy_hash: 'hash',
+    };
+    const environment = project.data.environments[0]!;
+    const cases: Array<{
+      reasonCode: 'case_static_invalid' | 'capability_missing' | 'out_of_phase_write' | 'write_approval_required';
+      details?: Record<string, unknown>;
+      message: string;
+      expectedCode: string;
+      expectedReason: string;
+    }> = [
       {
         reasonCode: 'case_static_invalid',
         message: '步骤缺少 handle',
@@ -1089,10 +1108,17 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
         expectedReason: 'case_static_invalid',
       },
       {
-        reasonCode: 'capability_missing:items.create',
+        reasonCode: 'capability_missing',
+        details: { capability: 'items.create' },
         message: '能力不可用',
         expectedCode: 'CAPABILITY_MISSING',
         expectedReason: 'capability_missing:items.create',
+      },
+      {
+        reasonCode: 'capability_missing',
+        message: '能力不可用（未附带能力标识）',
+        expectedCode: 'CAPABILITY_MISSING',
+        expectedReason: 'capability_missing',
       },
       {
         reasonCode: 'out_of_phase_write',
@@ -1106,12 +1132,6 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
         expectedCode: 'WRITE_APPROVAL_REQUIRED',
         expectedReason: 'write_approval_required',
       },
-      {
-        reasonCode: '',
-        message: '',
-        expectedCode: 'BLOCKED',
-        expectedReason: 'case_static_invalid',
-      },
     ];
     for (const [index, item] of cases.entries()) {
       const result = await executeTask({
@@ -1120,9 +1140,16 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
         cases: [{ definition: writeCase(`tc-${index}`), caseFile: 'cases/tc.yaml' }],
         mode: 'full',
         now: FIXED_NOW,
+        approval,
+        environment,
         writePlanFor: (_definition, caseIndex, context) => {
           contexts.push({ caseIndex, ...context });
-          return { ok: false, reasonCode: item.reasonCode, message: item.message };
+          return {
+            ok: false as const,
+            reasonCode: item.reasonCode,
+            message: item.message,
+            ...(item.details ? { details: item.details } : {}),
+          };
         },
       });
       const executed = result.cases[0]!;
@@ -1139,6 +1166,8 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
       caseIndex: 0,
       runId: expect.any(String),
       project,
+      approval,
+      environment,
     });
     expect(contexts[0]?.definition).toBeDefined();
     expect(contexts[0]?.audit).toBeDefined();
@@ -1179,6 +1208,53 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
     });
     expect(throwing.status).toBe('completed');
     expect(throwing.cases[0]?.run.status).toBe('passed');
+  });
+
+  it('写预算跳过与写锁占用路径都释放写会话', async () => {
+    const project = writableProject();
+    const driver = new FakeWriteDriver(memoryHandler({ items: new Map() }));
+    let budgetDisposed = 0;
+    const budgetResult = await executeTask({
+      taskId: 'task-dispose-budget',
+      project,
+      cases: [{ definition: writeCase('tc-db'), caseFile: 'cases/tc.yaml' }],
+      mode: 'full',
+      budget: new TaskBudget({ limits: { max_writes: 0 }, now: () => 0 }),
+      now: FIXED_NOW,
+      writePlanFor: () => ({
+        ...planExecution(project, driver),
+        dispose: () => {
+          budgetDisposed += 1;
+        },
+      }),
+    });
+    expect(budgetResult.status).toBe('blocked');
+    expect(budgetDisposed).toBe(1);
+
+    const lockProject = writableProject();
+    const lockDir = path.join(lockProject.dir, 'knowledge', 'state');
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(lockDir, 'write.lock'),
+      JSON.stringify({ pid: process.pid, run_id: 'other-run', at: new Date().toISOString() }),
+      'utf8',
+    );
+    let lockDisposed = 0;
+    const lockResult = await executeTask({
+      taskId: 'task-dispose-lock',
+      project: lockProject,
+      cases: [{ definition: writeCase('tc-dl'), caseFile: 'cases/tc.yaml' }],
+      mode: 'full',
+      now: FIXED_NOW,
+      writePlanFor: () => ({
+        ...planExecution(lockProject, new FakeWriteDriver(memoryHandler({ items: new Map() }))),
+        dispose: () => {
+          lockDisposed += 1;
+        },
+      }),
+    });
+    expect(lockDisposed).toBe(1);
+    expect(lockResult.cases[0]?.run.status).toBe('blocked');
   });
 
   it('shouldCancel 透传到写计划执行器并在步骤边界返回 blocked:tool', async () => {

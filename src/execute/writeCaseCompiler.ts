@@ -17,6 +17,41 @@ export interface WriteCaseCompileError {
   path: string;
   code: string;
   message: string;
+  /** 能力相关错误关联的能力 ID；供编排层映射为 capability_missing:<id>。 */
+  capability?: string;
+}
+
+export interface WriteCaseCompileOutcomeFailure {
+  ok: false;
+  reasonCode: 'case_static_invalid' | 'capability_missing' | 'out_of_phase_write' | 'write_approval_required';
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+/** 把编译器错误清单收敛为编排层预检阻塞描述；能力类错误统一映射为 capability_missing。 */
+export function compileFailureToOutcome(
+  errors: WriteCaseCompileError[],
+): WriteCaseCompileOutcomeFailure {
+  const capabilityError = errors.find(
+    (error) => error.code === 'case_capability_unknown' || error.code.startsWith('capability_missing:'),
+  );
+  if (capabilityError) {
+    const fromCode = capabilityError.code.startsWith('capability_missing:')
+      ? capabilityError.code.slice('capability_missing:'.length)
+      : undefined;
+    const capability = capabilityError.capability ?? (fromCode && fromCode.length > 0 ? fromCode : undefined);
+    return {
+      ok: false,
+      reasonCode: 'capability_missing',
+      message: capabilityError.message,
+      ...(capability ? { details: { capability } } : {}),
+    };
+  }
+  return {
+    ok: false,
+    reasonCode: 'case_static_invalid',
+    message: errors.map((error) => `${error.path}: ${error.message}`).join('；') || '写用例编译失败',
+  };
 }
 
 export interface WriteCaseCapabilityHash {
@@ -73,7 +108,11 @@ export interface CompileWriteCaseInput {
 const HANDLE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_HANDLES = new Set(['input', 'result', 'before', 'run', 'env', 'project']);
 const TEMPLATE_PATTERN = /\$\{([^}]+)\}/g;
-const ALLOWED_TEMPLATE_ROOTS = new Set(['run', 'env', 'project']);
+const ALLOWED_SCOPE_FIELDS: Record<string, ReadonlySet<string>> = {
+  run: new Set(['id', 'short']),
+  env: new Set(['id', 'base_url']),
+  project: new Set(['id', 'name']),
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -83,8 +122,14 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-function pushError(errors: WriteCaseCompileError[], path: string, code: string, message: string): void {
-  errors.push({ path, code, message });
+function pushError(
+  errors: WriteCaseCompileError[],
+  path: string,
+  code: string,
+  message: string,
+  capability?: string,
+): void {
+  errors.push({ path, code, message, ...(capability ? { capability } : {}) });
 }
 
 function templateExpressions(value: unknown, out: string[] = []): string[] {
@@ -121,10 +166,27 @@ function validateTemplates(
     return;
   }
   for (const expression of templateExpressions(value)) {
-    const root = expression.split('.')[0]?.trim() ?? '';
-    if (!ALLOWED_TEMPLATE_ROOTS.has(root) && !allowedHandles.has(root)) {
-      pushError(errors, path, 'case_static_invalid', `模板变量引用了未声明句柄或未知作用域：\${${expression}}`);
+    const segments = expression.split('.');
+    const root = segments[0]?.trim() ?? '';
+    const fieldPath = segments.slice(1).join('.');
+    if (Object.hasOwn(ALLOWED_SCOPE_FIELDS, root)) {
+      if (!ALLOWED_SCOPE_FIELDS[root]?.has(fieldPath)) {
+        pushError(
+          errors,
+          path,
+          'case_static_invalid',
+          `模板变量不在允许字段内：\${${expression}}`,
+        );
+      }
+      continue;
     }
+    if (allowedHandles.has(root)) {
+      if (!fieldPath) {
+        pushError(errors, path, 'case_static_invalid', `句柄模板必须包含字段路径：\${${expression}}`);
+      }
+      continue;
+    }
+    pushError(errors, path, 'case_static_invalid', `模板变量引用了未声明句柄或未知作用域：\${${expression}}`);
   }
 }
 
@@ -171,7 +233,7 @@ function validateCapabilityInput(
   }
   const input = isRecord(rawInput) ? rawInput : {};
   for (const name of Object.keys(input)) {
-    if (!(name in capability.inputs)) {
+    if (!Object.hasOwn(capability.inputs, name)) {
       pushError(errors, `${path}.${name}`, 'case_static_invalid', `能力 ${capability.id} 未声明输入：${name}`);
     }
   }
@@ -194,12 +256,18 @@ function resolveCapability(
 ): CapabilitySpec | undefined {
   const capability = loaded.capabilities.get(capabilityId);
   if (!capability) {
-    pushError(errors, path, 'case_capability_unknown', `引用了未登记能力：${capabilityId}`);
+    pushError(errors, path, 'case_capability_unknown', `引用了未登记能力：${capabilityId}`, capabilityId);
     return undefined;
   }
   const problems = capabilityProblems(capability);
   if (problems.length > 0) {
-    pushError(errors, path, `capability_missing:${capabilityId}`, `能力定义不可用：${capabilityId}：${problems.join('；')}`);
+    pushError(
+      errors,
+      path,
+      `capability_missing:${capabilityId}`,
+      `能力定义不可用：${capabilityId}：${problems.join('；')}`,
+      capabilityId,
+    );
     return undefined;
   }
   return capability;

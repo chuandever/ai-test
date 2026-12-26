@@ -775,4 +775,201 @@ describe('写计划独立清理阶段', () => {
       expect(result.blockers[0]?.message ?? '').toMatch(item.match);
     }
   });
+
+  it('restore 能力 + expect_rejection 意外 2xx：先采集原值，清理恢复原值且无残留', async () => {
+    const { handler, items } = memoryHandler();
+    const driver = new FakeWriteDriver(handler);
+    const result = await run(
+      plan(
+        [
+          { id: 's1', action: 'seed', capability: 'items.create', handle: 'item', input: { name: 'orig' } },
+          {
+            id: 's2',
+            action: 'seed',
+            capability: 'items.update',
+            handle: 'item_edit',
+            input: { id: '${item.id}', name: 'hacked' },
+            expect_rejection: { status: [403], body_contains: 'forbidden' },
+          },
+        ],
+        {
+          cleanup_steps: [
+            { id: 'c1', action: 'cleanup', handle: 'item_edit' },
+            {
+              id: 'q1',
+              action: 'query',
+              capability: 'items.get',
+              input: { id: '${item.id}' },
+              expect: { json_path: 'name', equals: 'orig' },
+            },
+            { id: 'c2', action: 'cleanup', handle: 'item' },
+          ],
+        },
+      ),
+      driver,
+    );
+    expect(result.status).toBe('failed');
+    expect(result.steps.map((step) => `${step.id}:${step.status}`)).toEqual([
+      's1:passed',
+      's2:failed',
+      'c1:passed',
+      'q1:passed',
+      'c2:passed',
+    ]);
+    expect(result.steps[1]?.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+    expect(result.write?.actions[1]?.cleanup_context?.before?.value).toBe('orig');
+    expect(result.write?.cleanup.records[0]).toMatchObject({
+      handle: 'item_edit',
+      kind: 'restore',
+      ok: true,
+      readback: { passed: true },
+    });
+    expect(result.write?.cleanup.residue).toEqual([]);
+    expect(items.size).toBe(0);
+    expect(result.write?.post_cleanup_readback).toHaveLength(1);
+    expect(JSON.stringify(result.write?.post_cleanup_readback?.[0]?.readback)).toContain('orig');
+  });
+
+  it('清理阶段显式清理失败后 teardownAll 不重复清理同一句柄', async () => {
+    const items = new Map<number, Item>();
+    let deletes = 0;
+    const driver = new FakeWriteDriver((request) => {
+      if (request.method === 'POST') {
+        const item = { id: 1, name: 'one', tags: [] };
+        items.set(1, item);
+        return { status: 201, body: item };
+      }
+      if (request.method === 'GET') {
+        return { status: 200, body: { count: items.size } };
+      }
+      if (request.method === 'DELETE') {
+        deletes += 1;
+        if (deletes === 1) {
+          return { status: 500, body: { error: 'transient' } };
+        }
+        items.delete(1);
+        return { status: 204, body: '' };
+      }
+      return { status: 404, body: {} };
+    });
+    const result = await run(
+      plan(
+        [{ id: 's1', action: 'seed', capability: 'items.create', handle: 'item', input: { name: 'one' } }],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'item' }] },
+      ),
+      driver,
+    );
+    expect(deletes).toBe(1);
+    expect(result.status).toBe('blocked');
+    expect(result.steps[1]?.status).toBe('blocked');
+    expect(result.write?.cleanup.records).toHaveLength(1);
+    expect(result.write?.cleanup.residue).toHaveLength(1);
+    expect(items.has(1)).toBe(true);
+    expect(result.blockers.some((blocker) => blocker.code === 'cleanup')).toBe(true);
+  });
+
+  it('expect_rejection 的 body_contains 对 UTF-8 原始响应体做大小写敏感子串匹配', async () => {
+    const jsonCased = new FakeWriteDriver((request) => {
+      if (request.method === 'POST') {
+        return { status: 400, body: { Title: 'is required' } };
+      }
+      return { status: 200, body: { count: 0 } };
+    });
+    const mismatch = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.create',
+            handle: 'rejected',
+            input: { name: 'bad' },
+            expect_rejection: { status: [400], body_contains: 'title' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'rejected' }] },
+      ),
+      jsonCased,
+    );
+    expect(mismatch.status).toBe('failed');
+    expect(mismatch.steps[0]?.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+
+    const rawText = new FakeWriteDriver((request) => {
+      if (request.method === 'POST') {
+        return { status: 400, body: 'TITLE is required' };
+      }
+      return { status: 200, body: { count: 0 } };
+    });
+    const rawMismatch = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.create',
+            handle: 'rejected',
+            input: { name: 'bad' },
+            expect_rejection: { status: [400], body_contains: 'title' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'rejected' }] },
+      ),
+      rawText,
+    );
+    expect(rawMismatch.status).toBe('failed');
+    expect(rawMismatch.steps[0]?.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+
+    const rawMatched = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.create',
+            handle: 'rejected',
+            input: { name: 'bad' },
+            expect_rejection: { status: [400], body_contains: 'TITLE is required' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'rejected' }] },
+      ),
+      rawText,
+    );
+    expect(rawMatched.status).toBe('passed');
+  });
+
+  it('主步骤通过且清理全部成功但清理回读断言失败：产品 fail 且无残留', async () => {
+    const { handler, items } = memoryHandler();
+    const driver = new FakeWriteDriver(handler);
+    const result = await run(
+      plan(
+        [{ id: 's1', action: 'seed', capability: 'items.create', handle: 'item', input: { name: 'one' } }],
+        {
+          cleanup_steps: [
+            { id: 'c1', action: 'cleanup', handle: 'item' },
+            {
+              id: 'q1',
+              action: 'query',
+              capability: 'items.list',
+              input: { tag: 'e2e' },
+              expect: { json_path: 'count', equals: 99 },
+            },
+          ],
+        },
+      ),
+      driver,
+    );
+    expect(result.status).toBe('failed');
+    expect(result.steps.map((step) => `${step.id}:${step.status}`)).toEqual([
+      's1:passed',
+      'c1:passed',
+      'q1:failed',
+    ]);
+    expect(result.write?.cleanup.records[0]?.ok).toBe(true);
+    expect(result.write?.cleanup.residue).toEqual([]);
+    expect(items.size).toBe(0);
+    expect(result.write?.post_cleanup_readback).toHaveLength(1);
+    expect(result.write?.post_cleanup_readback?.[0]).toMatchObject({ step_id: 'q1', result: 'failed' });
+    expect(result.blockers).toEqual([]);
+  });
 });

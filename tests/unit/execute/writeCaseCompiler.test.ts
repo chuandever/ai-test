@@ -6,6 +6,7 @@ import { parseCaseDefinition } from '../../../src/core/caseRunner.js';
 import { caseDefinitionHash } from '../../../src/core/caseWorkflow.js';
 import { sha256File } from '../../../src/core/fsx.js';
 import {
+  compileFailureToOutcome,
   compileWriteCase,
   type WriteCaseDefinitionInput,
 } from '../../../src/execute/writeCaseCompiler.js';
@@ -403,6 +404,27 @@ describe('写用例编译器', () => {
     };
     expect(errorText(compile(unknownRoot, project))).toContain('未声明句柄或未知作用域');
 
+    const invalidScopeField = baseDefinition();
+    invalidScopeField.steps[1] = {
+      ...invalidScopeField.steps[1]!,
+      input: { id: '${env.unknown}' },
+    };
+    expect(errorText(compile(invalidScopeField, project))).toContain('模板变量不在允许字段内');
+
+    const validScopeFields = baseDefinition();
+    validScopeFields.steps[1] = {
+      ...validScopeFields.steps[1]!,
+      input: { id: '${env.base_url}/${project.id}/${project.name}/${run.id}/${item.id}' },
+    };
+    expect(compile(validScopeFields, project).ok).toBe(true);
+
+    const bareHandle = baseDefinition();
+    bareHandle.steps[1] = {
+      ...bareHandle.steps[1]!,
+      input: { id: '${item}' },
+    };
+    expect(errorText(compile(bareHandle, project))).toContain('句柄模板必须包含字段路径');
+
     const forwardRef = baseDefinition();
     forwardRef.steps[1] = {
       id: 's2',
@@ -458,14 +480,49 @@ describe('写用例编译器', () => {
     const unknownCapability = baseDefinition();
     unknownCapability.steps[0] = { ...unknownCapability.steps[0]!, capability: 'items.nope' };
     expect(errorText(compile(unknownCapability, project))).toContain('case_capability_unknown');
+    const unknownOutcome = compile(unknownCapability, project);
+    expect(unknownOutcome.ok).toBe(false);
+    if (!unknownOutcome.ok) {
+      expect(compileFailureToOutcome(unknownOutcome.errors)).toMatchObject({
+        ok: false,
+        reasonCode: 'capability_missing',
+        details: { capability: 'items.nope' },
+      });
+    }
 
     const brokenCapability = baseDefinition();
     brokenCapability.steps[0] = { ...brokenCapability.steps[0]!, capability: 'items.badwrite' };
     expect(errorText(compile(brokenCapability, project))).toContain('capability_missing:items.badwrite');
+    const brokenOutcome = compile(brokenCapability, project);
+    if (!brokenOutcome.ok) {
+      expect(compileFailureToOutcome(brokenOutcome.errors)).toMatchObject({
+        reasonCode: 'capability_missing',
+        details: { capability: 'items.badwrite' },
+      });
+    }
+
+    const missingHandle = baseDefinition();
+    delete (missingHandle.steps[0] as Record<string, unknown>).handle;
+    const staticOutcome = compile(missingHandle, project);
+    if (!staticOutcome.ok) {
+      expect(compileFailureToOutcome(staticOutcome.errors)).toMatchObject({
+        reasonCode: 'case_static_invalid',
+      });
+      expect(compileFailureToOutcome([]).message).toBe('写用例编译失败');
+    }
 
     const unknownInput = baseDefinition();
     unknownInput.steps[0] = { ...unknownInput.steps[0]!, input: { name: 'x', extra: 1 } };
     expect(errorText(compile(unknownInput, project))).toContain('未声明输入：extra');
+
+    const prototypeKey = baseDefinition();
+    prototypeKey.steps[0] = {
+      ...prototypeKey.steps[0]!,
+      input: { name: 'x', constructor: 'y', toString: 'z' },
+    };
+    const prototypeErrors = errorText(compile(prototypeKey, project));
+    expect(prototypeErrors).toContain('未声明输入：constructor');
+    expect(prototypeErrors).toContain('未声明输入：toString');
 
     const missingInput = baseDefinition();
     missingInput.steps[0] = { ...missingInput.steps[0]!, input: {} };
@@ -673,17 +730,26 @@ describe('写用例编译器', () => {
 
   it('旧用例解析与 case_hash 不受能力步骤解析影响，写步骤字段变化会改变哈希', () => {
     const legacyRaw = {
-      schema: 'aitest/case@1',
-      id: 'legacy-case',
+      id: 'golden-legacy',
       title: '旧用例',
-      steps: [{ id: 's1', action: 'goto', path: '/app' }],
+      description: '旧格式',
+      read_only: true,
+      requirement_ids: ['R-1'],
+      expected_items: [
+        { id: 'ei-1', description: '可见', criterion: 'machine', step_ids: ['s1'] },
+      ],
+      steps: [
+        { id: 's1', action: 'goto', path: '/login' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+      ],
     };
     const legacy = parseCaseDefinition(legacyRaw);
     expect(legacy.errors).toEqual([]);
     expect(legacy.definition?.steps[0]).not.toHaveProperty('capability');
     expect(legacy.definition?.steps[0]).not.toHaveProperty('expect_rejection');
-    const legacyHash = caseDefinitionHash(legacy.definition!);
-    expect(legacyHash).toBe(caseDefinitionHash(parseCaseDefinition(legacyRaw).definition!));
+    expect(caseDefinitionHash(legacy.definition!)).toBe(
+      '3c2adcbaf78b63585de2c884648a089eebaf857f6714a3ea8bff558a2a06d13a',
+    );
 
     const writeRaw = {
       schema: 'aitest/case@1',

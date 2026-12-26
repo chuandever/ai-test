@@ -10,7 +10,7 @@ import { acquireWriteLock } from '../core/lock.js';
 import { writeRunArtifacts } from '../core/report.js';
 import { environmentMeta, versionMeta } from '../core/runMeta.js';
 import { shortHash8 } from '../contracts/loader.js';
-import type { EvidenceType, TestCaseV1 } from '../contracts/types.js';
+import type { EvidenceType, TestCaseV1, WriteApproval } from '../contracts/types.js';
 import type {
   Blocker,
   BlockedCategory,
@@ -103,6 +103,10 @@ export interface WritePlanForContext {
   evidenceDir: string;
   audit: AuditLog;
   project: LoadedProject;
+  /** 生效写审批（由编排层在 G5 校验通过后注入；编译期用于 capability_hashes/approval_ref 交叉核对）。 */
+  approval?: WriteApproval;
+  /** 生效项目执行环境（由编排层按输入与项目环境解析后注入）。 */
+  environment?: EnvironmentSpec;
 }
 
 export type WritePlanOutcome = WritePlanExecution | WritePlanCompileOutcomeFailure | undefined;
@@ -110,10 +114,12 @@ export type WritePlanOutcome = WritePlanExecution | WritePlanCompileOutcomeFailu
 /** 编译失败时的预检阻塞描述，由写计划工厂返回，不抛出异常。 */
 export interface WritePlanCompileOutcomeFailure {
   ok: false;
-  reasonCode: 'case_static_invalid' | 'capability_missing' | 'out_of_phase_write' | 'write_approval_required' | string;
+  reasonCode: 'case_static_invalid' | 'capability_missing' | 'out_of_phase_write' | 'write_approval_required';
   message: string;
   details?: Record<string, unknown>;
 }
+
+export type WritePlanCompileFailure = WritePlanCompileOutcomeFailure;
 
 export type TaskExecutionMode = 'readonly' | 'readonly_then_write' | 'full';
 
@@ -152,6 +158,9 @@ export interface TaskExecutorOptions {
   ledgerFile?: string;
   /** 协作式取消检查，透传给写计划执行器在步骤边界判断。 */
   shouldCancel?: () => boolean;
+  /** 生效写审批与执行环境；由编排层注入并透传给 writePlanFor 上下文。 */
+  approval?: WriteApproval;
+  environment?: EnvironmentSpec;
   /** 释放由 createDriver 创建的只读驱动；未提供时尝试调用驱动的 close/dispose。 */
   disposeDriver?: (driver: CaseDriver, context: DriverFactoryContext) => void | Promise<void>;
   onCaseExecuted?: (record: ExecutedCaseRecord) => void | Promise<void>;
@@ -197,7 +206,12 @@ export type PreflightBlockReason =
   | { kind: 'capability_missing'; missing: string[] }
   | { kind: 'out_of_phase_write' }
   | { kind: 'write_approval_required' }
-  | { kind: 'write_compile_failed'; reasonCode: string; message: string };
+  | {
+      kind: 'write_compile_failed';
+      reasonCode: WritePlanCompileOutcomeFailure['reasonCode'];
+      message: string;
+      details?: Record<string, unknown>;
+    };
 
 export function isWriteCaseDefinition(definition: TaskCaseDefinition): boolean {
   if (definition.write === true || definition.phase === 2 || definition.read_only === false) {
@@ -308,9 +322,14 @@ export function buildPreflightBlockedRunResult(input: {
     }
     case 'write_compile_failed': {
       const compileCode = input.reason.reasonCode;
-      if (compileCode.startsWith('capability_missing')) {
+      if (compileCode === 'capability_missing') {
         code = 'CAPABILITY_MISSING';
-        reasonCode = compileCode;
+        const capability =
+          typeof input.reason.details?.capability === 'string' &&
+          input.reason.details.capability.trim().length > 0
+            ? input.reason.details.capability.trim()
+            : undefined;
+        reasonCode = capability ? `capability_missing:${capability}` : 'capability_missing';
       } else if (compileCode === 'out_of_phase_write') {
         code = 'OUT_OF_PHASE_WRITE';
         reasonCode = 'out_of_phase_write';
@@ -319,7 +338,7 @@ export function buildPreflightBlockedRunResult(input: {
         reasonCode = 'write_approval_required';
       } else {
         code = 'BLOCKED';
-        reasonCode = compileCode || 'case_static_invalid';
+        reasonCode = 'case_static_invalid';
       }
       message = input.reason.message || `写用例编译失败：${caseId}`;
       hint = '修正写用例能力步骤声明后重新确认并执行；编译失败不发出任何写请求。';
@@ -618,6 +637,8 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
             evidenceDir,
             audit,
             project: options.project,
+            ...(options.approval ? { approval: options.approval } : {}),
+            ...(options.environment ? { environment: options.environment } : {}),
           };
           const planOutcome = options.writePlanFor?.(item.definition, index, writePlanContext);
           const compileFailure =
@@ -636,6 +657,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
                 kind: 'write_compile_failed',
                 reasonCode: compileFailure.reasonCode,
                 message: compileFailure.message,
+                ...(compileFailure.details ? { details: compileFailure.details } : {}),
               },
               startedAt: nowIso(now()),
               finishedAt: nowIso(now()),
@@ -652,26 +674,27 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
               finishedAt: nowIso(now()),
             });
           } else {
+            let lock: ReturnType<typeof acquireWriteLock> | undefined;
             try {
-              budget.assertWrite();
-            } catch (error) {
-              if (isBudgetExceededError(error)) {
-                const blocker = budgetBlocker(error);
-                taskBlockers.push(blocker);
-                stopped = true;
-                stopReason = `任务预算阻塞：${String(blocker.reason_code ?? 'write_budget_exceeded')}`;
-                skipped.push({ case_id: caseId, case_file: item.caseFile, reason: stopReason });
-                skipCurrent = true;
-              } else {
-                throw error;
-              }
-            }
-            if (!skipCurrent) {
-              const lock =
-                options.acquireWriteLock === false
-                  ? undefined
-                  : acquireWriteLock(options.project, runId);
               try {
+                budget.assertWrite();
+              } catch (error) {
+                if (isBudgetExceededError(error)) {
+                  const blocker = budgetBlocker(error);
+                  taskBlockers.push(blocker);
+                  stopped = true;
+                  stopReason = `任务预算阻塞：${String(blocker.reason_code ?? 'write_budget_exceeded')}`;
+                  skipped.push({ case_id: caseId, case_file: item.caseFile, reason: stopReason });
+                  skipCurrent = true;
+                } else {
+                  throw error;
+                }
+              }
+              if (!skipCurrent) {
+                lock =
+                  options.acquireWriteLock === false
+                    ? undefined
+                    : acquireWriteLock(options.project, runId);
                 run = await runApplyPlan({
                   project: options.project,
                   plan: planExecution.plan,
@@ -718,13 +741,13 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
                     throw error;
                   }
                 }
-              } finally {
-                lock?.release();
-                try {
-                  await planExecution.dispose?.();
-                } catch {
-                  // 资源释放失败不覆盖用例结果，由进程兜底回收。
-                }
+              }
+            } finally {
+              lock?.release();
+              try {
+                await planExecution.dispose?.();
+              } catch {
+                // 资源释放失败不覆盖用例结果，由进程兜底回收。
               }
             }
           }
