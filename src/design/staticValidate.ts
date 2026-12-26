@@ -416,6 +416,7 @@ export function validateCasesStatic(
 
     const steps = Array.isArray(candidate.steps) ? candidate.steps : [];
     const capture = resolveCaseCapture(candidate, options.projectCaptureResponse);
+    const generatedCase = candidate.source?.kind === 'generated';
     const declaredCaptureIds = new Set(
       capture.interfaces
         .map((item) => (typeof item.id === 'string' ? item.id.trim() : ''))
@@ -424,6 +425,7 @@ export function validateCasesStatic(
     const seenStepIds = new Set<string>();
     const stepById = new Map<string, CaseStepV1>();
     const observedActions = new Set<string>();
+    let expectResponseStreak = 0;
     steps.forEach((step, stepIndex) => {
       const stepPath = `${basePath}.steps[${stepIndex}]`;
       const stepId = typeof step.id === 'string' ? step.id : '';
@@ -451,7 +453,8 @@ export function validateCasesStatic(
         observedActions.add(action);
       }
       if (action === 'assert_series_order') {
-        const order = (step as unknown as Record<string, unknown>).order;
+        const stepRecord = step as unknown as Record<string, unknown>;
+        const order = stepRecord.order;
         const allowedOrders = ['asc', 'desc', 'non-increasing', 'non-decreasing'];
         if (typeof order !== 'string' || !allowedOrders.includes(order)) {
           push(
@@ -461,6 +464,48 @@ export function validateCasesStatic(
             `步骤 ${stepId} 的 order 只支持 asc、desc、non-increasing、non-decreasing`,
           );
         }
+        if (generatedCase) {
+          const selector = stepRecord.selector;
+          const looksLikeJsonPath =
+            typeof selector !== 'string' ||
+            selector.trim().length === 0 ||
+            selector.trim().startsWith('$') ||
+            selector.includes('[]') ||
+            /\]\.[A-Za-z_]/.test(selector) ||
+            /\[\d+\]/.test(selector);
+          if (looksLikeJsonPath) {
+            push(
+              errors,
+              `${stepPath}.selector`,
+              'case_static_invalid',
+              `步骤 ${stepId} 的 assert_series_order.selector 必须是页面 DOM 的 CSS 选择器，不能使用 JSON 路径/接口字段：${String(selector)}`,
+            );
+          }
+        }
+      }
+      if (action === 'expect_url' && generatedCase) {
+        const equals = (step as unknown as Record<string, unknown>).equals;
+        if (equals !== undefined && (typeof equals !== 'string' || !/^https?:\/\//i.test(equals.trim()))) {
+          push(
+            errors,
+            `${stepPath}.equals`,
+            'case_static_invalid',
+            `步骤 ${stepId} 的 expect_url.equals 必须为完整 URL（含 http:// 或 https://）；路径匹配请使用 contains`,
+          );
+        }
+      }
+      if (action === 'expect_response') {
+        expectResponseStreak += 1;
+        if (generatedCase && expectResponseStreak > 1) {
+          push(
+            errors,
+            stepPath,
+            'case_static_invalid',
+            `步骤 ${stepId} 连续使用 expect_response：同一捕获响应只能被一个 expect_response 断言消费（consume:true），多字段断言请拆分为独立用例并重新请求，或改用 http_get 分别回读`,
+          );
+        }
+      } else {
+        expectResponseStreak = 0;
       }
       if (action === 'wait_for_response' || action === 'expect_response') {
         const stepRecord = step as unknown as Record<string, unknown>;
@@ -797,7 +842,6 @@ export function validateCasesStatic(
           );
         }
         const evidenceType = typeof rawEvidence.type === 'string' ? rawEvidence.type : '';
-        const generatedCase = candidate.source?.kind === 'generated';
         const boundStepRecord = boundStep as unknown as Record<string, unknown> | undefined;
         const stepEvidence = isRecord(boundStepRecord?.evidence) ? boundStepRecord?.evidence : undefined;
         const stepEvidenceTypes = asStringArray(stepEvidence?.types);

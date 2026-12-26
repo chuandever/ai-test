@@ -12,6 +12,8 @@ const { openSessionMock, closeMock } = vi.hoisted(() => {
 
 vi.mock('../../../src/core/browser.js', () => ({
   openSession: openSessionMock,
+  storageStatePath: (project: { dir: string }, host: string) =>
+    path.join(project.dir, 'knowledge', 'state', `${host}.json`),
 }));
 
 vi.mock('../../../src/core/caseDriver.js', () => ({

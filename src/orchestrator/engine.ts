@@ -18,6 +18,11 @@ import {
 } from '../contracts/config.js';
 import type { ErrorCodeV1 } from '../contracts/errorRegistry.js';
 import { loadCapabilities } from '../core/capability.js';
+import {
+  captureStorageStateBaseline,
+  restoreStorageStateBaseline,
+  type StorageStateBaseline,
+} from './storageIsolation.js';
 import { V1Error, toV1Error } from '../contracts/errors.js';
 import { validateWithSchema } from '../contracts/loader.js';
 import type {
@@ -60,7 +65,7 @@ import {
 } from '../execute/index.js';
 import { effectiveCaseCapture, type CaseDriver } from '../core/caseRunner.js';
 import { judgeCaseWithTriage } from '../judge/triage.js';
-import type { Blocker, CaseDefinition, LoadedProject, RunResult } from '../types.js';
+import type { Blocker, CaseDefinition, EnvironmentSpec, LoadedProject, RunResult } from '../types.js';
 import {
   caseApprovalRecord,
   createPlanApproval,
@@ -1560,9 +1565,18 @@ function buildDriverHooks(
     };
   }
   const sessions = new Map<CaseDriver, BrowserSession>();
+  let baseline: StorageStateBaseline | undefined;
+  const ensureBaseline = (environment: EnvironmentSpec): StorageStateBaseline => {
+    if (!baseline) {
+      baseline = captureStorageStateBaseline(context.project, environment.base_url);
+    }
+    return baseline;
+  };
   return {
     createDriver: async (input: DriverFactoryContext) => {
       const environment = requireEnvironment(context.project);
+      const stateBaseline = ensureBaseline(environment);
+      restoreStorageStateBaseline(stateBaseline);
       const capture = effectiveCaseCapture(
         context.project,
         input.caseDefinition as unknown as CaseDefinition,
@@ -1590,8 +1604,14 @@ function buildDriverHooks(
     disposeDriver: async (driver: CaseDriver) => {
       const session = sessions.get(driver);
       sessions.delete(driver);
-      if (session) {
-        await session.close();
+      try {
+        if (session) {
+          await session.close();
+        }
+      } finally {
+        if (baseline) {
+          restoreStorageStateBaseline(baseline);
+        }
       }
     },
   };

@@ -169,6 +169,8 @@ function buildTriageContext(
     output_guidance: {
       attribution_rule:
         'attributions[] 每项必须严格使用字段 attribution_id、case_id、category、hypothesis、evidence_refs、confidence、suggested_next_action（可选 supporting_expected_item_ids），不得添加其他字段；category 取英文枚举 product_defect/environment/data/test_defect/tool_capability/flaky/unknown，confidence 取 high/medium/low；evidence_refs 只能引用本次上下文 evidence_refs 中出现的引用，case_id 必须等于当前用例 id。',
+      category_rule:
+        '归因判断须以 failed_steps 的断言期望/实际值与证据为准：① 若列表/查询结果本身与需求预期一致（如筛选返回 3 行、数据内容正确），但汇总/计数字段（articlesCount、total 等）与列表长度或需求期望计数矛盾（例如 articlesCount=14 而列表 3 行且需求期望 3）→ category=product_defect（产品计数/列表不一致），不要归因为 data；② 只有当实际数据内容本身缺失/被改写/偏离种子基线（列表行数或字段值也错误、明显被前次写入污染）才归因 data；③ 页面/接口按需求本应重定向或拦截却未发生 → product_defect；④ 用例预期写法、选择器、断言口径与页面/接口实际不符 → test_defect；⑤ 浏览器/凭据/网络超时或能力缺失 → environment/tool_capability；⑥ 多次重复结果不一致 → flaky。',
     },
   };
 }

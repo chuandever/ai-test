@@ -897,3 +897,62 @@ describe('design/staticValidate G4 生成用例证据绑定规则', () => {
     ).toBe(false);
   });
 });
+
+describe('design/staticValidate G4 断言写法与消费语义', () => {
+  it('expect_url.equals 使用相对路径被 G4 拦截，完整 URL 放行', () => {
+    const bad = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        { id: 's-url', action: 'expect_url', equals: '/', covers: ['ei-1'] } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(
+      validateCasesStatic([bad], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('expect_url.equals 必须为完整 URL'),
+      ),
+    ).toBe(true);
+    const good = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        { id: 's-url', action: 'expect_url', equals: 'http://127.0.0.1:4173/', covers: ['ei-1'] } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(
+      validateCasesStatic([good], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('expect_url.equals 必须为完整 URL'),
+      ),
+    ).toBe(false);
+  });
+
+  it('assert_series_order 使用 JSON 路径选择器被 G4 拦截', () => {
+    const bad = caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        { id: 's-order', action: 'assert_series_order', selector: 'articles[].createdAt', order: 'desc', covers: ['ei-1'] } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+    expect(
+      validateCasesStatic([bad], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('必须是页面 DOM 的 CSS 选择器'),
+      ),
+    ).toBe(true);
+  });
+
+  it('连续多个 expect_response 消费同一响应被 G4 拦截', () => {
+    const bad = caseWith((item) => {
+      item.capture = { response: 'all', max_body_bytes: 1024, interfaces: [] };
+      item.steps = [
+        { id: 's0', action: 'goto', path: '/' },
+        { id: 's1', action: 'wait_for_response', url_contains: '/api/x', expect: { status: 200 } },
+        { id: 's2', action: 'expect_response', url_contains: '/api/x', expect: { status: 200 }, covers: ['ei-1'] },
+        { id: 's3', action: 'expect_response', url_contains: '/api/x', expect: { json_path: 'user.email', exists: true }, covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([bad], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('同一捕获响应只能被一个 expect_response 断言消费'),
+      ),
+    ).toBe(true);
+  });
+
+});

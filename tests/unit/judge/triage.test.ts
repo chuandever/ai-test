@@ -566,6 +566,9 @@ describe('triage 输出 Schema 对齐契约 Attribution 形状', () => {
       verdict: judgeCase({ taskId: 'task-1', caseDefinition: failureCase(), run: failureRun() }),
       adapter: adapter as unknown as BrainAdapter,
     });
+    expect(
+      (outcome.request?.context.output_guidance as Record<string, unknown>).category_rule,
+    ).toContain('product_defect');
     const schema = outcome.request?.output.json_schema as {
       properties: { attributions: { items: { required: string[]; additionalProperties: boolean; properties: Record<string, { enum?: string[] }> } } };
     };
