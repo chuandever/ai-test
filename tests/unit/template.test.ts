@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { addTemplateScope, renderTemplate, templateValue } from '../../src/core/template.js';
+import {
+  addTemplateScope,
+  containsSecretReference,
+  renderTemplate,
+  templateValue,
+} from '../../src/core/template.js';
 
 describe('模板渲染', () => {
   const scope = {
@@ -91,5 +96,17 @@ describe('凭据引用模板', () => {
         process.env.AITEST_TEMPLATE_TEST_TOKEN = previous;
       }
     }
+  });
+});
+
+
+describe('凭据引用模板检测', () => {
+  it('识别字符串、数组与嵌套对象中的 secret 引用', () => {
+    expect(containsSecretReference('${secret:env:A}')).toBe(true);
+    expect(containsSecretReference('Token ${secret:file:a#b}')).toBe(true);
+    expect(containsSecretReference(['ok', '${secret:env:B}'])).toBe(true);
+    expect(containsSecretReference({ nested: { value: '${secret:env:C}' } })).toBe(true);
+    expect(containsSecretReference({ name: 'plain', list: [1, 2] })).toBe(false);
+    expect(containsSecretReference(null)).toBe(false);
   });
 });

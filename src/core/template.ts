@@ -89,3 +89,19 @@ export function renderTemplate(value: unknown, scope: TemplateScope): unknown {
 export function addTemplateScope(scope: TemplateScope, key: string, value: unknown): TemplateScope {
   return { ...scope, [key]: value };
 }
+
+/** 判断模板值中是否包含 `${secret:...}` 凭据引用（递归遍历字符串/数组/对象）。 */
+export function containsSecretReference(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value.includes('${secret:');
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsSecretReference(item));
+  }
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((item) =>
+      containsSecretReference(item),
+    );
+  }
+  return false;
+}

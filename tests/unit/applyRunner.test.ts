@@ -1904,6 +1904,31 @@ describe('same_as 缺少 before 的保护', () => {
 });
 
 describe('写能力凭据引用模板', () => {
+  it('计划输入引用 secret 模板时按配置错误拒绝，避免凭据进入清理上下文', async () => {
+    const project = projectWith();
+    const secretCap = cap({
+      id: 'items.secret-input',
+      title: '输入引用秘密',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: { method: 'DELETE', path: '/api/items/${result.id}', readback: { path: '/api/items/${result.id}', exists: false } },
+    });
+    const result = await run(
+      project,
+      plan([{ id: 'seed', action: 'seed', capability: 'items.secret-input', handle: 'item', input: { name: '${secret:env:APPLY_INPUT_TOKEN}' } }]),
+      [secretCap],
+      new FakeWriteDriver(() => ({ status: 201, body: { id: 1 } })),
+    );
+    expect(result.status).toBe('failed');
+    expect(result.steps[0]?.error?.code).toBe('CONFIG');
+    expect(result.steps[0]?.error?.message).toContain('不能引用秘密模板');
+  });
+
   it('请求头中的 secret 引用按进程环境变量与项目目录解析，明文不进入执行结果', async () => {
     const project = projectWith();
     const secretDir = path.join(project.dir, 'secrets');
