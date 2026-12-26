@@ -2,7 +2,7 @@ import YAML from 'yaml';
 
 import { canonicalJson, sha256Hex, validateWithSchema } from '../contracts/loader.js';
 import type { ConfigV1, InputBundle, SystemModel, TestPlan } from '../contracts/types.js';
-import { capabilityAvailability, registeredCapabilityNames } from './capability.js';
+import { capabilityAvailability, registeredCapabilityNames, type CapabilityTableEntry } from './capability.js';
 import { isExcludedTestPoint } from './coverage.js';
 import { executionModeAllowsWrite } from './risk.js';
 
@@ -31,6 +31,7 @@ export interface PlanValidationOptions {
   acceptanceCriteria?: readonly string[];
   config?: ConfigV1;
   capabilityTable?: readonly string[];
+  capabilityTableEntries?: readonly CapabilityTableEntry[];
   expectedModelHash?: string;
 }
 
@@ -364,7 +365,22 @@ export function validateTestPlan(
     }
   }
 
-  const capabilityTable = new Set([...registeredCapabilityNames(), ...(options.capabilityTable ?? [])]);
+  const capabilityEntries = new Map<string, CapabilityTableEntry>();
+  for (const entry of options.capabilityTableEntries ?? []) {
+    capabilityEntries.set(entry.capability, entry);
+  }
+  const capabilityTable = new Set([
+    ...registeredCapabilityNames(),
+    ...(options.capabilityTable ?? []),
+    ...capabilityEntries.keys(),
+  ]);
+  const capabilityTruth = (capability: string): boolean | undefined => {
+    const entry = capabilityEntries.get(capability);
+    if (entry !== undefined) {
+      return entry.available;
+    }
+    return capabilityAvailability(capability);
+  };
   const capabilityPlanRaw = isRecord(plan.capability_plan) ? plan.capability_plan.required : undefined;
   if (Array.isArray(capabilityPlanRaw)) {
     capabilityPlanRaw.forEach((entry, index) => {
@@ -381,12 +397,12 @@ export function validateTestPlan(
           message: `能力不在能力表中：${capability}`,
         });
       }
-      const truth = capabilityAvailability(capability);
-      if (truth === false && entry.available === true) {
+      const truth = capabilityTruth(capability);
+      if (truth !== undefined && entry.available !== truth) {
         errors.push({
           path: `${base}.available`,
           code: 'plan_invalid_ref',
-          message: `能力当前不可用但计划声明 available=true：${capability}`,
+          message: `能力计划 available 与能力表不一致：${capability}`,
         });
       }
       for (const pointId of asStringArray(entry.test_point_ids)) {
@@ -408,6 +424,12 @@ export function validateTestPlan(
           path: `$.test_points[${point.test_point_id}].capability_requirements`,
           code: 'plan_invalid_ref',
           message: `测试点引用了能力表之外的能力：${capability}`,
+        });
+      } else if (capabilityTruth(capability) === false) {
+        errors.push({
+          path: `$.test_points[${point.test_point_id}].capability_requirements`,
+          code: 'plan_invalid_ref',
+          message: `测试点引用了当前不可用的能力：${capability}`,
         });
       }
     }

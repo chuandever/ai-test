@@ -156,6 +156,21 @@ describe('orchestrator/stages default plan/design', () => {
     expect(result.gaps).toHaveLength(1);
     expect((calls[0] as Record<string, unknown>).taskId).toBe('task-1');
 
+    const capabilityTable = {
+      entries: [{ capability: 'items.create', available: true, summary: '创建' }],
+      names: ['items.create'],
+    };
+    const withTableCalls: unknown[] = [];
+    await defaultPlanStage({ ...planContext(), capabilityTable }, async () => ({
+      runPlan: (params: unknown) => {
+        withTableCalls.push(params);
+        return { plan: plan() };
+      },
+    }));
+    expect((withTableCalls[0] as { options?: { capabilityTable?: unknown } }).options?.capabilityTable).toBe(
+      capabilityTable,
+    );
+
     const minimal = await defaultPlanStage(planContext(), async () => ({
       runPlan: () => ({ plan: plan() }),
     }));
@@ -195,6 +210,21 @@ describe('orchestrator/stages default plan/design', () => {
     expect(result.cases).toHaveLength(1);
     expect(result.coverage_map).toEqual([{ test_point_id: 'tp-1', case_ids: ['tc-1'] }]);
     expect(result.questions).toEqual([]);
+
+    const capabilityTable = {
+      entries: [{ capability: 'items.create', available: true, summary: '创建' }],
+      names: ['items.create'],
+    };
+    const withTableCalls: unknown[] = [];
+    await defaultDesignStage({ ...context, capabilityTable }, async () => ({
+      runDesign: (params: unknown) => {
+        withTableCalls.push(params);
+        return { cases: [] };
+      },
+    }));
+    expect((withTableCalls[0] as { options?: { capabilityTable?: unknown } }).options?.capabilityTable).toBe(
+      capabilityTable,
+    );
 
     const minimal = await defaultDesignStage(context, async () => ({
       runDesign: () => ({ cases: [] }),

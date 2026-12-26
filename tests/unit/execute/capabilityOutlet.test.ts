@@ -16,7 +16,6 @@ describe('能力声明出口', () => {
     expect(isCapabilityAvailableV1('export_read')).toBe(false);
     for (const name of [
       'api_data_assert',
-      'data_prepare_cleanup',
       'complex_interaction',
       'visual_compare',
       'a11y_check',
@@ -25,6 +24,8 @@ describe('能力声明出口', () => {
       expect(CAPABILITY_TABLE_V1[name]?.available).toBe(false);
       expect(isCapabilityAvailableV1(name)).toBe(false);
     }
+    expect(CAPABILITY_TABLE_V1.data_prepare_cleanup?.available).toBe(true);
+    expect(isCapabilityAvailableV1('data_prepare_cleanup')).toBe(true);
     expect(isCapabilityAvailableV1('not-registered')).toBe(false);
   });
 

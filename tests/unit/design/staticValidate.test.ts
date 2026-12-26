@@ -75,6 +75,134 @@ function caseWith(mutate: (candidate: TestCaseV1) => void): TestCaseV1 {
   return candidate;
 }
 
+
+function projectCapabilityEntries(): NonNullable<StaticValidateOptions['capabilityTableEntries']> {
+  return [
+    {
+      capability: 'items.create',
+      available: true,
+      summary: '创建记录',
+      effect: 'write',
+      reversible: 'cleanup',
+      scope: 'data',
+    },
+    {
+      capability: 'items.other',
+      available: true,
+      summary: '更新记录',
+      effect: 'write',
+      reversible: 'restore',
+      scope: 'data',
+    },
+    {
+      capability: 'items.get',
+      available: true,
+      summary: '读取记录',
+      effect: 'read',
+      reversible: 'none',
+      scope: 'data',
+    },
+    {
+      capability: 'items.broken',
+      available: false,
+      summary: '定义有问题的能力',
+      effect: 'write',
+      reversible: 'cleanup',
+      scope: 'data',
+    },
+  ];
+}
+
+function writeCaseV2(mutate?: (candidate: TestCaseV1) => void): TestCaseV1 {
+  const candidate = caseWith((item) => {
+    item.read_only = false;
+    item.write = true;
+    item.phase = 2;
+    delete item.requires;
+    item.capability_claims = [
+      { capability: 'items.create', available_at_design_time: true, fallback: 'blocked' },
+    ];
+    item.test_point_ids = ['tp-auth-guard'];
+    item.expected_items = [
+      {
+        id: 'ei-w1',
+        description: '创建后回读标题一致',
+        criterion: 'machine',
+        source: { kind: 'requirement', ref: 'AC-1' },
+        evidence_type: ['data'],
+        step_ids: ['s-create'],
+        acceptance_criterion_ids: ['AC-1'],
+      },
+      {
+        id: 'ei-w2',
+        description: '清理后回读不存在',
+        criterion: 'machine',
+        source: { kind: 'requirement', ref: 'AC-1' },
+        evidence_type: ['data'],
+        step_ids: ['q-read'],
+        acceptance_criterion_ids: ['AC-1'],
+      },
+    ];
+    item.evidence_plan = {
+      items: [
+        {
+          evidence_id: 'ev-w1',
+          type: 'data',
+          step_id: 's-create',
+          expected_item_ids: ['ei-w1'],
+          purpose: '写后回读',
+          required: true,
+        },
+        {
+          evidence_id: 'ev-w2',
+          type: 'data',
+          step_id: 'q-read',
+          expected_item_ids: ['ei-w2'],
+          purpose: '清理后无残留回读',
+          required: true,
+        },
+      ],
+      min_completeness: 0.95,
+    };
+    item.steps = [
+      {
+        id: 's-create',
+        action: 'seed_data',
+        capability: 'items.create',
+        handle: 'record',
+        input: { name: '写用例-${run.short}' },
+        covers: ['ei-w1'],
+        evidence: { types: ['data'], on: 'always' },
+      },
+      {
+        id: 'q-read',
+        action: 'seed_data',
+        capability: 'items.get',
+        input: { id: '${record.id}' },
+        expect: { status: 200 },
+        covers: ['ei-w2'],
+        evidence: { types: ['data'], on: 'failure' },
+      },
+    ];
+    item.cleanup = {
+      steps: [
+        { id: 'c-delete', action: 'cleanup_data', handle: 'record', capability: 'items.create' },
+        {
+          id: 'qc-read',
+          action: 'seed_data',
+          capability: 'items.get',
+          input: { id: '${record.id}' },
+          expect: { status: 404 },
+          covers: ['ei-w2'],
+        },
+      ],
+      always_run: true,
+    };
+  });
+  mutate?.(candidate);
+  return candidate;
+}
+
 function codes(cases: TestCaseV1[], opts: StaticValidateOptions = options()): string[] {
   return validateCasesStatic(cases, examplePlan(), opts).errors.map((error) => error.code);
 }
@@ -510,19 +638,15 @@ describe('design/staticValidate G4', () => {
   });
 
   it('校验写用例阶段限制、来源测试点与清理声明', () => {
-    const writeCase = caseWith((item) => {
-      item.read_only = false;
-      item.write = true;
-      item.phase = 2;
-      item.cleanup = { steps: [{ id: 'cleanup', action: 'cleanup_data' }], always_run: true };
-    });
+    const writeOptions = options({ capabilityTableEntries: projectCapabilityEntries() });
+    const writeCase = writeCaseV2();
     const plan = examplePlan();
-    expect(codes([writeCase], options())).toEqual(expect.arrayContaining(['case_write_not_allowed']));
+    expect(codes([writeCase], writeOptions)).toEqual(expect.arrayContaining(['case_write_not_allowed']));
 
     const writePlan = structuredClone(plan);
     writePlan.test_points.find((point) => point.test_point_id === 'tp-auth-guard')!.needs_write = true;
     writePlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
-    expect(validateCasesStatic([writeCase], writePlan, options()).passed).toBe(true);
+    expect(validateCasesStatic([writeCase], writePlan, writeOptions).passed).toBe(true);
 
     const noCleanup = structuredClone(writeCase);
     delete noCleanup.cleanup;
@@ -530,17 +654,15 @@ describe('design/staticValidate G4', () => {
 
     const badCleanup = structuredClone(writeCase);
     badCleanup.cleanup = { steps: [], always_run: false as never };
-    const badPlan = structuredClone(writePlan);
-    badPlan.test_points.find((point) => point.test_point_id === 'tp-auth-guard')!.needs_write = true;
-    expect(validateCasesStatic([badCleanup], badPlan, options()).errors.map((error) => error.code)).toContain('case_static_invalid');
+    expect(validateCasesStatic([badCleanup], writePlan, writeOptions).errors.map((error) => error.code)).toContain('case_static_invalid');
 
     const nonWritePointPlan = structuredClone(plan);
     nonWritePointPlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
-    expect(validateCasesStatic([writeCase], nonWritePointPlan, options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
+    expect(validateCasesStatic([writeCase], nonWritePointPlan, writeOptions).errors.map((error) => error.code)).toContain('case_write_not_allowed');
 
     const notInWritePhase = structuredClone(writePlan);
     notInWritePhase.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-login-ok'] }];
-    expect(validateCasesStatic([writeCase], notInWritePhase, options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
+    expect(validateCasesStatic([writeCase], notInWritePhase, writeOptions).errors.map((error) => error.code)).toContain('case_write_not_allowed');
 
     const legacyWrite = adaptLegacyCase(
       {
@@ -557,13 +679,20 @@ describe('design/staticValidate G4', () => {
       },
       { plan: examplePlan() },
     ).case!;
-    expect(validateCasesStatic([legacyWrite], examplePlan(), options()).errors.map((error) => error.code)).toContain('case_write_not_allowed');
+    expect(validateCasesStatic([legacyWrite], examplePlan(), writeOptions).errors.map((error) => error.code)).toContain('case_write_not_allowed');
     const legacyPlan = structuredClone(examplePlan());
     legacyPlan.strategy.phases.push({
       phase: 'write_sandbox',
       test_point_ids: ['tp-auth-guard', 'tp-legacy-legacy-w'],
     });
-    expect(validateCasesStatic([legacyWrite], legacyPlan, options()).passed).toBe(true);
+    expect(validateCasesStatic([legacyWrite], legacyPlan, writeOptions).errors.map((error) => error.code)).toContain('case_static_invalid');
+
+    const syntheticWrite = writeCaseV2((item) => {
+      item.id = 'legacy-w';
+      item.source = { kind: 'legacy_import', source_file: 'legacy-w.yaml', source_sha256: 'a'.repeat(64) };
+      item.test_point_ids = ['tp-legacy-legacy-w'];
+    });
+    expect(validateCasesStatic([syntheticWrite], legacyPlan, writeOptions).passed).toBe(true);
   });
 
   it('允许动作清单只包含基础动作与当前已启用能力对应的扩展动作', () => {

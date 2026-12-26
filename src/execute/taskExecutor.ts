@@ -31,7 +31,8 @@ import {
   isBudgetExceededError,
   type TaskBudgetSnapshot,
 } from './budget.js';
-import { missingCaseCapabilities } from './capabilityOutlet.js';
+import { isCapabilityAvailableV1, missingCaseCapabilities } from './capabilityOutlet.js';
+import { buildCapabilityTable } from '../plan/capability.js';
 import { CleanupLedger, type CleanupLedgerSnapshot } from './cleanupLedger.js';
 import {
   createRetryingCaseDriver,
@@ -480,6 +481,11 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
   let totalStepRetries = 0;
   let stopped = false;
   let stopReason = '';
+  const capabilityTable = buildCapabilityTable(undefined, options.project);
+  const isCapabilityAvailable = (name: string): boolean | undefined => {
+    const entry = capabilityTable.entries.find((item) => item.capability === name);
+    return entry ? entry.available : isCapabilityAvailableV1(name);
+  };
 
   for (let index = 0; index < options.cases.length; index += 1) {
     const item = options.cases[index] as TaskCaseInput;
@@ -529,7 +535,7 @@ export async function executeTask(options: TaskExecutorOptions): Promise<TaskExe
     let skipCurrent = false;
 
     try {
-      capabilityMissing = missingCaseCapabilities(item.definition);
+      capabilityMissing = missingCaseCapabilities(item.definition, isCapabilityAvailable);
       if (capabilityMissing.length > 0) {
         route = 'preflight';
         run = buildPreflightBlockedRunResult({

@@ -112,6 +112,7 @@ export function buildPlanOutputSchema(): { schema_id: string; json_schema: Recor
 /** 组装 Brain plan 上下文：系统模型、任务目标、验收标准、预算上限、能力表与风险摘要。 */
 export function buildPlanContext(context: PlanBuildContext): Record<string, unknown> {
   const capabilityTable = context.capabilityTable ?? buildCapabilityTable(context.bundle);
+  const writeAllowed = executionModeAllowsWrite(context.bundle);
   const risks = collectModelRisks(context.model);
   const acceptanceCriteria = context.bundle.task?.acceptance_criteria ?? [];
   const highRisk = highRiskPoints(risks);
@@ -136,14 +137,16 @@ export function buildPlanContext(context: PlanBuildContext): Record<string, unkn
     execution_mode: context.bundle.task?.execution_mode ?? 'readonly',
     execution_guidance: {
       execution_mode: context.bundle.task?.execution_mode ?? 'readonly',
-      write_allowed: executionModeAllowsWrite(context.bundle),
+      write_allowed: writeAllowed,
       rule: 'execution_mode=readonly 时不得规划任何 needs_write=true 的测试点或 write_sandbox 阶段，也不得包含写操作探测（包括空输入保存、越权编辑、删除后回读等需要发起写请求的测试点）；写场景只能通过只读 GET / 页面展示观察。只有 execution_mode 为 readonly_then_write 或 full 时才允许 needs_write=true 且必须放入 write_sandbox 阶段。若某验收标准与 execution_mode 冲突或依赖不可用能力，不要提 blocking=true 的问题；改用 default 自行决断并把该测试点标记为 out_of_scope_reason 或写入非阻塞 gaps，只规划当前能力可执行的部分。blocking=true 的问题会阻塞任务且无法自动答复。',
     },
     output_guidance: {
       rule: '可选字段缺省时省略字段而不是写 null（如 gaps[].question_id）；test_points[].oracle.source_refs 只能引用 system_model.sources[].ref_id 或输入材料中 legacy_case 的引用，不要填写 AC-1 等验收标准 ID（验收标准关联请填 test_points[].acceptance_criterion_ids），也不要使用 ctx:* 等占位引用。',
     },
     capability_guidance: {
-      rule: 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。',
+      rule: writeAllowed
+        ? 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。execution_mode=readonly_then_write 或 full 时可规划 needs_write=true 测试点与 write_sandbox 阶段；capability_requirements 可引用 capability_table 中 available=true 的项目写能力 ID（项目 capabilities/ 定义），不得引用 available=false 或未登记名称；write_sandbox 测试点应把该测试点写用例会使用的项目能力全部列入 capability_requirements。data_prepare_cleanup 仅作为写用例 seed_data/cleanup_data 动作门控，不写入 requires 或 capability_claims；requires 仅接受内置 6 项用例能力。'
+        : 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。execution_mode=readonly 时不得规划 needs_write=true 测试点或 write_sandbox 阶段，capability_requirements 不得引用写能力。data_prepare_cleanup 仅作为写用例 seed_data/cleanup_data 动作门控，不写入 requires。',
       available_capabilities: capabilityTable.entries
         .filter((entry) => entry.available)
         .map((entry) => entry.capability),
@@ -238,6 +241,7 @@ function normalizeStrategyPhases(
 function normalizeCapabilityPlan(
   raw: unknown,
   points: readonly TestPoint[],
+  capabilityTable?: CapabilityTableView,
 ): TestPlan['capability_plan'] {
   const entries = new Map<string, JsonRecord>();
   const rawRequired = isRecord(raw) && Array.isArray(raw.required) ? raw.required : [];
@@ -279,10 +283,10 @@ function normalizeCapabilityPlan(
     }
   }
   const required = [...entries.values()].map((entry) => {
-    const truth = capabilityAvailability(String(entry.capability));
+    const truth = capabilityAvailability(String(entry.capability), capabilityTable);
     return {
       capability: String(entry.capability),
-      available: truth !== undefined ? truth : entry.available === true,
+      available: truth ?? false,
       fallback: entry.fallback,
       test_point_ids: asStringArray(entry.test_point_ids),
     };
@@ -470,7 +474,7 @@ export function normalizeTestPlan(raw: unknown, options: NormalizePlanOptions): 
     coverage_targets: mergeCoverageTargets(record.coverage_targets, acceptanceCriteria),
     test_points: testPoints,
     data_plan: { ...rawDataPlan, datasets, accounts },
-    capability_plan: normalizeCapabilityPlan(record.capability_plan, testPoints),
+    capability_plan: normalizeCapabilityPlan(record.capability_plan, testPoints, options.capabilityTable),
     budgets: normalizeBudgets(record.budgets, config),
     gates: normalizeGates(record.gates, config, autonomy, hasWritePoint),
     unknowns: unknowns as unknown as TestPlan['unknowns'],

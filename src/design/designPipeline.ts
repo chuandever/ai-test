@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import YAML from 'yaml';
@@ -7,6 +8,7 @@ import { buildBrainRequest, nextAttemptRequest } from '../brain/contextBuilder.j
 import { computeRetryDelayMs, isRetryableBrainError, retryAfterMsOf } from '../brain/retry.js';
 import { SCHEMA_IDS } from '../contracts/constants.js';
 import { V1Error } from '../contracts/errors.js';
+import { loadProject } from '../core/project.js';
 import { loadSchema, sha256Hex, shortHash8 } from '../contracts/loader.js';
 import type {
   BrainAdapter,
@@ -223,14 +225,32 @@ const DESIGN_ACTION_REFERENCE: Record<string, { required: string[]; optional?: s
   expect_document: { required: ['path'] },
   download: { required: ['trigger_selector 或 url'] },
   auth_prompt: { required: ['username_selector', 'password_selector'] },
+  seed_data: {
+    required: ['capability'],
+    optional: ['handle', 'input', 'expect', 'expect_rejection', 'idempotency_key'],
+    note: '写用例能力步骤：capability 必须是 capability_table 中 available=true 的项目能力 ID；写能力（effect=write/destructive）在 reversible!=none 时必须声明 handle，且不得声明 expect；只读能力（effect=read）禁止声明 handle/expect_rejection，可声明 expect；cleanup.steps 中的 seed_data 仅允许 effect=read 回读。',
+  },
+  cleanup_data: {
+    required: ['handle'],
+    optional: ['capability'],
+    note: '清理句柄步骤：handle 必须引用 steps[] 已声明句柄（含 expect_rejection 条件句柄）；capability 可省略，给出时必须等于被清理句柄的能力 ID；同一句柄只允许清理一次。',
+  },
 };
 
-function caseSchemaForDesign(): Record<string, unknown> {
+function caseSchemaForDesign(phase: StrategyPhase = 'readonly'): Record<string, unknown> {
   const schema = loadSchema('test-case-v1');
   const defs = isRecord(schema.$defs) ? schema.$defs : {};
   const step = isRecord(defs.step) ? defs.step : {};
   const stepProps = isRecord(step.properties) ? step.properties : {};
-  const allowed = allowedDesignActions();
+  const allowed = allowedDesignActions(phase);
+  const mergeStepProp = (name: string, extra: JsonRecord): JsonRecord => {
+    const existing = isRecord(stepProps[name]) ? (stepProps[name] as JsonRecord) : {};
+    const merged: JsonRecord = { ...existing, ...extra };
+    if (isRecord(existing.properties) && isRecord(extra.properties)) {
+      merged.properties = { ...existing.properties, ...extra.properties };
+    }
+    return merged;
+  };
   const augmentedStep: JsonRecord = {
     ...step,
     properties: {
@@ -254,6 +274,35 @@ function caseSchemaForDesign(): Record<string, unknown> {
       equals: { description: '相等断言（文本、数字或 JSON 值）' },
       min: { type: 'number', description: '计数下界' },
       max: { type: 'number', description: '计数上界' },
+      capability: mergeStepProp('capability', {
+        type: 'string',
+        description: '写用例能力步骤引用的项目能力 ID（capability_table 中 available=true）',
+      }),
+      handle: mergeStepProp('handle', {
+        type: 'string',
+        description: '句柄名；reversible!=none 的写能力步骤必填，只读能力步骤禁止声明',
+      }),
+      input: mergeStepProp('input', {
+        type: 'object',
+        description: '能力输入；支持 ${handle.path}、${run.id}、${run.short}、${env.*}、${project.*} 模板，禁止包含 ${secret:...}',
+      }),
+      expect: mergeStepProp('expect', {
+        type: 'object',
+        description: '只读能力步骤断言；写能力步骤禁止声明',
+      }),
+      expect_rejection: mergeStepProp('expect_rejection', {
+        type: 'object',
+        required: ['status'],
+        properties: {
+          status: { type: 'array', items: { type: 'integer', minimum: 400, maximum: 499 }, minItems: 1 },
+          body_contains: { type: 'string', minLength: 1 },
+        },
+        description: '仅写能力步骤可用：预期写请求被 4xx 拒绝；body_contains 为响应体全文大小写敏感子串',
+      }),
+      idempotency_key: mergeStepProp('idempotency_key', {
+        type: 'string',
+        description: '幂等键模板；禁止包含 ${secret:...}',
+      }),
       evidence: {
         type: 'object',
         properties: {
@@ -270,9 +319,11 @@ function caseSchemaForDesign(): Record<string, unknown> {
 }
 
 /** 构造 Brain design 输出 Schema：cases（v1 用例）、coverage_map、questions、gaps。 */
-export function buildDesignOutputSchema(): { schema_id: string; json_schema: Record<string, unknown> } {
+export function buildDesignOutputSchema(
+  phase: StrategyPhase = 'readonly',
+): { schema_id: string; json_schema: Record<string, unknown> } {
   const planSchema = loadSchema('test-plan');
-  const caseSchema = caseSchemaForDesign();
+  const caseSchema = caseSchemaForDesign(phase);
   const modelSchema = loadSchema('system-model');
   const planDefs = isRecord(planSchema.$defs) ? planSchema.$defs : {};
   const caseDefs = isRecord(caseSchema.$defs) ? caseSchema.$defs : {};
@@ -333,7 +384,8 @@ function buildDesignContext(
   capabilityTable: CapabilityTableView,
   language: string,
 ): Record<string, unknown> {
-  const allowedActions = allowedDesignActions();
+  const writeBatch = batch.phase === 'write_sandbox';
+  const allowedActions = allowedDesignActions(batch.phase);
   const actionReference: Record<string, unknown> = {};
   for (const action of allowedActions) {
     actionReference[action] = DESIGN_ACTION_REFERENCE[action] ?? { required: [] };
@@ -341,17 +393,21 @@ function buildDesignContext(
   const unavailable = capabilityTable.entries
     .filter((entry) => !entry.available)
     .map((entry) => entry.capability);
+  const baseRule =
+    '普通动作（goto/login/click_link/click/fill/expect_*/http_get/screenshot 等）不需要在 case.requires 或 capability_claims 中声明任何能力；只有使用扩展动作（http_request/assert_json/assert_data/interact/expect_visual/expect_a11y）时才声明对应能力。available=false 的能力不得写入 requires，否则执行前会被判 blocked。requires 只接受内置 6 项用例能力；写用例通过项目写能力步骤表达写调用，不写 requires，capability_claims 声明实际调用的项目能力 ID（available_at_design_time 取 capability_table 真值，不声明 data_prepare_cleanup——它仅作 seed_data/cleanup_data 动作门控）。';
+  const writeRule =
+    ' 写用例只在 write_sandbox 批次生成且只能来自 needs_write=true 的测试点；steps[] 只允许 seed_data 能力步骤，cleanup.steps[] 只允许 cleanup_data 与只读能力（effect=read）的 seed_data 回读；写能力（effect=write/destructive）在 reversible!=none 时必须声明 handle，cleanup_data 必须引用 steps[] 已声明句柄（含 expect_rejection 条件句柄）；expect_rejection.status 每项为 400–499 整数、body_contains 非空；写用例至少包含 1 个 machine 预期项，evidence_plan 类型只允许 data/api/screenshot/manual（禁止 dom/file）。';
   return {
     system_model: input.model,
     test_plan: input.plan,
     selected_test_points: batch.testPointIds,
-    case_schema: caseSchemaForDesign(),
+    case_schema: caseSchemaForDesign(batch.phase),
     capability_table: capabilityTable.entries,
     action_reference: actionReference,
     capability_guidance: {
       extension_action_capability: extensionActionCapabilityMap(),
       unavailable_capabilities: unavailable,
-      rule: '普通动作（goto/login/click_link/click/fill/expect_*/http_get/screenshot 等）不需要在 case.requires 或 capability_claims 中声明任何能力；只有使用扩展动作（http_request/assert_json/assert_data/seed_data/cleanup_data/interact/expect_visual/expect_a11y）时才声明对应能力。available=false 的能力不得写入 requires，否则执行前会被判 blocked。',
+      rule: writeBatch ? `${baseRule}${writeRule}` : baseRule,
       observation_rule: '每条用例至少有 1 个观测动作步骤；每个 machine 预期项必须被至少一个观测动作步骤的 covers（或 step_ids）覆盖：expect_visible/expect_text/expect_value/expect_count/expect_url/assert_data_distinct/assert_series_order/assert_row_pattern/assert_rows_in_set/assert_row_set/expect_no_request/http_get/expect_response/expect_file/expect_document。断言“元素不显示/不存在/无分页”用 expect_count + equals: 0（selector 指向该元素），不要只用 screenshot。goto/login/fill/click/click_link/wait_for_response/screenshot 不算断言；用 wait_for_response + expect_response 时，expect_response 的 covers 要包含状态码与响应字段对应的全部 machine 预期项。',
       parser_rule: '用例必须同时通过 aitest/case@1 解析与 G4 静态校验：wait_for_response/expect_response 必须在步骤顶层提供 url_contains/url_equals/url_regex/interface 之一；引用 interface 必须在用例顶层 capture.interfaces 声明同 id 接口（含 url_contains/url_equals/url_regex 之一），内联 url 匹配在默认 capture.response=declared 下也需被 capture.interfaces 覆盖；data_preconditions 可省略，若声明则 min_distinct 必须是 >=2 的整数（凭据/环境前提写进 preconditions，不要写 min_distinct: 1）。',
       requirement_ids_rule: 'requirement_ids 与步骤 requirement_ids 只能填写 acceptance_criteria 中出现的 id（如 AC-1..AC-5），不得编造 r-001 等未出现的 ID；来源引用（req:... / 需求片段）只写在 expected_items[].source.ref 与 locator。不确定时省略 requirement_ids 字段。',
@@ -470,7 +526,7 @@ async function runBatch(
 ): Promise<{ success: BatchSuccess; attempts: number }> {
   const { options, capabilityTable, staticOptions, language, maxAttempts, sleep, baseDelayMs, now } = context;
   const selectedIds = new Set(batch.testPointIds);
-  const output = buildDesignOutputSchema();
+  const output = buildDesignOutputSchema(batch.phase);
   const adapterModel =
     typeof input.adapter.describe === 'function' ? input.adapter.describe().model : null;
   const promptVersion = options.promptVersion ?? input.config.brain.prompt_version ?? 'brain.v1';
@@ -556,6 +612,7 @@ async function runBatch(
             promptVersion,
             model: adapterModel,
             planId: input.plan.plan_id,
+            capabilityTable,
           }),
         ),
         selectedIds,
@@ -566,6 +623,7 @@ async function runBatch(
       ]);
       const validation = validateCasesStatic(compiled, input.plan, {
         ...staticOptions,
+        capabilityTableEntries: capabilityTable.entries,
         requiredTestPointIds: batch.testPointIds,
       });
       if (validation.passed) {
@@ -619,11 +677,14 @@ export interface AppendSyntheticOptions {
   allowWrite?: boolean;
   /** 已知验收标准 ID；提供时只保留命中的验收标准引用，避免把普通需求 ID 写入计划。 */
   acceptanceCriteria?: readonly string[];
+  /** 合并能力表；提供时保留其中已登记的项目能力需求。 */
+  capabilityTable?: CapabilityTableView;
 }
 
 function normalizeSyntheticTestPoint(
   raw: TestPoint,
   knownAcceptanceCriteria: ReadonlySet<string> | undefined,
+  capabilityTable?: CapabilityTableView,
 ): TestPoint {
   const point = structuredClone(raw);
   if (knownAcceptanceCriteria !== undefined) {
@@ -631,8 +692,10 @@ function normalizeSyntheticTestPoint(
       knownAcceptanceCriteria.has(id),
     );
   }
+  const tableNames = capabilityTable ? new Set(capabilityTable.names) : undefined;
   point.capability_requirements = (point.capability_requirements ?? []).filter(
-    (name) => capabilityAvailability(name) !== undefined,
+    (name) =>
+      tableNames?.has(name) === true || capabilityAvailability(name, capabilityTable) !== undefined,
   );
   return point;
 }
@@ -676,7 +739,7 @@ export function appendSyntheticTestPoints(
     if (rawPoint.needs_write === true && !allowWrite) {
       continue;
     }
-    const point = normalizeSyntheticTestPoint(rawPoint, knownAcceptanceCriteria);
+    const point = normalizeSyntheticTestPoint(rawPoint, knownAcceptanceCriteria, options.capabilityTable);
     appendLegacySourceRefs(plan, point);
     plan.test_points = [...(plan.test_points ?? []), point];
     existing.add(point.test_point_id);
@@ -776,7 +839,20 @@ function processLegacyMaterials(
 export async function runDesign(input: RunDesignInput): Promise<RunDesignResult> {
   const options = input.options ?? {};
   const now = options.now ?? input.now ?? new Date();
-  const capabilityTable = options.capabilityTable ?? buildCapabilityTable(input.bundle);
+  const projectDir =
+    options.projectDir ?? (input.taskDir ? path.resolve(input.taskDir, '..', '..') : undefined);
+  let capabilityTable = options.capabilityTable;
+  if (!capabilityTable) {
+    let project: ReturnType<typeof loadProject> | undefined;
+    if (projectDir && fs.existsSync(path.join(projectDir, 'project.yaml'))) {
+      try {
+        project = loadProject(projectDir);
+      } catch {
+        project = undefined;
+      }
+    }
+    capabilityTable = buildCapabilityTable(input.bundle, project);
+  }
   const language =
     input.bundle.task?.delivery?.language ?? input.bundle.project?.language ?? 'zh-CN';
   const batchLimit = options.batchLimit ?? DESIGN_BATCH_LIMIT;
@@ -793,8 +869,6 @@ export async function runDesign(input: RunDesignInput): Promise<RunDesignResult>
       },
     );
   }
-  const projectDir =
-    options.projectDir ?? (input.taskDir ? path.resolve(input.taskDir, '..', '..') : undefined);
   const staticOptions = buildCaseStaticGateOptions({
     plan: input.plan,
     bundle: input.bundle,
@@ -845,11 +919,13 @@ export async function runDesign(input: RunDesignInput): Promise<RunDesignResult>
   appendSyntheticTestPoints(input.plan, legacy.testPoints, {
     allowWrite: executionModeAllowsWrite(input.bundle),
     acceptanceCriteria: (input.bundle.task?.acceptance_criteria ?? []).map((item) => item.id),
+    capabilityTable,
   });
   const allCasesBeforeValidate = [...cases, ...legacy.cases];
   if (legacy.cases.length > 0 || cases.length > 0) {
     const finalValidation = validateCasesStatic(allCasesBeforeValidate, input.plan, {
       ...staticOptions,
+      capabilityTableEntries: capabilityTable.entries,
       requiredTestPointIds: undefined,
     });
     if (!finalValidation.passed) {

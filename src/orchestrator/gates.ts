@@ -13,6 +13,7 @@ import { validateCredentialRefs } from '../intake/credentials.js';
 import { validateModelGate } from '../understand/modelValidator.js';
 import { validateCasesStatic, type StaticValidateOptions } from '../design/staticValidate.js';
 import { validateTestPlan } from '../plan/planValidator.js';
+import type { CapabilityTableEntry } from '../plan/capability.js';
 import { categoryCountsMatch } from '../core/blocked.js';
 import type { RunResult } from '../types.js';
 
@@ -156,6 +157,7 @@ export interface PlanGateOptions {
   acceptanceCriteria?: readonly string[];
   config?: ConfigV1;
   capabilityTable?: readonly string[];
+  capabilityTableEntries?: readonly CapabilityTableEntry[];
 }
 
 /** G3 PlanGate：复用计划校验器的验收标准覆盖、oracle 来源、引用闭合、能力与预算上限。 */
@@ -164,6 +166,7 @@ export function evaluatePlanGate(plan: TestPlan, options: PlanGateOptions = {}):
     acceptanceCriteria: options.acceptanceCriteria,
     config: options.config,
     capabilityTable: options.capabilityTable,
+    capabilityTableEntries: options.capabilityTableEntries,
   });
   return {
     passed: result.valid,

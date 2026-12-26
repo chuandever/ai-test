@@ -17,7 +17,6 @@ import {
   type LoadedConfigV1,
 } from '../contracts/config.js';
 import type { ErrorCodeV1 } from '../contracts/errorRegistry.js';
-import { loadCapabilities } from '../core/capability.js';
 import {
   captureStorageStateBaseline,
   restoreStorageStateBaseline,
@@ -25,6 +24,7 @@ import {
 } from './storageIsolation.js';
 import { V1Error, toV1Error } from '../contracts/errors.js';
 import { validateWithSchema } from '../contracts/loader.js';
+import { buildCapabilityTable, type CapabilityTableView } from '../plan/capability.js';
 import type {
   BrainAdapter,
   ConfigV1,
@@ -108,7 +108,6 @@ import {
 } from './gates.js';
 import { acquireTaskLock } from './lock.js';
 import { buildCaseStaticGateOptions } from '../design/traceability.js';
-import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import {
   defaultDeliverStage,
   defaultDesignStage,
@@ -1107,6 +1106,7 @@ async function runPlanStage(
   setState(context, 'PLANNING');
   startStage(context, 'plan');
   saveTaskDocument(context.projectDir, context.doc);
+  const capabilityView = loadCapabilityTableView(context);
   const handler =
     context.deps.stages?.plan ?? ((input) => defaultPlanStage(input, context.moduleLoader));
   let outcome: PlanStageOutcome;
@@ -1119,6 +1119,7 @@ async function runPlanStage(
       taskId: context.doc.task_id,
       taskDir: context.paths.dir,
       now: context.nowFn(),
+      capabilityTable: capabilityView,
     });
   } catch (error) {
     syncBrainUsage(context);
@@ -1131,11 +1132,11 @@ async function runPlanStage(
   writeTextAtomic(context.paths.testPlan, YAML.stringify(plan, { lineWidth: 0 }));
   context.plan = plan;
   context.doc.artifacts.test_plan = relOf(context, context.paths.testPlan);
-  const capabilityTable = loadCapabilityTable(context);
   const gate = evaluatePlanGate(plan, {
     acceptanceCriteria: (context.bundle.task.acceptance_criteria ?? []).map((item) => item.id),
     config: context.config,
-    capabilityTable,
+    capabilityTable: capabilityView.names,
+    capabilityTableEntries: capabilityView.entries,
   });
   if (!gate.passed) {
     gateRecord(context, 'G3', 'failed', { errors: gate.errors });
@@ -1194,11 +1195,8 @@ async function runPlanStage(
   return 'complete';
 }
 
-function loadCapabilityTable(context: RunContext): string[] {
-  const loaded = loadCapabilities(context.project);
-  return Array.from(
-    new Set([...loaded.capabilities.keys(), ...Object.keys(CAPABILITY_TABLE_V1)]),
-  );
+function loadCapabilityTableView(context: RunContext): CapabilityTableView {
+  return buildCapabilityTable(context.bundle, context.project);
 }
 
 /**
@@ -1247,6 +1245,7 @@ async function runDesignStageOnce(
   startStage(context, 'design');
   saveTaskDocument(context.projectDir, context.doc);
   const planHashBefore = planHashOf(plan);
+  const capabilityView = loadCapabilityTableView(context);
   const handler =
     context.deps.stages?.design ?? ((input) => defaultDesignStage(input, context.moduleLoader));
   let design: DesignStageOutcome;
@@ -1261,6 +1260,7 @@ async function runDesignStageOnce(
       taskDir: context.paths.dir,
       now: context.nowFn(),
       attempt,
+      capabilityTable: capabilityView,
     });
   } catch (error) {
     syncBrainUsage(context);
@@ -1320,18 +1320,18 @@ async function validateCasesOnce(
     setState(context, 'VALIDATING');
   }
   startStage(context, 'validate');
-  const gate = evaluateCaseStaticGate(
-    cases,
-    plan,
-    buildCaseStaticGateOptions({
+  const capabilityView = loadCapabilityTableView(context);
+  const gate = evaluateCaseStaticGate(cases, plan, {
+    ...buildCaseStaticGateOptions({
       plan,
       bundle: context.bundle,
       model: context.model,
       projectDir: context.projectDir,
-      capabilityTable: loadCapabilityTable(context),
+      capabilityTable: capabilityView.names,
       now: context.nowFn(),
     }),
-  );
+    capabilityTableEntries: capabilityView.entries,
+  });
   const report = writeValidationArtifacts(context, cases, gate);
   if (gate.passed) {
     gateRecord(context, 'G4', 'passed', {
