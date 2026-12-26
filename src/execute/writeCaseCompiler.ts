@@ -121,10 +121,6 @@ function validateTemplates(
     return;
   }
   for (const expression of templateExpressions(value)) {
-    if (expression.startsWith('secret:')) {
-      pushError(errors, path, 'case_static_invalid', '步骤 input/expect/idempotency_key 不得包含 ${secret:...} 凭据引用');
-      continue;
-    }
     const root = expression.split('.')[0]?.trim() ?? '';
     if (!ALLOWED_TEMPLATE_ROOTS.has(root) && !allowedHandles.has(root)) {
       pushError(errors, path, 'case_static_invalid', `模板变量引用了未声明句柄或未知作用域：\${${expression}}`);

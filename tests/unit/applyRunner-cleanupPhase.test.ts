@@ -607,7 +607,7 @@ describe('写计划独立清理阶段', () => {
               id: 'q-skip',
               action: 'query',
               capability: 'items.get',
-              input: { id: '${rejected.id}' },
+              input: { id: ['${rejected.id}'] },
               expect: { json_path: 'name', exists: true },
             },
             {

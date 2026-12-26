@@ -379,6 +379,19 @@ describe('写用例编译器', () => {
       idempotency_key: '${secret:env:ITEMS_TOKEN}',
     };
     expect(errorText(compile(secretKey, project))).toContain('不得包含 ${secret:...}');
+
+    const arrayTemplate = baseDefinition();
+    arrayTemplate.steps[0] = {
+      ...arrayTemplate.steps[0]!,
+      input: { name: 'x', tags: ['${run.short}', '${input.name}'] },
+    };
+    expect(compile(arrayTemplate, project).ok).toBe(false);
+    const arrayTemplateOk = baseDefinition();
+    arrayTemplateOk.steps[0] = {
+      ...arrayTemplateOk.steps[0]!,
+      input: { name: 'x', tags: ['${run.short}'] },
+    };
+    expect(compile(arrayTemplateOk, project).ok).toBe(true);
   });
 
   it('非法模板引用或非写用例被拒绝', () => {
