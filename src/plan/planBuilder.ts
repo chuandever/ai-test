@@ -139,6 +139,9 @@ export function buildPlanContext(context: PlanBuildContext): Record<string, unkn
       write_allowed: executionModeAllowsWrite(context.bundle),
       rule: 'execution_mode=readonly 时不得规划任何 needs_write=true 的测试点或 write_sandbox 阶段，也不得包含写操作探测（包括空输入保存、越权编辑、删除后回读等需要发起写请求的测试点）；写场景只能通过只读 GET / 页面展示观察。只有 execution_mode 为 readonly_then_write 或 full 时才允许 needs_write=true 且必须放入 write_sandbox 阶段。若某验收标准与 execution_mode 冲突或依赖不可用能力，不要提 blocking=true 的问题；改用 default 自行决断并把该测试点标记为 out_of_scope_reason 或写入非阻塞 gaps，只规划当前能力可执行的部分。blocking=true 的问题会阻塞任务且无法自动答复。',
     },
+    output_guidance: {
+      rule: '可选字段缺省时省略字段而不是写 null（如 gaps[].question_id）；test_points[].oracle.source_refs 只能引用系统模型 sources、验收标准 id 或计划 sources 中已存在的 ref，不要使用 ctx:* 等占位引用。',
+    },
     capability_guidance: {
       rule: 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。',
       available_capabilities: capabilityTable.entries

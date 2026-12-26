@@ -222,6 +222,7 @@ describe('design/runDesign', () => {
       observation_rule: string;
       parser_rule: string;
       requirement_ids_rule: string;
+      evidence_plan_rule: string;
       extension_action_capability: Record<string, string>;
     };
     expect(guidance.unavailable_capabilities).toContain('complex_interaction');
@@ -230,6 +231,7 @@ describe('design/runDesign', () => {
     expect(guidance.observation_rule).toContain('equals: 0');
     expect(guidance.parser_rule).toContain('min_distinct');
     expect(guidance.requirement_ids_rule).toContain('AC-1');
+    expect(guidance.evidence_plan_rule).toContain('required:true');
     const ref = context.action_reference as Record<string, { note?: string }>;
     expect(ref.http_get?.note).toContain('goto');
     expect(guidance.extension_action_capability.http_request).toBe('api_data_assert');
