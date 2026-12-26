@@ -226,28 +226,54 @@ export function caseDef(id = 'tc-1', overrides: Partial<TestCaseV1> = {}): TestC
 }
 
 export function writeCaseDef(id = 'tc-write', capabilities = ['items.create']): TestCaseV1 {
+  const capability = capabilities[0] ?? 'items.create';
   return caseDef(id, {
     read_only: false,
     write: true,
     phase: 2,
     test_point_ids: ['tp-1'],
-    capability_claims: capabilities.map((capability) => ({
-      capability,
+    capability_claims: capabilities.map((name) => ({
+      capability: name,
       available_at_design_time: true,
       fallback: 'blocked' as const,
     })),
+    expected_items: [
+      {
+        id: 'ei-1',
+        description: '写入后回读与输入一致',
+        criterion: 'machine',
+        source: { kind: 'requirement', ref: 'AC-1' },
+        evidence_type: ['data'],
+        step_ids: ['s1'],
+        acceptance_criterion_ids: ['AC-1'],
+      },
+    ],
+    evidence_plan: {
+      items: [
+        {
+          evidence_id: 'ev-1',
+          type: 'data',
+          step_id: 's1',
+          expected_item_ids: ['ei-1'],
+          purpose: '写后回读断言',
+          required: true,
+        },
+      ],
+      min_completeness: 0.95,
+    },
     steps: [
       {
         id: 's1',
-        action: 'expect_visible',
-        selector: '#ok',
+        action: 'seed_data',
+        capability,
+        handle: 'record',
+        input: { name: '写用例-${run.short}' },
         covers: ['ei-1'],
-        timeout_ms: 0,
-        evidence: { types: ['dom'], on: 'always' },
+        evidence: { types: ['data'], on: 'always' },
       },
     ],
     cleanup: {
-      steps: [{ id: 'cleanup', action: 'cleanup_data' }],
+      steps: [{ id: 'c1', action: 'cleanup_data', handle: 'record' }],
       always_run: true,
     },
   });

@@ -390,6 +390,9 @@ export const INTERACTION_ACTIONS = new Set([
 
 /** 该步骤是否声明了可复核的断言或回读；证据门禁与覆盖率校验共用。 */
 export function stepHasExpectation(step: CaseStep): boolean {
+  if (step.action === 'seed_data' || step.action === 'cleanup_data') {
+    return true;
+  }
   const readback = step.readback as ReadbackSpec | undefined;
   if (
     readback &&
@@ -1088,7 +1091,8 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       return;
     }
     const action = asString(stepRecord.action);
-    if (!action || !(CASE_ACTIONS as readonly string[]).includes(action)) {
+    const capabilityAction = action === 'seed_data' || action === 'cleanup_data';
+    if (!action || (!(CASE_ACTIONS as readonly string[]).includes(action) && !capabilityAction)) {
       errors.push(`步骤 #${index + 1} 的 action 不支持：${String(stepRecord.action)}，可选：${CASE_ACTIONS.join(', ')}`);
       return;
     }

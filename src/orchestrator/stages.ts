@@ -13,6 +13,7 @@ import type {
 } from '../contracts/types.js';
 import type { ExecutedCaseRecord } from '../execute/taskExecutor.js';
 import type { LoadedProject } from '../types.js';
+import type { CapabilityTableView } from '../plan/capability.js';
 import { runUnderstand } from '../understand/pipeline.js';
 
 export type OptionalModuleLoader = (specifier: string) => Promise<Record<string, unknown>>;
@@ -49,6 +50,7 @@ export interface PlanStageContext {
   taskId: string;
   taskDir: string;
   now: Date;
+  capabilityTable?: CapabilityTableView;
 }
 
 export interface PlanStageOutcome {
@@ -67,6 +69,7 @@ export interface DesignStageContext {
   taskDir: string;
   now: Date;
   attempt: number;
+  capabilityTable?: CapabilityTableView;
 }
 
 export interface DesignStageOutcome {
@@ -186,6 +189,7 @@ export async function defaultPlanStage(
       taskId: context.taskId,
       taskDir: context.taskDir,
       now: context.now,
+      ...(context.capabilityTable ? { options: { capabilityTable: context.capabilityTable } } : {}),
     }),
     'plan',
   );
@@ -218,6 +222,7 @@ export async function defaultDesignStage(
       taskDir: context.taskDir,
       now: context.now,
       attempt: context.attempt,
+      ...(context.capabilityTable ? { options: { capabilityTable: context.capabilityTable } } : {}),
     }),
     'design',
   );

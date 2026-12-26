@@ -139,15 +139,9 @@ function planExecution(project: LoadedProject, driver: FakeWriteDriver) {
   };
 }
 
-function writeCaseWithoutClaims() {
-  const definition = writeCaseDef();
-  delete (definition as { capability_claims?: unknown }).capability_claims;
-  return definition;
-}
-
 function baseDeps(): OrchestratorDeps {
   return {
-    stages: stageHandlers({ plan: writePlan(), cases: [writeCaseWithoutClaims()] }),
+    stages: stageHandlers({ plan: writePlan(), cases: [writeCaseDef()] }),
     driver: new FakeCaseDriver({
       queries: { '#ok': { visible: true, text: 'ok', count: 1 } },
     }),

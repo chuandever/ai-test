@@ -1,7 +1,7 @@
 import { CASE_ACTIONS_V1 } from '../contracts/constants.js';
 import type { TestCaseV1 } from '../contracts/types.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
-import { capabilityAvailability } from '../plan/capability.js';
+import { capabilityAvailability, type CapabilityTableView } from '../plan/capability.js';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -10,6 +10,7 @@ export interface CompileCaseOptions {
   promptVersion?: string;
   model?: string | null;
   planId?: string;
+  capabilityTable?: CapabilityTableView;
 }
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -27,11 +28,11 @@ function asStringArray(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
 }
 
-function capabilityTruth(name: string): boolean | undefined {
-  return capabilityAvailability(name) ?? CAPABILITY_TABLE_V1[name]?.available;
+function capabilityTruth(name: string, capabilityTable?: CapabilityTableView): boolean | undefined {
+  return capabilityAvailability(name, capabilityTable) ?? CAPABILITY_TABLE_V1[name]?.available;
 }
 
-function normalizeCapabilityClaims(raw: JsonRecord): void {
+function normalizeCapabilityClaims(raw: JsonRecord, capabilityTable?: CapabilityTableView): void {
   const requires = asStringArray(raw.requires);
   const existing = Array.isArray(raw.capability_claims)
     ? raw.capability_claims.filter(isRecord).map((item) => ({ ...item }))
@@ -44,7 +45,7 @@ function normalizeCapabilityClaims(raw: JsonRecord): void {
       continue;
     }
     seen.add(capability);
-    const truth = capabilityTruth(capability);
+    const truth = capabilityTruth(capability, capabilityTable);
     merged.push({
       ...claim,
       capability,
@@ -65,7 +66,7 @@ function normalizeCapabilityClaims(raw: JsonRecord): void {
       continue;
     }
     seen.add(capability);
-    const truth = capabilityTruth(capability);
+    const truth = capabilityTruth(capability, capabilityTable);
     merged.push({
       capability,
       available_at_design_time: truth !== undefined ? truth : false,
@@ -113,7 +114,7 @@ export function compileGeneratedCase(raw: unknown, options: CompileCaseOptions):
   } else {
     record.metadata = { created_at: options.now.toISOString(), tags: [], version: 1 };
   }
-  normalizeCapabilityClaims(record);
+  normalizeCapabilityClaims(record, options.capabilityTable);
   return record as unknown as TestCaseV1;
 }
 

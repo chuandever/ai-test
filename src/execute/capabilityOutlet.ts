@@ -17,7 +17,7 @@ export const CAPABILITY_TABLE_V1: Readonly<Record<string, CapabilityTableEntry>>
     ]),
   ),
   api_data_assert: { available: false, summary: '接口/数据断言能力（尚未启用）' },
-  data_prepare_cleanup: { available: false, summary: '数据准备与清理能力（尚未启用）' },
+  data_prepare_cleanup: { available: true, summary: '数据准备与清理能力（写用例 seed_data/cleanup_data 动作门控）' },
   complex_interaction: { available: false, summary: '复杂交互能力（尚未启用）' },
   visual_compare: { available: false, summary: '视觉/截图比对能力（尚未启用）' },
   a11y_check: { available: false, summary: '可访问性检查能力（尚未启用）' },
@@ -41,7 +41,10 @@ export interface CapabilityDeclaration {
  * 返回用例声明中当前不可用的能力列表：覆盖 requires 与设计期声明为 blocked 回退的能力。
  * 调用方必须在执行任何步骤前收口，不得把缺能力降级为页面可达或断言通过。
  */
-export function missingCaseCapabilities(definition: CapabilityDeclaration): string[] {
+export function missingCaseCapabilities(
+  definition: CapabilityDeclaration,
+  isAvailable: (name: string) => boolean | undefined = isCapabilityAvailableV1,
+): string[] {
   const declared = new Set<string>(definition.requires ?? []);
   for (const claim of definition.capability_claims ?? []) {
     if (claim.fallback === 'blocked') {
@@ -50,7 +53,7 @@ export function missingCaseCapabilities(definition: CapabilityDeclaration): stri
   }
   const missing: string[] = [];
   for (const name of declared) {
-    if (!isCapabilityAvailableV1(name)) {
+    if (isAvailable(name) !== true) {
       missing.push(name);
     }
   }

@@ -209,6 +209,7 @@ export async function runPlan(input: RunPlanInput): Promise<RunPlanResult> {
         acceptanceCriteria,
         config: input.config,
         capabilityTable: capabilityTable.names,
+        capabilityTableEntries: capabilityTable.entries,
       });
       if (validation.valid) {
         return {

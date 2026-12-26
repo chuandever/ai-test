@@ -32,6 +32,7 @@ import { adaptLegacyCase } from '../../../src/design/legacyAdapter.js';
 import { buildCapabilityTable } from '../../../src/plan/capability.js';
 import { computeModelHash, validateTestPlan } from '../../../src/plan/planValidator.js';
 import { buildCaseStaticGateOptions } from '../../../src/design/traceability.js';
+import { createTestProject, cleanup } from '../../helpers.js';
 
 const NOW = new Date('2026-12-25T05:00:00.000Z');
 
@@ -739,19 +740,25 @@ describe('design/runDesign synthetic test point plan invariants', () => {
     ).toBe(true);
   });
 
-  it('可写执行模式下旧写用例合成测试点进入 write_sandbox 阶段', async () => {
+  it('可写执行模式下旧写用例合成测试点进入 write_sandbox，并按能力步骤规则拒绝旧写用例', async () => {
     const plan = singlePointPlan(0);
     plan.strategy.phases = [];
     const bundle = bundleWithMaterials(
       [legacyMaterial('mat-legacy-w', oldWriteCaseYaml())],
       'readonly_then_write',
     );
-    const result = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan }));
-    expect(result.cases).toHaveLength(1);
+    const error = await runDesign(designInput(new MockBrainAdapter(), { bundle, plan })).catch(
+      (err) => err,
+    );
+    expect(error).toBeInstanceOf(V1Error);
+    expect((error as V1Error).code).toBe('BLOCKED');
+    expect((error as V1Error).reasonCode).toBe('case_static_invalid');
     expect(plan.test_points.map((point) => point.test_point_id)).toEqual(['tp-legacy-legacy-w']);
     expect(plan.strategy.phases).toEqual([
       { phase: 'write_sandbox', test_point_ids: ['tp-legacy-legacy-w'] },
     ]);
+    const details = (error as V1Error).details as { validation_errors: Array<{ code: string }> };
+    expect(details.validation_errors.some((item) => item.code === 'case_static_invalid')).toBe(true);
   });
 
   it('合成测试点进入计划后满足 TestPlan 不变量（oracle 来源闭合、验收标准过滤）', async () => {
@@ -781,5 +788,210 @@ describe('design/runDesign synthetic test point plan invariants', () => {
       acceptanceCriteria: (bundle.task.acceptance_criteria ?? []).map((item) => item.id),
     })).toEqual({ valid: true, errors: [] });
     expect(result.plan).toBe(plan);
+  });
+});
+
+describe('design/designPipeline write_sandbox 项目能力可见性', () => {
+  const WRITE_CAPABILITY_YAML = `id: items.create
+title: 创建记录
+effect: write
+operation: data.seed
+scope: data
+description: 写入一条记录
+inputs:
+  name:
+    type: string
+    required: true
+request:
+  method: POST
+  path: /api/items
+readback:
+  path: /api/items/\${result.id}
+  json_path: name
+  equals: "\${input.name}"
+reversible: cleanup
+cleanup:
+  method: DELETE
+  path: /api/items/\${result.id}
+`;
+
+  function writeCaseOutput(plan: TestPlan, capability = 'items.create'): Record<string, unknown> {
+    const caseId = 'tc-write-1';
+    return {
+      cases: [
+        {
+          schema: 'aitest/case@1',
+          id: caseId,
+          title: '创建记录并清理',
+          read_only: false,
+          write: true,
+          phase: 2,
+          plan_id: plan.plan_id,
+          test_point_ids: ['tp-1'],
+          source: { kind: 'generated', generator: 'aitest-brain' },
+          capability_claims: [
+            { capability, available_at_design_time: false, fallback: 'blocked' },
+          ],
+          expected_items: [
+            {
+              id: 'ei-1',
+              description: '创建后回读一致',
+              criterion: 'machine',
+              source: { kind: 'requirement', ref: 'AC-1' },
+              evidence_type: ['data'],
+              step_ids: ['s1'],
+            },
+          ],
+          evidence_plan: {
+            items: [
+              {
+                evidence_id: 'ev-1',
+                type: 'data',
+                step_id: 's1',
+                expected_item_ids: ['ei-1'],
+                purpose: '写后回读',
+                required: true,
+              },
+            ],
+            min_completeness: 0.95,
+          },
+          steps: [
+            {
+              id: 's1',
+              action: 'seed_data',
+              capability,
+              handle: 'record',
+              input: { name: '写用例-${run.short}' },
+              covers: ['ei-1'],
+              evidence: { types: ['data'], on: 'always' },
+            },
+          ],
+          cleanup: {
+            steps: [{ id: 'c1', action: 'cleanup_data', handle: 'record' }],
+            always_run: true,
+          },
+        },
+      ],
+      coverage_map: [{ test_point_id: 'tp-1', case_ids: [caseId] }],
+      questions: [],
+      gaps: [],
+    };
+  }
+
+  it('写批次上下文包含项目能力与写动作，自动加载项目 capabilities', async () => {
+    const project = createTestProject({ baseUrl: 'http://127.0.0.1:4173' });
+    const capDir = path.join(project.dir, 'capabilities');
+    fs.mkdirSync(capDir, { recursive: true });
+    fs.writeFileSync(path.join(capDir, 'items-create.yaml'), WRITE_CAPABILITY_YAML, 'utf8');
+    try {
+      const plan = singlePointPlan(1);
+      plan.test_points[0]!.needs_write = true;
+      plan.test_points[0]!.capability_requirements = ['items.create'];
+      plan.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-1'] }];
+      const bundle = bundleWithMaterials([], 'readonly_then_write');
+      const requests: BrainRequest[] = [];
+      const adapter: BrainAdapter = {
+        backend: 'mock',
+        describe: () => ({
+          backend: 'mock',
+          model: 'mock-model',
+          agent_id: null,
+          prompt_version: 'brain.v1',
+          contract_version: 'contract-v1',
+        }),
+        invoke: async () => {
+          throw new Error('unused');
+        },
+        invokeSingleAttempt: async (request) => {
+          requests.push(request);
+          return {
+            schema: 'aitest/brain-response@1',
+            request_id: request.request_id,
+            task: 'design',
+            status: 'ok',
+            output: writeCaseOutput(plan),
+            warnings: [],
+            echo: {
+              schema_id: request.output.schema_id,
+              context_hash: request.metadata.context_hash,
+            },
+          } as unknown as BrainResponse;
+        },
+      };
+      const result = await runDesign(
+        designInput(adapter, {
+          bundle,
+          plan,
+          options: { sleep: async () => {}, projectDir: project.dir },
+        }),
+      );
+      expect(result.cases).toHaveLength(1);
+      expect(result.cases[0]?.capability_claims).toEqual([
+        { capability: 'items.create', available_at_design_time: true, fallback: 'blocked' },
+      ]);
+      const context = requests[0]?.context as Record<string, unknown>;
+      expect(context.capability_table).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            capability: 'items.create',
+            available: true,
+            effect: 'write',
+            reversible: 'cleanup',
+            scope: 'data',
+          }),
+        ]),
+      );
+      expect(context.action_reference as Record<string, unknown>).toEqual(
+        expect.objectContaining({
+          seed_data: expect.any(Object),
+          cleanup_data: expect.any(Object),
+        }),
+      );
+      expect(Object.keys(context.action_reference as Record<string, unknown>).sort()).toEqual([
+        'cleanup_data',
+        'seed_data',
+      ]);
+      expect(context.constraints).toEqual({
+        phase: 'write_sandbox',
+        read_only: false,
+        write_allowed: true,
+      });
+      const guidance = context.capability_guidance as {
+        unavailable_capabilities: string[];
+        rule: string;
+      };
+      expect(guidance.unavailable_capabilities).not.toContain('data_prepare_cleanup');
+      expect(guidance.rule).toContain('write_sandbox');
+      expect(guidance.rule).toContain('seed_data');
+      const caseSchema = context.case_schema as {
+        $defs: { step: { properties: { action: { enum?: string[] } } } };
+      };
+      expect(caseSchema.$defs.step.properties.action.enum).toEqual(['seed_data', 'cleanup_data']);
+    } finally {
+      cleanup(path.dirname(path.dirname(project.dir)));
+    }
+  });
+
+  it('只读批次不暴露写能力动作且 unavailable 仍列出未启用能力', async () => {
+    const requests: BrainRequest[] = [];
+    const adapter = new MockBrainAdapter({
+      handler: (request) => {
+        requests.push(request);
+        return { response: buildMockBrainResponse(request, { now: NOW }) };
+      },
+    });
+    await runDesign(designInput(adapter));
+    const context = requests[0]?.context as Record<string, unknown>;
+    const actionReference = context.action_reference as Record<string, unknown>;
+    expect(actionReference).not.toHaveProperty('seed_data');
+    expect(actionReference).not.toHaveProperty('cleanup_data');
+    expect(actionReference).toHaveProperty('goto');
+    const guidance = context.capability_guidance as {
+      unavailable_capabilities: string[];
+      rule: string;
+    };
+    expect(guidance.unavailable_capabilities).not.toContain('data_prepare_cleanup');
+    expect(guidance.unavailable_capabilities).toContain('complex_interaction');
+    expect(guidance.rule).toContain('requires 只接受内置 6 项用例能力');
   });
 });

@@ -38,6 +38,7 @@ const EXPECTED_SOURCE_KINDS = new Set<string>([
 ]);
 const EVIDENCE_TYPES = new Set<string>(['dom', 'api', 'data', 'screenshot', 'file', 'manual']);
 const PHASE_WRITE = 'write_sandbox';
+const WRITE_CAPABILITY_ACTIONS = new Set<string>(['seed_data', 'cleanup_data']);
 
 type JsonRecord = Record<string, unknown>;
 
@@ -970,6 +971,7 @@ function validateDesignOutput(
     if (!isRecord(source) || typeof source.kind !== 'string' || !['generated', 'legacy_import', 'manual'].includes(source.kind)) {
       pushError(errors, `${caseBase}.source`, 'case_schema_invalid', '用例缺少合法 source');
     }
+    const writeCase = rawCase.write === true || rawCase.phase === 2;
     const tpIds = asStringArray(rawCase.test_point_ids);
     if (tpIds.length === 0) {
       pushError(errors, `${caseBase}.test_point_ids`, 'case_schema_invalid', '用例缺少 test_point_ids');
@@ -1045,8 +1047,31 @@ function validateDesignOutput(
     if (steps.length === 0) {
       pushError(errors, `${caseBase}.steps`, 'case_schema_invalid', '用例缺少 steps');
     }
+    const cleanup = isRecord(rawCase.cleanup) ? rawCase.cleanup : undefined;
+    const cleanupSteps = Array.isArray(cleanup?.steps) ? cleanup.steps : [];
     const stepIds = new Set<string>();
     const stepById = new Map<string, JsonRecord>();
+    cleanupSteps.forEach((rawStep, cleanupIndex) => {
+      const stepBase = `${caseBase}.cleanup.steps[${cleanupIndex}]`;
+      if (!isRecord(rawStep)) {
+        pushError(errors, stepBase, 'case_schema_invalid', '清理步骤必须是对象');
+        return;
+      }
+      const stepId = rawStep.id;
+      if (typeof stepId !== 'string' || stepId.length === 0) {
+        pushError(errors, `${stepBase}.id`, 'case_schema_invalid', '清理步骤缺少 id');
+      } else if (stepIds.has(stepId)) {
+        pushError(errors, `${stepBase}.id`, 'case_schema_invalid', `步骤 ID 重复：${stepId}`);
+      } else {
+        stepIds.add(stepId);
+        stepById.set(stepId, rawStep);
+      }
+      for (const covered of asStringArray(rawStep.covers)) {
+        if (!itemIds.has(covered)) {
+          pushError(errors, `${stepBase}.covers`, 'unknown_ref', `covers 引用了不存在的预期项：${covered}`);
+        }
+      }
+    });
     steps.forEach((rawStep, stepIndex) => {
       const stepBase = `${caseBase}.steps[${stepIndex}]`;
       if (!isRecord(rawStep)) {
@@ -1088,7 +1113,7 @@ function validateDesignOutput(
           coveringSteps.push(step);
         }
       }
-      for (const step of steps) {
+      for (const step of [...steps, ...cleanupSteps]) {
         if (isRecord(step) && asStringArray(step.covers).includes(itemId) && !coveringSteps.includes(step)) {
           coveringSteps.push(step);
         }
@@ -1097,9 +1122,12 @@ function validateDesignOutput(
         pushError(errors, `${caseBase}.expected_items`, 'case_expected_item_uncovered', `machine 预期项未被步骤覆盖：${itemId}`);
         continue;
       }
-      const hasObservation = coveringSteps.some(
-        (step) => typeof step.action === 'string' && OBSERVATION_ACTIONS.has(step.action),
-      );
+      const hasObservation = coveringSteps.some((step) => {
+        const action = typeof step.action === 'string' ? step.action : '';
+        return (
+          OBSERVATION_ACTIONS.has(action) || (writeCase && WRITE_CAPABILITY_ACTIONS.has(action))
+        );
+      });
       if (!hasObservation) {
         pushError(errors, `${caseBase}.expected_items`, 'case_empty_assertion', `machine 预期项缺少断言/回读步骤：${itemId}`);
       }
@@ -1134,7 +1162,6 @@ function validateDesignOutput(
       });
     }
 
-    const writeCase = rawCase.write === true || rawCase.phase === 2;
     if (writeCase) {
       if (readonlyPhase) {
         pushError(errors, caseBase, 'case_write_not_allowed', '只读阶段不得包含写用例');
