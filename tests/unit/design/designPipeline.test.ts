@@ -233,6 +233,7 @@ describe('design/runDesign', () => {
     expect(guidance.parser_rule).toContain('min_distinct');
     expect(guidance.requirement_ids_rule).toContain('AC-1');
     expect(guidance.evidence_plan_rule).toContain('required:true');
+    expect(guidance.evidence_plan_rule).toContain('continue_readonly');
     expect(guidance.data_rule).toContain('AITEST_USER');
     const ref = context.action_reference as Record<string, { note?: string }>;
     expect(ref.http_get?.note).toContain('goto');

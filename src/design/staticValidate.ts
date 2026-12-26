@@ -714,6 +714,18 @@ export function validateCasesStatic(
     if (isRecord(evidencePlan) && Array.isArray(evidencePlan.items)) {
       const evidenceIds = new Set<string>();
       const requiredBindings = new Map<string, Set<string>>();
+      const stepIndexById = new Map(
+        steps.map((step, index) => [typeof step.id === 'string' ? step.id : '', index]),
+      );
+      const firstObservationIndex = steps.findIndex(
+        (step) => typeof step.action === 'string' && OBSERVATION_ACTIONS.has(step.action),
+      );
+      const continueOnFailure = candidate.on_failure === 'continue_readonly';
+      const expectedById = new Map(
+        expectedItems
+          .filter((item) => typeof item.id === 'string')
+          .map((item) => [item.id as string, item] as const),
+      );
       if (
         evidencePlan.min_completeness !== undefined &&
         (typeof evidencePlan.min_completeness !== 'number' ||
@@ -783,6 +795,79 @@ export function validateCasesStatic(
             'case_static_invalid',
             `binding:${evidenceId}:no_expected_item`,
           );
+        }
+        const evidenceType = typeof rawEvidence.type === 'string' ? rawEvidence.type : '';
+        const generatedCase = candidate.source?.kind === 'generated';
+        const boundStepRecord = boundStep as unknown as Record<string, unknown> | undefined;
+        const stepEvidence = isRecord(boundStepRecord?.evidence) ? boundStepRecord?.evidence : undefined;
+        const stepEvidenceTypes = asStringArray(stepEvidence?.types);
+        const boundStepAction = typeof boundStep?.action === 'string' ? boundStep.action : '';
+        if (generatedCase && evidenceType === 'manual') {
+          if (rawEvidence.required === true) {
+            push(
+              errors,
+              `${evidencePath}.required`,
+              'case_static_invalid',
+              `证据项 ${evidenceId} 为 manual 类型，不得设为 required:true；机器可断言项必须使用可自动采集证据`,
+            );
+          }
+          const boundToMachine = [...boundIds].some(
+            (expectedId) => expectedById.get(expectedId)?.criterion !== 'manual',
+          );
+          if (boundToMachine) {
+            push(
+              errors,
+              `${evidencePath}.expected_item_ids`,
+              'case_static_invalid',
+              `manual 证据只能绑定 manual 预期项：${evidenceId}`,
+            );
+          }
+        }
+        if (generatedCase && evidenceType === 'screenshot' && boundStep) {
+          if (boundStepAction !== 'screenshot' && !stepEvidenceTypes.includes('screenshot')) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `截图证据项 ${evidenceId} 绑定的步骤 ${stepId} 未声明 screenshot 证据采集（需 action=screenshot 或在步骤 evidence.types 包含 screenshot）`,
+            );
+          }
+        }
+        if (generatedCase && evidenceType === 'api' && boundStep) {
+          const apiActions = new Set(['http_get', 'wait_for_response', 'expect_response', 'http_request']);
+          if (!apiActions.has(boundStepAction) && !stepEvidenceTypes.includes('api')) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `api 证据项 ${evidenceId} 绑定的步骤 ${stepId} 不产生接口证据（需绑定 http_get/wait_for_response/expect_response 或声明 evidence.types 含 api 的步骤）`,
+            );
+          }
+        }
+        if (generatedCase && boundStep && !continueOnFailure && firstObservationIndex >= 0) {
+          const boundIndex = stepIndexById.get(stepId) ?? -1;
+          if (evidenceType === 'screenshot' && boundStepAction === 'screenshot' && boundIndex > firstObservationIndex) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `截图证据项 ${evidenceId} 绑定在首个断言之后的独立截图步骤 ${stepId}；未设置 on_failure: continue_readonly 时前序断言失败会导致截图缺失，请设置 on_failure: continue_readonly 或改用断言步骤的 evidence.types 含 screenshot`,
+            );
+          }
+          const earlierObservation = steps
+            .slice(0, Math.max(0, boundIndex))
+            .some((step) => {
+              const action = typeof step.action === 'string' ? step.action : '';
+              return OBSERVATION_ACTIONS.has(action) || action === 'http_get';
+            });
+          if (evidenceType === 'api' && rawEvidence.required === true && earlierObservation) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `必需接口证据项 ${evidenceId} 绑定在步骤 ${stepId}，其前存在断言步骤；未设置 on_failure: continue_readonly 时前序断言失败会导致该证据缺失，请设置 on_failure: continue_readonly 或把必需证据绑定到更早的 http_get 步骤`,
+            );
+          }
         }
         if (rawEvidence.required === true) {
           for (const bound of boundIds) {

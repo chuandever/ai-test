@@ -801,3 +801,99 @@ describe('design/staticValidate G4 capture 接口声明', () => {
     expect(validateCasesStatic([matchedDeclared], examplePlan(), options()).passed).toBe(true);
   });
 });
+
+describe('design/staticValidate G4 生成用例证据绑定规则', () => {
+  it('manual 证据不得 required:true 或绑定 machine 预期项', () => {
+    const bad = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-manual',
+        type: 'manual',
+        step_id: 's1',
+        expected_item_ids: ['ei-1'],
+        purpose: '人工确认',
+        required: true,
+      });
+    });
+    const errors = validateCasesStatic([bad], examplePlan(), options()).errors;
+    expect(errors.some((error) => error.message.includes('不得设为 required:true'))).toBe(true);
+    expect(errors.some((error) => error.message.includes('manual 证据只能绑定 manual 预期项'))).toBe(true);
+
+    const optionalManual = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-manual-2',
+        type: 'manual',
+        step_id: 's1',
+        expected_item_ids: ['ei-1'],
+        purpose: '人工确认',
+        required: false,
+      });
+    });
+    expect(
+      validateCasesStatic([optionalManual], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('manual 证据只能绑定 manual 预期项'),
+      ),
+    ).toBe(true);
+  });
+
+  it('screenshot/api 证据必须绑定实际产出对应证据的步骤', () => {
+    const badShot = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-shot',
+        type: 'screenshot',
+        step_id: 'check-list-hidden',
+        expected_item_ids: ['ei-2'],
+        purpose: '截图',
+        required: false,
+      });
+    });
+    expect(
+      validateCasesStatic([badShot], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('未声明 screenshot 证据采集'),
+      ),
+    ).toBe(true);
+
+    const badApi = caseWith((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-api',
+        type: 'api',
+        step_id: 'check-list-hidden',
+        expected_item_ids: ['ei-2'],
+        purpose: '接口证据',
+        required: false,
+      });
+    });
+    expect(
+      validateCasesStatic([badApi], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不产生接口证据'),
+      ),
+    ).toBe(true);
+  });
+
+  it('必需 api 证据绑定在后续 http_get 步骤时要求 on_failure: continue_readonly', () => {
+    const build = (continueOnFailure: boolean): TestCaseV1 =>
+      caseWith((item) => {
+        item.steps = [
+          { id: 's1', action: 'goto', path: '/' },
+          { id: 's2', action: 'http_get', path: '/api/a', expect: { status: 200 }, covers: ['ei-1'] },
+          { id: 's3', action: 'http_get', path: '/api/b', expect: { status: 200 }, covers: ['ei-2'] },
+        ];
+        item.evidence_plan.items = [
+          { evidence_id: 'ev-1', type: 'api', step_id: 's2', expected_item_ids: ['ei-1'], purpose: 'a', required: true },
+          { evidence_id: 'ev-2', type: 'api', step_id: 's3', expected_item_ids: ['ei-2'], purpose: 'b', required: true },
+        ];
+        if (continueOnFailure) {
+          item.on_failure = 'continue_readonly';
+        }
+      });
+    expect(
+      validateCasesStatic([build(false)], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('前存在断言步骤'),
+      ),
+    ).toBe(true);
+    expect(
+      validateCasesStatic([build(true)], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('前存在断言步骤'),
+      ),
+    ).toBe(false);
+  });
+});
