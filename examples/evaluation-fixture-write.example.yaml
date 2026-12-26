@@ -1,0 +1,33 @@
+schema: aitest/evaluation-fixture@1
+fixture_id: fp-article-write-closure
+function_point_ids: [FP-3]
+variant: clean
+target:
+  base_url: http://127.0.0.1:3000
+  reset_ref: scripts/reset-data.sh
+  allowed_hosts: [127.0.0.1]
+execution_mode: full
+execution:
+  write_policy:
+    approval_ref: CR-2026-001
+  capabilities_available:
+    - article.create
+    - article.update
+    - article.list
+write_approval:
+  approved_by: operator
+  approval_ref: CR-2026-001
+input_materials:
+  - material_id: mat-001
+    kind: requirement
+    ref: requirements/article-crud.md
+task_goal: 验证登录用户创建、编辑、删除文章后清理回读无残留
+acceptance_criteria:
+  - id: AC-1
+    text: 登录用户可创建文章并在编辑后回读到新标题
+  - id: AC-2
+    text: 删除文章后按唯一标记过滤列表为空
+ground_truth:
+  expected_verdict: pass
+  defects: []
+  manual_review_required: false

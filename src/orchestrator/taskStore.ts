@@ -4,7 +4,7 @@ import path from 'node:path';
 import { V1Error } from '../contracts/errors.js';
 import { shortHash8, validateWithSchema } from '../contracts/loader.js';
 import { CONTRACT_VERSION } from '../contracts/constants.js';
-import type { ConfigV1 } from '../contracts/types.js';
+import type { ConfigV1, CleanupSummary, TaskCancellation } from '../contracts/types.js';
 import { TOOL_VERSION } from '../core/version.js';
 import {
   ensureDir,
@@ -133,9 +133,11 @@ export interface TaskDocument {
   pending_approvals?: string[];
   checkpoint?: TaskCheckpointRef;
   knowledge: { hits: unknown[]; stale: unknown[]; updated: unknown[] };
+  cleanup?: CleanupSummary;
+  cancellation?: TaskCancellation;
   version: {
     tool_version: string;
-    contract_version: 'contract-v1';
+    contract_version: 'contract-v1' | 'contract-v2';
     prompt_version: string;
     model: string | null;
     backend: 'multica-agent' | 'http' | 'mock';

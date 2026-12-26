@@ -71,7 +71,7 @@ describe('orchestrator/taskStore', () => {
         ['design', 'deliver', 'execute', 'intake', 'judge', 'plan', 'understand', 'validate', 'confirm'].sort(),
       );
       expect(created.retries.brain.max).toBe(3);
-      expect(created.version.contract_version).toBe('contract-v1');
+      expect(created.version.contract_version).toBe('contract-v2');
       saveTaskDocument(dir, created);
       expect(taskExists(dir, created.task_id)).toBe(true);
       const loaded = loadTaskDocument(dir, created.task_id);

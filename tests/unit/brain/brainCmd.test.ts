@@ -111,7 +111,7 @@ describe('aitest brain check', () => {
       model: 'mock',
       agent_id: null,
       prompt_version: 'brain.v1',
-      contract_version: 'contract-v1',
+      contract_version: 'contract-v2',
       reachable: null,
     });
     const human = await h.run(['brain', 'check']);
@@ -131,7 +131,7 @@ describe('aitest brain check', () => {
     expect(data.instructions_generic).toBe(true);
     expect(data.schema_check).toEqual({ passed: true, errors: [] });
     expect(typeof data.latency_ms).toBe('number');
-    expect(data.contract_version).toBe('contract-v1');
+    expect(data.contract_version).toBe('contract-v2');
     const human = await h.run(['brain', 'check', '--smoke']);
     expect(human.code).toBe(0);
     expect(human.out).toContain('Brain 冒烟通过');

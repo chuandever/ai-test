@@ -580,6 +580,8 @@ export interface TaskStateDoc {
   blockers: unknown[];
   checkpoint?: Record<string, unknown>;
   knowledge: Record<string, unknown>;
+  cleanup?: CleanupSummary;
+  cancellation?: TaskCancellation;
   version: Record<string, unknown>;
 }
 
@@ -713,7 +715,186 @@ export interface WriteApproval {
   approved_at: string;
   irreversible: boolean;
   write_policy_hash: string;
+  capability_hashes?: CapabilityHash[];
   note?: string;
+}
+
+export interface CapabilityHash {
+  capability_id: string;
+  sha256: string;
+}
+
+export interface CleanupReadback {
+  passed: boolean;
+  values?: Record<string, unknown>;
+  message?: string;
+}
+
+export interface CleanupLedgerCleanup {
+  attempted: boolean;
+  ok: boolean;
+  kind: 'cleanup' | 'restore';
+  method?: string;
+  url?: string;
+  status?: number;
+  message?: string;
+  readback?: CleanupReadback;
+}
+
+export interface CleanupLedgerEntry {
+  ledger_id: string;
+  case_id: string;
+  step_id?: string;
+  operation: string;
+  scope?: string;
+  target?: string;
+  before: unknown;
+  after?: unknown;
+  readback: CleanupReadback;
+  cleanup: CleanupLedgerCleanup;
+  cleanup_required?: boolean;
+  status: 'aborted' | 'applied' | 'cleaned' | 'restored' | 'residue';
+  residue: boolean;
+  residue_reason?: string;
+  error?: string;
+  at: string;
+  cleanup_context?: Record<string, unknown>;
+}
+
+export interface CleanupResidue {
+  ledger_id: string;
+  case_id: string;
+  operation: string;
+  target?: string;
+  reason: string;
+}
+
+export interface CleanupTotals {
+  writes: number;
+  cleaned: number;
+  restored: number;
+  applied: number;
+  aborted: number;
+  residue: number;
+}
+
+export interface CleanupLedger {
+  schema?: 'aitest/cleanup-ledger@1';
+  entries: CleanupLedgerEntry[];
+  residue: CleanupResidue[];
+  totals: CleanupTotals;
+}
+
+export interface CleanupReadbackTotals {
+  entries_total: number;
+  entries_passed: number;
+  post_cleanup_total: number;
+  post_cleanup_passed: number;
+}
+
+export interface CleanupSummary {
+  attempted: number;
+  ok: number;
+  residue: number;
+  pending: number;
+  residue_items: CleanupResidue[];
+  readback: CleanupReadbackTotals;
+  ledger_ref: string;
+  at: string;
+}
+
+export interface TaskCancellation {
+  requested_at: string;
+  mode: 'cancel' | 'resumable';
+  reason?: string;
+  resolved_at?: string;
+  outcome?: 'cancelled' | 'resumable_stop' | 'residue';
+}
+
+export interface WriteClosureCleanup {
+  attempted: boolean;
+  ok: boolean;
+  kind: 'cleanup' | 'restore';
+  method?: string;
+  url?: string;
+  status?: number;
+  readback?: CleanupReadback;
+}
+
+export interface WriteClosureEntry {
+  ledger_id: string;
+  step_id?: string;
+  operation: string;
+  status: 'aborted' | 'applied' | 'cleaned' | 'restored' | 'residue';
+  residue: boolean;
+  cleanup: WriteClosureCleanup;
+}
+
+export interface WriteClosurePostCleanupReadback {
+  step_id: string;
+  capability?: string;
+  result: 'passed' | 'failed' | 'blocked';
+  readback?: Record<string, unknown>;
+  assertions?: Array<Record<string, unknown>>;
+}
+
+export interface WriteClosureCase {
+  case_id: string;
+  run_id: string;
+  status: 'passed' | 'failed' | 'blocked';
+  completed: boolean;
+  ledger_totals: CleanupTotals;
+  entries: WriteClosureEntry[];
+  post_cleanup_readback: WriteClosurePostCleanupReadback[];
+}
+
+export interface WriteClosure {
+  schema: 'aitest/write-closure@1';
+  task_id: string;
+  generated_at: string;
+  cases: WriteClosureCase[];
+  cleanup: {
+    attempted: number;
+    ok: number;
+    residue: number;
+    pending: number;
+  };
+  readback: CleanupReadbackTotals;
+  residue: CleanupResidue[];
+  cancel?: {
+    requested_at: string;
+    mode: 'cancel' | 'resumable';
+    reason?: string;
+  };
+  resume?: {
+    resumed_at: string;
+    final_state: string;
+    completed_before: number;
+    remaining_cases: string[];
+  };
+}
+
+export interface WritePlanManifestEntry {
+  case_id: string;
+  path: string;
+  sha256: string;
+  compiled_at: string;
+  capability_ids: string[];
+  capability_hashes: CapabilityHash[];
+}
+
+export interface WritePlansManifest {
+  schema: 'aitest/write-plans@1';
+  task_id: string;
+  plans: WritePlanManifestEntry[];
+}
+
+export interface CancelRequest {
+  schema: 'aitest/cancel-request@1';
+  task_id: string;
+  mode: 'cancel' | 'resumable';
+  reason?: string;
+  requested_at: string;
 }
 
 export interface CliResponseError {

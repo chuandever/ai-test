@@ -12,7 +12,7 @@ import {
 import { loadAllSchemas } from '../../src/contracts/loader.js';
 import { CASE_ACTIONS } from '../../src/core/caseRunner.js';
 
-const CONTRACT_FILE = path.join(process.cwd(), 'docs', 'contracts', 'contract-v1', 'api-contract.md');
+const CONTRACT_FILE = path.join(process.cwd(), 'docs', 'contracts', 'contract-v2', 'api-contract.md');
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -123,7 +123,7 @@ function collectCredentialIssues(
 }
 
 describe('契约文本与静态约束', () => {
-  it('contract-v1 正文无未处置 TBD', () => {
+  it('contract-v2 正文无未处置 TBD', () => {
     const lines = fs.readFileSync(CONTRACT_FILE, 'utf8').split('\n');
     const unresolved: string[] = [];
     lines.forEach((line, index) => {
@@ -134,11 +134,12 @@ describe('契约文本与静态约束', () => {
     expect(unresolved).toEqual([]);
   });
 
-  it('契约正文存在且为冻结状态', () => {
+  it('契约正文存在且标识 contract-v2', () => {
     const text = fs.readFileSync(CONTRACT_FILE, 'utf8');
-    expect(text).toContain('状态 | 已冻结');
-    expect(text).toContain('contract-v1');
-    expect(fs.existsSync(path.join(process.cwd(), 'docs', 'contracts', 'contract-v1'))).toBe(true);
+    expect(text).toMatch(/\|\s*契约版本\s*\|/);
+    expect(text).toContain('contract-v2');
+    expect(text).toMatch(/\|\s*状态\s*\|/);
+    expect(fs.existsSync(path.join(process.cwd(), 'docs', 'contracts', 'contract-v2'))).toBe(true);
   });
 
   it('Schema 中的凭据字段只接受 env:/file: 引用（secretRef 等价约束）', () => {

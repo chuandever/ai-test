@@ -524,6 +524,42 @@
         },
         "url": {
           "type": "string"
+        },
+        "capability": {
+          "type": "string"
+        },
+        "handle": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "input": {
+          "type": "object"
+        },
+        "expect": {
+          "type": "object"
+        },
+        "expect_rejection": {
+          "type": "object",
+          "required": ["status"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer",
+                "minimum": 400,
+                "maximum": 499
+              }
+            },
+            "body_contains": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "idempotency_key": {
+          "type": "string"
         }
       },
       "additionalProperties": true

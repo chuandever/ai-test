@@ -325,7 +325,6 @@ describe('buildFixtureInputBundle', () => {
     const fallback = loadSingle({
       target: { base_url: 'urn:example:test' },
       autonomy_level: 'L9' as unknown as 'L3',
-      execution_mode: 'bogus' as unknown as 'readonly',
     });
     const fallbackBundle = buildFixtureInputBundle({
       fixture: fallback.loaded,
@@ -337,6 +336,11 @@ describe('buildFixtureInputBundle', () => {
     });
     expect(fallbackBundle.task.autonomy_level).toBe('L3');
     expect(fallbackBundle.task.execution_mode).toBe('readonly');
+    expectEvalInvalid(() =>
+      loadSingle({
+        execution_mode: 'bogus' as unknown as 'readonly',
+      }),
+    );
     const fallbackEnv = (fallbackBundle.target as { environments: Array<Record<string, unknown>> })
       .environments[0]!;
     expect(fallbackEnv.allowed_hosts).toEqual(['localhost']);

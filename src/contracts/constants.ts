@@ -1,4 +1,4 @@
-export const CONTRACT_VERSION = 'contract-v1' as const;
+export const CONTRACT_VERSION = 'contract-v2' as const;
 
 export const PROMPT_VERSION = 'brain.v1' as const;
 
@@ -24,6 +24,10 @@ export const SCHEMA_IDS = {
   config: 'aitest/config@1',
   planApproval: 'aitest/plan-approval@1',
   writeApproval: 'aitest/write-approval@1',
+  cleanupLedger: 'aitest/cleanup-ledger@1',
+  writeClosure: 'aitest/write-closure@1',
+  writePlans: 'aitest/write-plans@1',
+  cancelRequest: 'aitest/cancel-request@1',
   cliResponse: CLI_RESPONSE_SCHEMA,
 } as const;
 
@@ -32,6 +36,8 @@ export type SchemaId = (typeof SCHEMA_IDS)[keyof typeof SCHEMA_IDS];
 export const SCHEMA_FILES = [
   'brain-request',
   'brain-response',
+  'cancel-request',
+  'cleanup-ledger',
   'cli-response',
   'config',
   'evaluation-fixture',
@@ -50,6 +56,8 @@ export const SCHEMA_FILES = [
   'test-plan',
   'verdict',
   'write-approval',
+  'write-closure',
+  'write-plans',
 ] as const;
 
 export type SchemaFileName = (typeof SCHEMA_FILES)[number];
@@ -74,6 +82,10 @@ export const SCHEMA_FILE_BY_ID: Readonly<Record<SchemaId, SchemaFileName>> = {
   [SCHEMA_IDS.config]: 'config',
   [SCHEMA_IDS.planApproval]: 'plan-approval',
   [SCHEMA_IDS.writeApproval]: 'write-approval',
+  [SCHEMA_IDS.cleanupLedger]: 'cleanup-ledger',
+  [SCHEMA_IDS.writeClosure]: 'write-closure',
+  [SCHEMA_IDS.writePlans]: 'write-plans',
+  [SCHEMA_IDS.cancelRequest]: 'cancel-request',
   [SCHEMA_IDS.cliResponse]: 'cli-response',
 };
 

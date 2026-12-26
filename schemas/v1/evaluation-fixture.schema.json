@@ -20,6 +20,17 @@
       }
     },
     "input_materials": { "type": "array", "items": {} },
+    "execution_mode": { "enum": ["readonly", "readonly_then_write", "full"] },
+    "execution": { "type": "object" },
+    "write_approval": {
+      "type": "object",
+      "required": ["approved_by"],
+      "additionalProperties": false,
+      "properties": {
+        "approved_by": { "type": "string", "minLength": 1 },
+        "approval_ref": { "type": "string" }
+      }
+    },
     "task_goal": { "type": "string", "minLength": 1 },
     "acceptance_criteria": {
       "type": "array",

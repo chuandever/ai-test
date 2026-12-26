@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/cleanup-ledger.schema.json",
+  "title": "aitest cleanup ledger v1",
+  "type": "object",
+  "required": ["entries", "residue", "totals"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/cleanup-ledger@1" },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/cleanupLedgerEntry" }
+    },
+    "residue": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/cleanupResidue" }
+    },
+    "totals": {
+      "type": "object",
+      "required": ["writes", "cleaned", "restored", "applied", "aborted", "residue"],
+      "additionalProperties": false,
+      "properties": {
+        "writes": { "type": "integer", "minimum": 0 },
+        "cleaned": { "type": "integer", "minimum": 0 },
+        "restored": { "type": "integer", "minimum": 0 },
+        "applied": { "type": "integer", "minimum": 0 },
+        "aborted": { "type": "integer", "minimum": 0 },
+        "residue": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "readback": {
+      "type": "object",
+      "required": ["passed"],
+      "additionalProperties": true,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "values": { "type": "object" },
+        "message": { "type": "string" }
+      }
+    },
+    "cleanupResidue": {
+      "type": "object",
+      "required": ["ledger_id", "case_id", "operation", "reason"],
+      "additionalProperties": true,
+      "properties": {
+        "ledger_id": { "type": "string", "minLength": 1 },
+        "case_id": { "type": "string", "minLength": 1 },
+        "operation": { "type": "string", "minLength": 1 },
+        "target": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "cleanupResult": {
+      "type": "object",
+      "required": ["attempted", "ok", "kind"],
+      "additionalProperties": true,
+      "properties": {
+        "attempted": { "type": "boolean" },
+        "ok": { "type": "boolean" },
+        "kind": { "enum": ["cleanup", "restore"] },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "status": { "type": "number" },
+        "message": { "type": "string" },
+        "readback": { "$ref": "#/$defs/readback" }
+      }
+    },
+    "cleanupLedgerEntry": {
+      "type": "object",
+      "required": [
+        "ledger_id", "case_id", "operation", "before", "readback", "cleanup",
+        "status", "residue", "at"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "ledger_id": { "type": "string", "minLength": 1 },
+        "case_id": { "type": "string", "minLength": 1 },
+        "step_id": { "type": "string" },
+        "operation": { "type": "string", "minLength": 1 },
+        "scope": { "type": "string" },
+        "target": { "type": "string" },
+        "before": {},
+        "after": {},
+        "readback": { "$ref": "#/$defs/readback" },
+        "cleanup": { "$ref": "#/$defs/cleanupResult" },
+        "cleanup_required": { "type": "boolean" },
+        "status": { "enum": ["aborted", "applied", "cleaned", "restored", "residue"] },
+        "residue": { "type": "boolean" },
+        "residue_reason": { "type": "string" },
+        "error": { "type": "string" },
+        "at": { "type": "string", "format": "date-time" },
+        "cleanup_context": { "type": "object" }
+      }
+    }
+  }
+}

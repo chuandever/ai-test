@@ -1,0 +1,139 @@
+{
+  "schema": "aitest/write-closure@1",
+  "task_id": "task-20261226-5e6f7a8b",
+  "generated_at": "2026-12-26T10:05:00.000Z",
+  "cases": [
+    {
+      "case_id": "tc-article-crud-write",
+      "run_id": "run-20261226-11111111",
+      "status": "blocked",
+      "completed": false,
+      "ledger_totals": {
+        "writes": 1,
+        "cleaned": 0,
+        "restored": 1,
+        "applied": 1,
+        "aborted": 0,
+        "residue": 0
+      },
+      "entries": [
+        {
+          "ledger_id": "wl-11111111",
+          "step_id": "s3",
+          "operation": "article.update",
+          "status": "restored",
+          "residue": false,
+          "cleanup": {
+            "attempted": true,
+            "ok": true,
+            "kind": "restore",
+            "method": "PUT",
+            "url": "http://127.0.0.1:3000/api/articles/e2e-demo-1",
+            "status": 200,
+            "readback": {
+              "passed": true,
+              "values": { "request": { "status": 200 }, "title": "e2e-demo-1" }
+            }
+          }
+        }
+      ],
+      "post_cleanup_readback": [
+        {
+          "step_id": "qc1",
+          "capability": "article.list",
+          "result": "passed",
+          "readback": {
+            "request": { "method": "GET", "url": "http://127.0.0.1:3000/api/articles?tag=demo", "status": 200 },
+            "body_preview": "{\"articlesCount\":0}"
+          },
+          "assertions": [
+            {
+              "kind": "json_path",
+              "expected": "0",
+              "actual": "0",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "tc-article-crud-write",
+      "run_id": "run-20261226-22222222",
+      "status": "passed",
+      "completed": true,
+      "ledger_totals": {
+        "writes": 1,
+        "cleaned": 1,
+        "restored": 0,
+        "applied": 1,
+        "aborted": 0,
+        "residue": 0
+      },
+      "entries": [
+        {
+          "ledger_id": "wl-22222222",
+          "step_id": "s1",
+          "operation": "article.create",
+          "status": "cleaned",
+          "residue": false,
+          "cleanup": {
+            "attempted": true,
+            "ok": true,
+            "kind": "cleanup",
+            "method": "DELETE",
+            "url": "http://127.0.0.1:3000/api/articles/e2e-demo-2",
+            "status": 204,
+            "readback": {
+              "passed": true,
+              "values": { "request": { "status": 404 } }
+            }
+          }
+        }
+      ],
+      "post_cleanup_readback": [
+        {
+          "step_id": "qc1",
+          "capability": "article.list",
+          "result": "passed",
+          "readback": {
+            "request": { "method": "GET", "url": "http://127.0.0.1:3000/api/articles?tag=demo", "status": 200 },
+            "body_preview": "{\"articlesCount\":0}"
+          },
+          "assertions": [
+            {
+              "kind": "json_path",
+              "expected": "0",
+              "actual": "0",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "cleanup": {
+    "attempted": 2,
+    "ok": 2,
+    "residue": 0,
+    "pending": 0
+  },
+  "readback": {
+    "entries_total": 2,
+    "entries_passed": 2,
+    "post_cleanup_total": 2,
+    "post_cleanup_passed": 2
+  },
+  "residue": [],
+  "cancel": {
+    "requested_at": "2026-12-26T10:01:00.000Z",
+    "mode": "resumable",
+    "reason": "写阶段中途取消并恢复"
+  },
+  "resume": {
+    "resumed_at": "2026-12-26T10:02:00.000Z",
+    "final_state": "COMPLETED",
+    "completed_before": 0,
+    "remaining_cases": ["tc-article-crud-write"]
+  }
+}

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { loadSchema } from '../../src/contracts/loader.js';
 import { deepEqual } from '../../src/contracts/schemaValidator.js';
 
-const CONTRACT_FILE = path.join(process.cwd(), 'docs', 'contracts', 'contract-v1', 'api-contract.md');
+const CONTRACT_FILE = path.join(process.cwd(), 'docs', 'contracts', 'contract-v2', 'api-contract.md');
 
 interface DocTable {
   heading: string;
@@ -118,7 +118,7 @@ function parseRequiredCell(cell: string): RequiredKind {
   if (text.startsWith('是')) {
     return 'required';
   }
-  if (text.includes('写用例必填')) {
+  if (text.includes('写用例必填') || text === '条件') {
     return 'conditional';
   }
   if (text.includes('机器断言步骤必填')) {
@@ -310,6 +310,13 @@ const TABLE_SPECS: TableSpec[] = [
     matches: (table) => hasLead(table, '`steps[]` 扩展'),
   },
   {
+    name: 'CaseCapabilityStepFields',
+    schema: 'test-case-v1',
+    schemaPath: ['$defs', 'step'],
+    exhaustive: false,
+    matches: (table) => hasLead(table, '能力步骤字段（`steps[]` 与 `cleanup.steps[]` 共用）'),
+  },
+  {
     name: 'Verdict',
     schema: 'verdict',
     schemaPath: [],
@@ -329,6 +336,42 @@ const TABLE_SPECS: TableSpec[] = [
     schemaPath: [],
     exhaustive: true,
     matches: (table) => table.heading.includes('### 5.8'),
+  },
+  {
+    name: 'CleanupLedger',
+    schema: 'cleanup-ledger',
+    schemaPath: [],
+    exhaustive: true,
+    matches: (table) =>
+      table.heading.includes('5.9.1') && !hasLead(table, '`CleanupLedgerEntry` 字段：'),
+  },
+  {
+    name: 'CleanupLedgerEntry',
+    schema: 'cleanup-ledger',
+    schemaPath: ['$defs', 'cleanupLedgerEntry'],
+    exhaustive: true,
+    matches: (table) => hasLead(table, '`CleanupLedgerEntry` 字段：'),
+  },
+  {
+    name: 'WriteClosure',
+    schema: 'write-closure',
+    schemaPath: [],
+    exhaustive: true,
+    matches: (table) => table.heading.includes('5.9.2'),
+  },
+  {
+    name: 'WritePlans',
+    schema: 'write-plans',
+    schemaPath: [],
+    exhaustive: true,
+    matches: (table) => table.heading.includes('5.9.3'),
+  },
+  {
+    name: 'CancelRequest',
+    schema: 'cancel-request',
+    schemaPath: [],
+    exhaustive: true,
+    matches: (table) => table.heading.includes('5.9.4'),
   },
 ];
 

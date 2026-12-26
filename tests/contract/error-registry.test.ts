@@ -15,7 +15,7 @@ import {
   typicalReasonCodes,
 } from '../../src/contracts/errorRegistry.js';
 
-const CONTRACT_FILE = path.join(process.cwd(), 'docs', 'contracts', 'contract-v1', 'api-contract.md');
+const CONTRACT_FILE = path.join(process.cwd(), 'docs', 'contracts', 'contract-v2', 'api-contract.md');
 
 function splitCells(row: string): string[] {
   const cells: string[] = [];
