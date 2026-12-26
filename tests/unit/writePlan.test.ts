@@ -105,4 +105,159 @@ describe('写计划解析', () => {
     expect(() => loadWritePlan(path.join(dir, 'invalid.yaml'))).toThrow(/写计划校验失败/);
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it('解析独立清理阶段 cleanup_steps 与 expect_rejection', () => {
+    const parsed = parseWritePlan({
+      ...valid(),
+      steps: [
+        {
+          id: 'seed',
+          action: 'seed',
+          capability: 'items.create',
+          handle: 'item',
+          input: { name: 'n' },
+          expect_rejection: { status: [400, 422], body_contains: 'name' },
+        },
+      ],
+      cleanup_steps: [
+        { id: 'c1', action: 'cleanup', handle: 'item', capability: 'items.create' },
+        {
+          id: 'q1',
+          action: 'query',
+          capability: 'items.get',
+          input: { id: '${item.id}' },
+          expect: { json_path: 'name', equals: 'n' },
+        },
+      ],
+    });
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.plan?.steps[0]?.expect_rejection).toEqual({
+      status: [400, 422],
+      body_contains: 'name',
+    });
+    expect(parsed.plan?.cleanup_steps).toHaveLength(2);
+    expect(parsed.plan?.cleanup_steps?.[0]).toMatchObject({
+      action: 'cleanup',
+      handle: 'item',
+      capability: 'items.create',
+    });
+    expect(parsed.plan?.cleanup_steps?.[1]).toMatchObject({ action: 'query', capability: 'items.get' });
+  });
+
+  it('校验 expect_rejection 与 cleanup_steps 的非法声明', () => {
+    const base = {
+      ...valid(),
+      steps: [
+        { id: 'seed', action: 'seed', capability: 'items.create', handle: 'item', input: { name: 'n' } },
+      ],
+    };
+    expect(
+      parseWritePlan({
+        ...base,
+        steps: [{ ...base.steps[0], expect_rejection: 'bad' }],
+      }).errors,
+    ).toContain('步骤 seed 的 expect_rejection 必须是对象');
+    expect(
+      parseWritePlan({
+        ...base,
+        steps: [{ ...base.steps[0], expect_rejection: { status: [200] } }],
+      }).errors,
+    ).toContain('步骤 seed 的 expect_rejection.status 必须是非空数组且每项为 400–499 整数');
+    expect(
+      parseWritePlan({
+        ...base,
+        steps: [{ ...base.steps[0], expect_rejection: { status: [400], body_contains: '' } }],
+      }).errors,
+    ).toContain('步骤 seed 的 expect_rejection.body_contains 必须是非空字符串');
+    expect(
+      parseWritePlan({
+        ...base,
+        steps: [{ id: 'q', action: 'query', capability: 'items.get', expect_rejection: { status: [400] } }],
+      }).errors,
+    ).toContain('步骤 q 不是写步骤，不能声明 expect_rejection');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: 'bad',
+      }).errors,
+    ).toContain('cleanup_steps 必须是数组');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: ['bad'],
+      }).errors,
+    ).toContain('清理步骤 #1 必须是对象');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'c1', action: 'seed', capability: 'items.create' }],
+      }).errors[0],
+    ).toMatch(/action 只允许/);
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'seed', action: 'cleanup', handle: 'item' }],
+      }).errors,
+    ).toContain('步骤 id 重复：seed');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'c1', action: 'cleanup' }],
+      }).errors,
+    ).toContain('清理步骤 c1 需要 handle（要清理的句柄）');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'ghost' }],
+      }).errors,
+    ).toContain('清理步骤 c1 引用了未声明的句柄：ghost');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [
+          { id: 'c1', action: 'cleanup', handle: 'item' },
+          { id: 'c2', action: 'cleanup', handle: 'item' },
+        ],
+      }).errors,
+    ).toContain('清理阶段同一句柄不允许重复 cleanup：item');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'item', capability: 'items.get' }],
+      }).errors,
+    ).toContain('清理步骤 c1 的 capability 与被清理句柄的能力不一致：items.get');
+    expect(
+      parseWritePlan({
+        ...base,
+        steps: [
+          { ...base.steps[0], capability: 'items.create' },
+          { id: 'del', action: 'cleanup', handle: 'item', capability: 'items.other' },
+        ],
+      }).errors,
+    ).toContain('步骤 del 的 capability 与被清理句柄的能力不一致：items.other');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'item', expect_rejection: { status: [400] } }],
+      }).errors,
+    ).toContain('清理步骤 c1 不能声明 expect_rejection');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'q1', action: 'query' }],
+      }).errors,
+    ).toContain('清理回读步骤 q1 需要 capability');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'q1', action: 'query', capability: 'items.get', handle: 'item' }],
+      }).errors,
+    ).toContain('清理回读步骤 q1 不得声明 handle');
+    expect(
+      parseWritePlan({
+        ...base,
+        cleanup_steps: [{ id: 'q1', action: 'query', capability: 'items.get', input: 1 }],
+      }).errors,
+    ).toContain('清理步骤 q1 的 input 必须是对象');
+  });
 });

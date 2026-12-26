@@ -17,7 +17,7 @@ export interface LedgerCleanup {
   url?: string;
   status?: number;
   message?: string;
-  readback?: { passed: boolean; values?: Record<string, unknown> };
+  readback?: { passed: boolean; values?: Record<string, unknown>; message?: string };
 }
 
 export interface LedgerCleanupResult {
@@ -27,7 +27,7 @@ export interface LedgerCleanupResult {
   url?: string;
   status?: number;
   message?: string;
-  readback?: { passed: boolean; values?: Record<string, unknown> };
+  readback?: { passed: boolean; values?: Record<string, unknown>; message?: string };
 }
 
 export type CleanupLedgerStatus = 'aborted' | 'applied' | 'cleaned' | 'restored' | 'residue';
@@ -399,6 +399,9 @@ export class CleanupLedger {
           ...(cleanupForHandle.url ? { url: cleanupForHandle.url } : {}),
           ...(cleanupForHandle.status !== undefined ? { status: cleanupForHandle.status } : {}),
           ...(cleanupForHandle.message ? { message: cleanupForHandle.message } : {}),
+          ...(cleanupForHandle.readback
+            ? { readback: structuredClone(cleanupForHandle.readback) }
+            : {}),
         };
       } else if (residueForHandle) {
         residue = true;
@@ -494,6 +497,7 @@ export class CleanupLedger {
           ...(record.url ? { url: record.url } : {}),
           ...(record.status !== undefined ? { status: record.status } : {}),
           ...(record.message ? { message: record.message } : {}),
+          ...(record.readback ? { readback: structuredClone(record.readback) } : {}),
         },
         status: residue ? 'residue' : cleanupKind === 'restore' ? 'restored' : 'cleaned',
         residue,
@@ -590,7 +594,7 @@ export class CleanupLedger {
       method?: string;
       url?: string;
       status?: number;
-      readback?: { passed: boolean; values?: Record<string, unknown> };
+      readback?: { passed: boolean; values?: Record<string, unknown>; message?: string };
     } = {},
   ): void {
     const entry = this.records.find((item) => item.ledger_id === ledgerId);

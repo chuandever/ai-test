@@ -30,6 +30,7 @@ export interface CaseDefSpec {
     source?: unknown;
     acceptance_criterion_ids?: string[];
   }>;
+  steps?: Array<Record<string, unknown>>;
 }
 
 export interface PlanSpec {
@@ -48,6 +49,7 @@ export interface TaskOutputSpec {
   cases?: CaseDefSpec[];
   runs?: string[];
   ledger?: unknown;
+  writeClosure?: unknown;
   budgets?: Record<string, unknown>;
   knowledge?: { hits?: unknown[]; stale?: unknown[]; updated?: unknown[] };
   artifacts?: Record<string, unknown>;
@@ -194,7 +196,7 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
             : {}),
         })),
         evidence_plan: { items: [] },
-        steps: [],
+        steps: caseDef.steps ?? [],
       }),
       'utf8',
     );
@@ -210,6 +212,13 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
   });
   if (spec.ledger !== undefined) {
     fs.writeFileSync(paths.cleanupLedger, JSON.stringify(spec.ledger, null, 2), 'utf8');
+  }
+  if (spec.writeClosure !== undefined) {
+    fs.writeFileSync(
+      path.join(paths.dir, 'write-closure.json'),
+      JSON.stringify(spec.writeClosure, null, 2),
+      'utf8',
+    );
   }
 }
 

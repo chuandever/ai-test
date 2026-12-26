@@ -28,6 +28,7 @@ import type {
   CleanupRecord,
   EnvironmentSpec,
   LoadedProject,
+  PostCleanupReadbackRecord,
   RunResult,
   StepResult,
   StepStatus,
@@ -50,6 +51,8 @@ export interface ApplyRunOptions {
   sleep?: (ms: number) => Promise<void>;
   /** 写执行进度快照：供编排层在步骤之间持久化清理账本，支持中断恢复。 */
   onProgress?: (run: RunResult, progress: { pendingCleanup: boolean }) => void;
+  /** 协作式取消：仅在主步骤边界检查，清理阶段不被取消中断。 */
+  shouldCancel?: () => boolean;
 }
 
 interface HandleState {
@@ -127,6 +130,32 @@ function handleScope(handle: HandleState): TemplateScope {
 }
 
 const PATH_PLACEHOLDER = /\$\{([A-Za-z0-9_.-]+)\}/g;
+
+/** 提取模板引用的根变量名（`${handle.path}` → `handle`），用于判断未登记句柄。 */
+function templateRoots(value: unknown, out: Set<string> = new Set()): Set<string> {
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(/\$\{([^}]+)\}/g)) {
+      const expression = match[1]?.trim() ?? '';
+      const root = expression.split('.')[0]?.trim();
+      if (root) {
+        out.add(root);
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      templateRoots(item, out);
+    }
+    return out;
+  }
+  if (value && typeof value === 'object') {
+    for (const item of Object.values(value as Record<string, unknown>)) {
+      templateRoots(item, out);
+    }
+  }
+  return out;
+}
 
 /**
  * 路径段的动态值必须是单个路径段：先按解码后的形式拒绝 . / .. / 分隔符 / 查询与锚点，
@@ -259,7 +288,7 @@ function buildInputs(
     inputs[name] = value;
   }
   for (const name of Object.keys(raw)) {
-    if (!(name in capability.inputs)) {
+    if (!Object.hasOwn(capability.inputs, name)) {
       throw configError(`能力 ${capability.id} 未声明输入：${name}`, '检查计划中的 input 字段是否拼写正确。');
     }
   }
@@ -510,6 +539,7 @@ export class ApplyRunner {
   private readonly openHandles: string[] = [];
   private readonly actions: WriteActionRecord[] = [];
   private readonly cleanupRecords: CleanupRecord[] = [];
+  private readonly postCleanupReadbacks: PostCleanupReadbackRecord[] = [];
   private writes = 0;
   private grant: WriteGrant | undefined;
   private readonly now: () => Date;
@@ -611,7 +641,97 @@ export class ApplyRunner {
       scope: capability.scope,
     });
     const response = await this.options.driver.request(request, token);
-    if (!isSuccessStatus(response.status)) {
+    const expectedRejection = step.expect_rejection;
+    let unexpectedSuccess: { status: number } | undefined;
+    if (expectedRejection) {
+      const rawBody = typeof response.raw === 'string' ? response.raw : String(response.raw ?? '');
+      const statusMatched = expectedRejection.status.includes(response.status);
+      const bodyMatched =
+        expectedRejection.body_contains === undefined || rawBody.includes(expectedRejection.body_contains);
+      const matched = statusMatched && bodyMatched;
+      const expectationLabel = `HTTP ${expectedRejection.status.join('/')}${
+        expectedRejection.body_contains !== undefined
+          ? ` 且响应体包含 ${expectedRejection.body_contains}`
+          : ''
+      }`;
+      const rejectionSummary = {
+        status: response.status,
+        expected_status: [...expectedRejection.status],
+        ...(expectedRejection.body_contains !== undefined
+          ? { body_contains: expectedRejection.body_contains }
+          : {}),
+        matched,
+      };
+      if (matched) {
+        this.options.audit.record({
+          kind: 'apply',
+          action: 'write.expected_rejection',
+          effect: 'write',
+          decision: 'allow',
+          op: capability.operation,
+          step_id: step.id,
+          auth_ref: grant.authRef,
+          destructive: grant.destructive,
+          method: request.method,
+          url: redactUrl(request.url),
+          status: response.status,
+          reason: `${capability.id}:expected_rejection`,
+        });
+        return this.finishStep(step, index, started, 'passed', {
+          readback: {
+            request: { method: request.method, url: redactUrl(request.url), status: response.status },
+            body_preview: previewSafe(response.raw),
+            expect_rejection: rejectionSummary,
+          },
+          assertions: [
+            {
+              kind: 'expect_rejection',
+              expected: expectationLabel,
+              actual: `HTTP ${response.status}`,
+              passed: true,
+            },
+          ],
+        });
+      }
+      if (isSuccessStatus(response.status)) {
+        unexpectedSuccess = { status: response.status };
+      } else {
+        this.options.audit.record({
+          kind: 'apply',
+          action: 'write.expected_rejection',
+          effect: 'write',
+          decision: 'deny',
+          category: 'internal_error',
+          op: capability.operation,
+          step_id: step.id,
+          auth_ref: grant.authRef,
+          destructive: grant.destructive,
+          method: request.method,
+          url: redactUrl(request.url),
+          status: response.status,
+          reason: `写请求未按预期被拒绝：HTTP ${response.status}`,
+        });
+        return this.finishStep(step, index, started, 'failed', {
+          error: {
+            code: 'EXPECTED_REJECTION_NOT_MET',
+            message: `写请求未按预期被拒绝：期望 ${expectationLabel}，实际 HTTP ${response.status}`,
+          },
+          readback: {
+            request: { method: request.method, url: redactUrl(request.url), status: response.status },
+            body_preview: previewSafe(response.raw),
+            expect_rejection: rejectionSummary,
+          },
+          assertions: [
+            {
+              kind: 'expect_rejection',
+              expected: expectationLabel,
+              actual: `HTTP ${response.status}`,
+              passed: false,
+            },
+          ],
+        });
+      }
+    } else if (!isSuccessStatus(response.status)) {
       return this.finishStep(step, index, started, 'failed', {
         error: {
           code: 'WRITE_REJECTED',
@@ -645,12 +765,20 @@ export class ApplyRunner {
     );
     if (!applied.ok) {
       return this.finishStep(step, index, started, 'failed', {
-        error: {
-          code: 'APPLY_FAILED',
-          message: applied.message ?? `生效确认失败（${capability.apply.mode}）`,
-          hint: '按生效模型轮询到终态；失败或超时立即停止，已打开的句柄会在结束时清理。',
+        error: unexpectedSuccess
+          ? {
+              code: 'EXPECTED_REJECTION_NOT_MET',
+              message: `写请求返回 ${unexpectedSuccess.status}，未按预期被拒绝`,
+            }
+          : {
+              code: 'APPLY_FAILED',
+              message: applied.message ?? `生效确认失败（${capability.apply.mode}）`,
+              hint: '按生效模型轮询到终态；失败或超时立即停止，已打开的句柄会在结束时清理。',
+            },
+        readback: {
+          request: { method: request.method, url: redactUrl(request.url), status: response.status },
+          apply: applied.values,
         },
-        readback: { request: { method: request.method, url: redactUrl(request.url), status: response.status }, apply: applied.values },
       });
     }
     const resultScope = this.scoped({ input, result: response.body, before });
@@ -699,6 +827,16 @@ export class ApplyRunner {
     }
     if (handleName) {
       readbackValues.handle = handleName;
+    }
+    if (expectedRejection) {
+      readbackValues.expect_rejection = {
+        status: response.status,
+        expected_status: [...expectedRejection.status],
+        ...(expectedRejection.body_contains !== undefined
+          ? { body_contains: expectedRejection.body_contains }
+          : {}),
+        matched: false,
+      };
     }
     this.options.audit.record({
       kind: 'apply',
@@ -757,14 +895,30 @@ export class ApplyRunner {
     }
     if (!passed) {
       return this.finishStep(step, index, started, 'failed', {
+        error: unexpectedSuccess
+          ? {
+              code: 'EXPECTED_REJECTION_NOT_MET',
+              message: `写请求返回 ${unexpectedSuccess.status}，未按预期被拒绝`,
+            }
+          : {
+              code: 'READBACK_MISMATCH',
+              message:
+                readbackOutcome.message ??
+                postOutcomes.find((outcome) => !outcome.passed)?.message ??
+                applied.message ??
+                '写后回读不一致',
+              hint: '写入是否生效只以回读为准，不以页面提示或接口返回文案为准。',
+            },
+        readback: readbackValues,
+        assertions,
+        evidence,
+      });
+    }
+    if (unexpectedSuccess) {
+      return this.finishStep(step, index, started, 'failed', {
         error: {
-          code: 'READBACK_MISMATCH',
-          message:
-            readbackOutcome.message ??
-            postOutcomes.find((outcome) => !outcome.passed)?.message ??
-            applied.message ??
-            '写后回读不一致',
-          hint: '写入是否生效只以回读为准，不以页面提示或接口返回文案为准。',
+          code: 'EXPECTED_REJECTION_NOT_MET',
+          message: `写请求返回 ${unexpectedSuccess.status}，未按预期被拒绝`,
         },
         readback: readbackValues,
         assertions,
@@ -989,6 +1143,7 @@ export class ApplyRunner {
       url: record.url ?? null,
       status: record.status ?? null,
       ok: record.ok,
+      ...(record.readback ? { readback: record.readback } : {}),
     };
     if (record.ok) {
       const openIndex = this.openHandles.indexOf(handleName);
@@ -1000,6 +1155,8 @@ export class ApplyRunner {
     return this.finishStep(step, index, started, 'blocked', {
       error: {
         code: 'cleanup',
+        category: 'irreversible',
+        reason_code: 'blocked_irreversible',
         message: record.message ?? `清理失败：${handleName}`,
         hint: '清理失败会保留句柄并列出残留；修复清理接口后重新运行，不要手工忽略。',
       },
@@ -1037,7 +1194,7 @@ export class ApplyRunner {
     started: number,
     status: StepStatus,
     extra: {
-      error?: { code: string; message: string; hint?: string };
+      error?: { code: string; message: string; hint?: string; category?: BlockedCategory; reason_code?: string };
       readback?: Record<string, unknown>;
       assertions?: AssertionResult[];
       evidence?: EvidenceRef[];
@@ -1107,7 +1264,7 @@ export class ApplyRunner {
           at,
         };
       }
-      let readbackInfo: { passed: boolean; values?: Record<string, unknown> } | undefined;
+      let readbackInfo: { passed: boolean; values?: Record<string, unknown>; message?: string } | undefined;
       if (spec.readback) {
         const outcome = await evaluateCheck(
           spec.readback,
@@ -1116,7 +1273,11 @@ export class ApplyRunner {
           undefined,
           `${capability.id}:${kind}.readback`,
         );
-        readbackInfo = { passed: outcome.passed, values: recordableValues(outcome) };
+        readbackInfo = {
+          passed: outcome.passed,
+          values: recordableValues(outcome),
+          ...(outcome.message ? { message: outcome.message } : {}),
+        };
         if (!outcome.passed) {
           this.options.audit.record({
             kind: 'apply',
@@ -1144,6 +1305,7 @@ export class ApplyRunner {
             ok: false,
             message: outcome.message ?? `${kind} 回读不一致`,
             residue: `${handle.name}: ${kind} 已发出但回读未通过`,
+            readback: readbackInfo,
             at,
           };
         }
@@ -1171,6 +1333,7 @@ export class ApplyRunner {
         url: redactUrl(request.url),
         status: response.status,
         ok: true,
+        ...(readbackInfo ? { readback: readbackInfo } : {}),
         at,
       };
     } catch (error) {
@@ -1197,8 +1360,19 @@ export class ApplyRunner {
     }
   }
 
+  private cleanupPhaseHandles(): Set<string> {
+    const covered = new Set<string>();
+    for (const step of this.options.plan.cleanup_steps ?? []) {
+      if (step.action === 'cleanup' && step.handle) {
+        covered.add(step.handle);
+      }
+    }
+    return covered;
+  }
+
   private async teardownAll(): Promise<void> {
-    const pending = [...this.openHandles].reverse();
+    const covered = this.cleanupPhaseHandles();
+    const pending = [...this.openHandles].reverse().filter((name) => !covered.has(name));
     for (const name of pending) {
       const handle = this.handles.get(name);
       if (!handle) {
@@ -1267,6 +1441,9 @@ export class ApplyRunner {
           records: [...this.cleanupRecords],
           residue: [],
         },
+        ...(plan.cleanup_steps !== undefined
+          ? { post_cleanup_readback: [...this.postCleanupReadbacks] }
+          : {}),
       },
     }, { pendingCleanup });
   }
@@ -1290,12 +1467,75 @@ export class ApplyRunner {
     });
   }
 
+  private declaredHandleNames(): Set<string> {
+    const names = new Set<string>();
+    for (const step of this.options.plan.steps) {
+      if (step.handle) {
+        names.add(step.handle);
+      }
+    }
+    return names;
+  }
+
+  private cleanupQueryReferencesUnregisteredHandle(step: WritePlanStep): boolean {
+    const declared = this.declaredHandleNames();
+    for (const root of templateRoots(step.input)) {
+      if (declared.has(root) && !this.handles.has(root)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async executeStepSafe(step: WritePlanStep, index: number): Promise<StepResult> {
+    try {
+      if (step.action === 'query') {
+        return await this.executeQueryStep(step, index);
+      }
+      if (step.action === 'cleanup') {
+        return await this.executeCleanupStep(step, index);
+      }
+      if (step.action === 'goto' || step.action === 'login') {
+        return await this.executeSetupStep(step, index);
+      }
+      return await this.executeWriteStep(step, index);
+    } catch (error) {
+      const failure = failureStatus(error);
+      if (failure.status === 'blocked') {
+        this.options.audit.record({
+          kind: 'apply',
+          action: step.capability ?? step.action,
+          effect: 'write',
+          decision: 'deny',
+          category: auditCategory(failure.code, failure.message),
+          reason: failure.message,
+          step_id: step.id,
+        });
+      }
+      return this.finishStep(step, index, Date.now(), failure.status, {
+        error: {
+          code: failure.code,
+          message: failure.message,
+          hint: failure.hint,
+          ...(failure.category ? { category: failure.category } : {}),
+          ...(failure.reason_code ? { reason_code: failure.reason_code } : {}),
+        },
+      });
+    }
+  }
+
   private preflight(): void {
     const { plan, capabilities, project } = this.options;
     assertPlanAuthorized(plan, project.data.write_policy, this.options.environment);
     const declaredHandles = new Set<string>();
+    const handleCapabilities = new Map<string, string>();
     let writeSteps = 0;
+    const allStepIds = new Set<string>();
     for (const step of plan.steps) {
+      if (allStepIds.has(step.id)) {
+        throw configError(`步骤 id 重复：${step.id}`);
+      }
+      allStepIds.add(step.id);
       if (step.handle && RESERVED_SCOPES.has(step.handle)) {
         throw configError(`句柄名不能使用保留字：${step.handle}`);
       }
@@ -1312,6 +1552,24 @@ export class ApplyRunner {
       if (isWriteAction(step.action)) {
         if (capability.effect === 'read') {
           throw configError(`写步骤 ${step.id} 引用了只读能力：${capability.id}`);
+        }
+        if (step.expect_rejection) {
+          const expected = step.expect_rejection;
+          if (
+            !Array.isArray(expected.status) ||
+            expected.status.length === 0 ||
+            expected.status.some(
+              (code) => typeof code !== 'number' || !Number.isInteger(code) || code < 400 || code > 499,
+            )
+          ) {
+            throw configError(`写步骤 ${step.id} 的 expect_rejection.status 必须是非空数组且每项为 400–499 整数`);
+          }
+          if (
+            expected.body_contains !== undefined &&
+            (typeof expected.body_contains !== 'string' || expected.body_contains.length === 0)
+          ) {
+            throw configError(`写步骤 ${step.id} 的 expect_rejection.body_contains 必须是非空字符串`);
+          }
         }
         const verdict = capabilityExecutability(capability, project.data.write_policy);
         if (!verdict.executable) {
@@ -1346,6 +1604,58 @@ export class ApplyRunner {
       }
       if (step.handle) {
         declaredHandles.add(step.handle);
+        if (step.capability) {
+          handleCapabilities.set(step.handle, step.capability);
+        }
+      }
+    }
+    for (const step of plan.cleanup_steps ?? []) {
+      if (allStepIds.has(step.id)) {
+        throw configError(`步骤 id 重复：${step.id}`);
+      }
+      allStepIds.add(step.id);
+      if (step.expect_rejection) {
+        throw configError(`清理步骤 ${step.id} 不能声明 expect_rejection`);
+      }
+      if (step.action === 'cleanup') {
+        if (!step.handle || !declaredHandles.has(step.handle)) {
+          throw configError(`清理步骤 ${step.id} 引用了未声明的句柄：${step.handle ?? '（空）'}`);
+        }
+        if (step.capability !== undefined) {
+          const capability = requireCapability(capabilities, step.capability);
+          const handleCapability = handleCapabilities.get(step.handle);
+          if (handleCapability !== undefined && handleCapability !== capability.id) {
+            throw configError(
+              `清理步骤 ${step.id} 的 capability 与被清理句柄的能力不一致：${capability.id} ≠ ${handleCapability}`,
+            );
+          }
+        }
+        continue;
+      }
+      if (step.action !== 'query') {
+        throw configError(`cleanup_steps 只允许 cleanup 或 query，实际：${step.action}`);
+      }
+      if (!step.capability) {
+        throw configError(`清理回读步骤 ${step.id} 需要 capability`);
+      }
+      if (step.handle) {
+        throw configError(`清理回读步骤 ${step.id} 不得声明 handle`);
+      }
+      const capability = requireCapability(capabilities, step.capability);
+      if (capability.effect !== 'read') {
+        throw configError(`清理回读步骤 ${step.id} 引用了非只读能力：${capability.id}`);
+      }
+      if (!step.expect && !capability.readback) {
+        throw configError(`清理回读步骤 ${step.id} 缺少 expect 且能力未声明 readback`);
+      }
+    }
+    const seenCleanupHandles = new Set<string>();
+    for (const step of plan.cleanup_steps ?? []) {
+      if (step.action === 'cleanup' && step.handle) {
+        if (seenCleanupHandles.has(step.handle)) {
+          throw configError(`清理阶段同一句柄不允许重复 cleanup：${step.handle}`);
+        }
+        seenCleanupHandles.add(step.handle);
       }
     }
     const policy = project.data.write_policy;
@@ -1391,59 +1701,34 @@ export class ApplyRunner {
       });
     }
     if (!preflightFailed) {
+      let cancelled = false;
+      const recordStep = (result: StepResult): void => {
+        steps.push(result);
+        if (result.status === 'blocked') {
+          status = 'blocked';
+          blockers.push(
+            normalizeBlocker({
+              step_id: result.id,
+              code: result.error?.code ?? 'blocked',
+              message: result.error?.message ?? '步骤被阻塞',
+              ...(result.error?.hint ? { hint: result.error.hint } : {}),
+              ...(result.error?.category ? { category: result.error.category } : {}),
+              ...(result.error?.reason_code ? { reason_code: result.error.reason_code } : {}),
+            }),
+          );
+        } else if (result.status === 'failed') {
+          status = status === 'blocked' ? status : 'failed';
+        }
+      };
       try {
         for (let index = 0; index < plan.steps.length; index += 1) {
+          if (this.options.shouldCancel?.()) {
+            cancelled = true;
+            break;
+          }
           const step = plan.steps[index] as WritePlanStep;
-          let result: StepResult;
-          try {
-            if (step.action === 'query') {
-              result = await this.executeQueryStep(step, index + 1);
-            } else if (step.action === 'cleanup') {
-              result = await this.executeCleanupStep(step, index + 1);
-            } else if (step.action === 'goto' || step.action === 'login') {
-              result = await this.executeSetupStep(step, index + 1);
-            } else {
-              result = await this.executeWriteStep(step, index + 1);
-            }
-          } catch (error) {
-            const failure = failureStatus(error);
-            if (failure.status === 'blocked') {
-              audit.record({
-                kind: 'apply',
-                action: step.capability ?? step.action,
-                effect: 'write',
-                decision: 'deny',
-                category: auditCategory(failure.code, failure.message),
-                reason: failure.message,
-                step_id: step.id,
-              });
-            }
-            result = this.finishStep(step, index + 1, Date.now(), failure.status, {
-              error: {
-                code: failure.code,
-                message: failure.message,
-                hint: failure.hint,
-                ...(failure.category ? { category: failure.category } : {}),
-                ...(failure.reason_code ? { reason_code: failure.reason_code } : {}),
-              },
-            });
-          }
-          steps.push(result);
-          if (result.status === 'blocked') {
-            status = 'blocked';
-            blockers.push(
-              normalizeBlocker({
-                step_id: result.id,
-                code: result.error?.code ?? 'blocked',
-                message: result.error?.message ?? '步骤被阻塞',
-                ...(result.error?.hint ? { hint: result.error.hint } : {}),
-                ...(result.error?.category ? { category: result.error.category } : {}),
-                ...(result.error?.reason_code ? { reason_code: result.error.reason_code } : {}),
-              }),
-            );
-          } else if (result.status === 'failed') {
-            status = status === 'blocked' ? status : 'failed';
-          }
+          const result = await this.executeStepSafe(step, index + 1);
+          recordStep(result);
           this.notifyProgress(steps, status);
           if (result.status !== 'passed') {
             const evidence = await driver
@@ -1455,6 +1740,51 @@ export class ApplyRunner {
             break;
           }
         }
+        const cleanupSteps = plan.cleanup_steps ?? [];
+        for (let cleanupIndex = 0; cleanupIndex < cleanupSteps.length; cleanupIndex += 1) {
+          const step = cleanupSteps[cleanupIndex] as WritePlanStep;
+          const stepIndex = plan.steps.length + cleanupIndex + 1;
+          let result: StepResult;
+          if (step.action === 'cleanup' && !this.handles.has(step.handle ?? '')) {
+            result = this.finishStep(step, stepIndex, Date.now(), 'passed', {
+              readback: {
+                handle: step.handle ?? null,
+                skipped: true,
+                reason: 'handle_not_registered',
+              },
+            });
+          } else if (step.action === 'query' && this.cleanupQueryReferencesUnregisteredHandle(step)) {
+            result = this.finishStep(step, stepIndex, Date.now(), 'passed', {
+              readback: { skipped: true, reason: 'handle_not_registered' },
+            });
+          } else {
+            result = await this.executeStepSafe(step, stepIndex);
+            if (
+              step.action === 'query' &&
+              (result.status === 'passed' || result.status === 'failed' || result.status === 'blocked')
+            ) {
+              this.postCleanupReadbacks.push({
+                step_id: step.id,
+                ...(step.capability ? { capability: step.capability } : {}),
+                result: result.status,
+                ...(result.readback ? { readback: result.readback } : {}),
+                ...(result.assertions.length > 0 ? { assertions: result.assertions } : {}),
+              });
+            }
+          }
+          recordStep(result);
+          this.notifyProgress(steps, status);
+        }
+        if (cancelled) {
+          status = 'blocked';
+          blockers.push(
+            normalizeBlocker({
+              code: 'blocked:tool',
+              category: 'tool',
+              message: '写阶段取消：主步骤中止，清理阶段已执行',
+            }),
+          );
+        }
       } finally {
         await this.teardownAll();
         this.options.driver.revoke();
@@ -1465,11 +1795,15 @@ export class ApplyRunner {
     const residue = this.residueRecords();
     if (residue.length > 0) {
       status = 'blocked';
-      blockers.push({
-        code: 'cleanup',
-        message: `清理失败，仍有残留：${residue.map((record) => record.residue ?? record.handle).join('；')}`,
-        hint: '按残留清单人工处理，并修复能力文件中的 cleanup/restore；本次运行不判定为通过。',
-      });
+      blockers.push(
+        normalizeBlocker({
+          code: 'cleanup',
+          category: 'irreversible',
+          reason_code: 'blocked_irreversible',
+          message: `清理失败，仍有残留：${residue.map((record) => record.residue ?? record.handle).join('；')}`,
+          hint: '按残留清单人工处理，并修复能力文件中的 cleanup/restore；本次运行不判定为通过。',
+        }),
+      );
     }
 
     const summary: RunResult['summary'] = {
@@ -1529,6 +1863,9 @@ export class ApplyRunner {
           records: this.cleanupRecords,
           residue,
         },
+        ...(plan.cleanup_steps !== undefined
+          ? { post_cleanup_readback: [...this.postCleanupReadbacks] }
+          : {}),
       },
       steps,
       blockers,

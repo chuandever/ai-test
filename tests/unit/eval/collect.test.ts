@@ -109,6 +109,37 @@ describe('collectTaskSnapshot', () => {
     const snapshot = collectTaskSnapshot(projectDir, taskId, { state: 'FAILED' });
     expect(snapshot.taskState).toBe('FAILED');
     expect(snapshot.ledger).toBeUndefined();
+    expect(snapshot.writeClosure).toBeUndefined();
+  });
+
+  it('读取 write-closure.json，非法 schema 或缺少 cases 时忽略', () => {
+    const projectDir = workspace();
+    const taskId = 'task-closure';
+    writeTaskOutputs(projectDir, taskId, {
+      verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+      cases: [{ id: 'tc-1' }],
+      writeClosure: {
+        schema: 'aitest/write-closure@1',
+        task_id: taskId,
+        generated_at: 't',
+        cases: [],
+        cleanup: { attempted: 0, ok: 0, residue: 0, pending: 0 },
+        readback: { entries_total: 0, entries_passed: 0, post_cleanup_total: 0, post_cleanup_passed: 0 },
+        residue: [],
+      },
+    });
+    const snapshot = collectTaskSnapshot(projectDir, taskId);
+    expect(snapshot.writeClosure?.schema).toBe('aitest/write-closure@1');
+
+    const paths = taskPaths(projectDir, taskId);
+    fs.writeFileSync(path.join(paths.dir, 'write-closure.json'), JSON.stringify({ schema: 'other' }), 'utf8');
+    expect(collectTaskSnapshot(projectDir, taskId).writeClosure).toBeUndefined();
+    fs.writeFileSync(
+      path.join(paths.dir, 'write-closure.json'),
+      JSON.stringify({ schema: 'aitest/write-closure@1', cases: 'bad' }),
+      'utf8',
+    );
+    expect(collectTaskSnapshot(projectDir, taskId).writeClosure).toBeUndefined();
   });
 });
 
@@ -660,7 +691,8 @@ describe('buildRowDetail', () => {
       },
     });
     expect(fallbackEntries.writeClosuresTotal).toBe(2);
-    expect(fallbackEntries.writeClosuresSucceeded).toBe(0);
+    // 写闭环健康口径不依赖写阶段 readback.passed，清理完成即计成功。
+    expect(fallbackEntries.writeClosuresSucceeded).toBe(1);
     expect(fallbackEntries.residueCount).toBe(1);
 
     const residueListOnly = build({
@@ -685,5 +717,221 @@ describe('buildRowDetail', () => {
     expect(detail.knowledgeHits).toBe(0);
     expect(detail.knowledgeStale).toBe(0);
     expect(detail.knowledgeUpdated).toBe(0);
+  });
+
+  it('写闭环健康口径：pending 与清理回读未通过不计成功，写阶段回读不参与', () => {
+    const withCleanupReadback = build({
+      verdicts: [{ case_id: 'tc-health', status: 'fail', attribution_category: 'product_defect' }],
+      cases: [{ id: 'tc-health', write: true }],
+      ledger: {
+        entries: [
+          {
+            ledger_id: 'a',
+            case_id: 'tc-health',
+            operation: 'create',
+            status: 'cleaned',
+            readback: { passed: false },
+            cleanup: {
+              attempted: true,
+              ok: true,
+              kind: 'cleanup',
+              readback: { passed: true, values: { status: 404 } },
+            },
+            residue: false,
+            at: 't',
+          },
+        ],
+      },
+    });
+    expect(withCleanupReadback.writeClosuresSucceeded).toBe(1);
+
+    const cleanupReadbackFailed = build({
+      verdicts: [{ case_id: 'tc-health', status: 'pass' }],
+      cases: [{ id: 'tc-health', write: true }],
+      ledger: {
+        entries: [
+          {
+            ledger_id: 'a',
+            case_id: 'tc-health',
+            operation: 'create',
+            status: 'cleaned',
+            readback: { passed: true },
+            cleanup: {
+              attempted: true,
+              ok: true,
+              kind: 'cleanup',
+              readback: { passed: false },
+            },
+            residue: false,
+            at: 't',
+          },
+        ],
+      },
+    });
+    expect(cleanupReadbackFailed.writeClosuresSucceeded).toBe(0);
+
+    const pendingEntry = build({
+      verdicts: [{ case_id: 'tc-health', status: 'pass' }],
+      cases: [{ id: 'tc-health', write: true }],
+      ledger: {
+        entries: [
+          {
+            ledger_id: 'a',
+            case_id: 'tc-health',
+            operation: 'create',
+            status: 'applied',
+            cleanup_required: true,
+            readback: { passed: true },
+            cleanup: { attempted: false, ok: true, kind: 'cleanup' },
+            residue: false,
+            at: 't',
+          },
+        ],
+      },
+    });
+    expect(pendingEntry.writeClosuresSucceeded).toBe(0);
+  });
+
+  it('零账本条目：要求 completed=true、expect_rejection 与非空且全部通过的清理回读', () => {
+    const baseClosure = (overrides: Record<string, unknown>) => ({
+      schema: 'aitest/write-closure@1',
+      task_id: 'task-1',
+      generated_at: 't',
+      cases: [
+        {
+          case_id: 'tc-z',
+          run_id: 'run-1',
+          status: 'passed',
+          completed: true,
+          ledger_totals: { writes: 0, cleaned: 0, restored: 0, applied: 0, aborted: 0, residue: 0 },
+          entries: [],
+          post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+          ...overrides,
+        },
+      ],
+      cleanup: { attempted: 0, ok: 0, residue: 0, pending: 0 },
+      readback: { entries_total: 0, entries_passed: 0, post_cleanup_total: 1, post_cleanup_passed: 1 },
+      residue: [],
+    });
+    const rejectionCase = {
+      id: 'tc-z',
+      write: true,
+      steps: [
+        {
+          id: 's1',
+          action: 'seed_data',
+          capability: 'items.create',
+          expect_rejection: { status: [400] },
+        },
+      ],
+    };
+    const zeroEntries = build({
+      verdicts: [{ case_id: 'tc-z', status: 'pass' }],
+      cases: [rejectionCase],
+      writeClosure: baseClosure({}),
+    });
+    expect(zeroEntries.writeClosuresSucceeded).toBe(1);
+
+    const emptyReadback = build({
+      verdicts: [{ case_id: 'tc-z', status: 'pass' }],
+      cases: [rejectionCase],
+      writeClosure: baseClosure({ post_cleanup_readback: [] }),
+    });
+    expect(emptyReadback.writeClosuresSucceeded).toBe(0);
+
+    const failedReadback = build({
+      verdicts: [{ case_id: 'tc-z', status: 'pass' }],
+      cases: [rejectionCase],
+      writeClosure: baseClosure({ post_cleanup_readback: [{ step_id: 'q1', result: 'failed' }] }),
+    });
+    expect(failedReadback.writeClosuresSucceeded).toBe(0);
+
+    const incomplete = build({
+      verdicts: [{ case_id: 'tc-z', status: 'blocked' }],
+      cases: [rejectionCase],
+      writeClosure: baseClosure({ completed: false, status: 'blocked' }),
+    });
+    expect(incomplete.writeClosuresSucceeded).toBe(0);
+
+    const noRejection = build({
+      verdicts: [{ case_id: 'tc-z', status: 'pass' }],
+      cases: [{ id: 'tc-z', write: true, steps: [{ id: 's1', action: 'seed_data' }] }],
+      writeClosure: baseClosure({}),
+    });
+    expect(noRejection.writeClosuresSucceeded).toBe(0);
+
+    const noClosure = build({
+      verdicts: [{ case_id: 'tc-z', status: 'pass' }],
+      cases: [rejectionCase],
+    });
+    expect(noClosure.writeClosuresSucceeded).toBe(0);
+  });
+
+  it('有账本条目时以完成的运行计成功，未完成运行不计入', () => {
+    const ledger = {
+      entries: [
+        {
+          ledger_id: 'a',
+          case_id: 'tc-w',
+          operation: 'create',
+          status: 'cleaned',
+          readback: { passed: true },
+          cleanup: { attempted: true, ok: true, kind: 'cleanup' },
+          residue: false,
+          at: 't',
+        },
+      ],
+    };
+    const incomplete = build({
+      verdicts: [{ case_id: 'tc-w', status: 'blocked' }],
+      cases: [{ id: 'tc-w', write: true }],
+      ledger,
+      writeClosure: {
+        schema: 'aitest/write-closure@1',
+        task_id: 'task-1',
+        generated_at: 't',
+        cases: [
+          {
+            case_id: 'tc-w',
+            run_id: 'run-1',
+            status: 'blocked',
+            completed: false,
+            ledger_totals: { writes: 1, cleaned: 1, restored: 0, applied: 0, aborted: 0, residue: 0 },
+            entries: [],
+            post_cleanup_readback: [],
+          },
+        ],
+        cleanup: { attempted: 1, ok: 1, residue: 0, pending: 0 },
+        readback: { entries_total: 0, entries_passed: 0, post_cleanup_total: 0, post_cleanup_passed: 0 },
+        residue: [],
+      },
+    });
+    expect(incomplete.writeClosuresSucceeded).toBe(0);
+
+    const completed = build({
+      verdicts: [{ case_id: 'tc-w', status: 'pass' }],
+      cases: [{ id: 'tc-w', write: true }],
+      ledger,
+      writeClosure: {
+        schema: 'aitest/write-closure@1',
+        task_id: 'task-1',
+        generated_at: 't',
+        cases: [
+          {
+            case_id: 'tc-w',
+            run_id: 'run-2',
+            status: 'passed',
+            completed: true,
+            ledger_totals: { writes: 1, cleaned: 1, restored: 0, applied: 0, aborted: 0, residue: 0 },
+            entries: [],
+            post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+          },
+        ],
+        cleanup: { attempted: 1, ok: 1, residue: 0, pending: 0 },
+        readback: { entries_total: 0, entries_passed: 0, post_cleanup_total: 1, post_cleanup_passed: 1 },
+        residue: [],
+      },
+    });
+    expect(completed.writeClosuresSucceeded).toBe(1);
   });
 });

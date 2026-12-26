@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import YAML from 'yaml';
 
-import type { TestCaseV1, TestPlan, Verdict } from '../contracts/types.js';
+import type { TestCaseV1, TestPlan, Verdict, WriteClosure, WriteClosureCase } from '../contracts/types.js';
 import type { CleanupLedgerEntry, CleanupLedgerSnapshot } from '../execute/cleanupLedger.js';
 import { taskPaths } from '../orchestrator/taskStore.js';
 import {
@@ -87,6 +87,7 @@ export interface TaskOutputSnapshot {
   cases: TestCaseV1[];
   runs: Array<{ status?: string }>;
   ledger?: CleanupLedgerSnapshot;
+  writeClosure?: WriteClosure;
   artifacts: Record<string, string | undefined>;
 }
 
@@ -151,6 +152,17 @@ export function collectTaskSnapshot(
       artifacts[key] = value;
     }
   }
+  const closureCandidate =
+    typeof artifacts.write_closure === 'string' && artifacts.write_closure.trim().length > 0
+      ? path.resolve(projectDir, artifacts.write_closure)
+      : path.join(paths.dir, 'write-closure.json');
+  const closureRaw = readJsonOptional(closureCandidate);
+  const writeClosure =
+    isRecord(closureRaw) &&
+    closureRaw.schema === 'aitest/write-closure@1' &&
+    Array.isArray(closureRaw.cases)
+      ? (closureRaw as unknown as WriteClosure)
+      : undefined;
   return {
     taskId,
     taskState: asNonEmptyString(doc.state) ?? fallback.state ?? 'BLOCKED',
@@ -160,6 +172,7 @@ export function collectTaskSnapshot(
     cases,
     runs,
     ...(ledger !== undefined ? { ledger } : {}),
+    ...(writeClosure !== undefined ? { writeClosure } : {}),
     artifacts,
   };
 }
@@ -298,26 +311,52 @@ function computeExpectedSourceCoverage(snapshot: TaskOutputSnapshot): { total: n
   return { total, withSource };
 }
 
-function entrySucceeded(entry: CleanupLedgerEntry): boolean {
+/** 待清理条目：是否仍需清理/恢复，与 CleanupLedger.pendingEntries 同口径。 */
+export function isPendingCleanupEntry(entry: CleanupLedgerEntry): boolean {
+  return (
+    entry.cleanup_required !== false &&
+    entry.status === 'applied' &&
+    entry.cleanup.attempted === false &&
+    entry.residue !== true
+  );
+}
+
+/**
+ * 单条账本条目的写闭环健康判定：不依赖写阶段 readback.passed（产品缺陷导致的写回读不一致
+ * 仍可视为清理闭环成功）；清理/恢复必须完成且清理回读通过时才成立。
+ */
+export function entrySucceeded(entry: CleanupLedgerEntry): boolean {
   if (entry.residue === true) {
     return false;
   }
-  const readbackOk = entry.readback?.passed !== false;
-  if (entry.status === 'cleaned' || entry.status === 'restored') {
-    return readbackOk;
+  if (entry.cleanup.readback && entry.cleanup.readback.passed !== true) {
+    return false;
   }
-  return entry.status === 'applied' && entry.cleanup_required === false && readbackOk;
+  if (entry.cleanup_required === false && entry.cleanup.attempted === false && entry.status === 'applied') {
+    return true;
+  }
+  return entry.cleanup.attempted === true && entry.cleanup.ok === true;
 }
 
 function isWriteCase(caseDef: TestCaseV1): boolean {
   return caseDef.write === true || caseDef.phase === 2 || caseDef.read_only === false;
 }
 
+function caseHasExpectRejection(caseDef: TestCaseV1 | undefined): boolean {
+  if (!caseDef) {
+    return false;
+  }
+  const steps = [...(caseDef.steps ?? []), ...(caseDef.cleanup?.steps ?? [])];
+  return steps.some((step) => isRecord(step) && isRecord(step.expect_rejection));
+}
+
 /**
- * 写闭环口径（按写用例单一粒度）：write/phase=2/read_only=false 的写用例或存在清理账本记录的用例
- * 计入分母；其全部写入均回读通过、清理/恢复成功（无需清理的直接写入为 applied）才计成功。
- * 仅当没有任何写用例与账本记录、但计划仍声明 needs_write 测试点时，以计划写测试点数作为分母，
- * 成功数为 0，避免遗漏计划中的写闭环。
+ * 写闭环健康口径（按写用例单一粒度）：
+ * - 有账本条目：全部条目 residue=false，每条为 applied（无需清理）或 cleanup.attempted&&ok，
+ *   存在 cleanup.readback 时必须 passed=true，且该用例 pending=0；写阶段 readback.passed 不参与；
+ *   若存在 write-closure 还要求该用例至少有一项 completed=true 的运行。
+ * - 零账本条目：需 write-closure 中该用例存在 completed=true 项、用例声明了 expect_rejection，
+ *   且该运行清理回读非空且全部 passed（全 skip/空回读不得成功），与 verdict 无关。
  */
 function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; succeeded: number } {
   const entries = (snapshot.ledger?.entries ?? []).filter((entry) => entry.status !== 'aborted');
@@ -334,13 +373,49 @@ function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; suc
     list.push(entry);
     byCase.set(entry.case_id, list);
   }
+  const closure = snapshot.writeClosure;
+  const closureByCase = new Map<string, WriteClosureCase[]>();
+  for (const item of closure?.cases ?? []) {
+    const list = closureByCase.get(item.case_id) ?? [];
+    list.push(item);
+    closureByCase.set(item.case_id, list);
+  }
   const allCaseIds = new Set<string>([...plannedCaseIds, ...byCase.keys()]);
   let succeeded = 0;
   for (const caseId of allCaseIds) {
     const list = byCase.get(caseId) ?? [];
-    if (list.length > 0 && list.every(entrySucceeded)) {
-      succeeded += 1;
+    const completedRuns = closure
+      ? (closureByCase.get(caseId) ?? []).filter((item) => item.completed === true)
+      : [];
+    if (closure && completedRuns.length === 0) {
+      continue;
     }
+    if (list.length > 0) {
+      if (list.some(isPendingCleanupEntry)) {
+        continue;
+      }
+      if (list.every(entrySucceeded)) {
+        succeeded += 1;
+      }
+      continue;
+    }
+    if (!closure) {
+      continue;
+    }
+    const readbacks = completedRuns.flatMap((item) =>
+      Array.isArray(item.post_cleanup_readback) ? item.post_cleanup_readback : [],
+    );
+    if (readbacks.length === 0) {
+      continue;
+    }
+    if (!readbacks.every((item) => item.result === 'passed')) {
+      continue;
+    }
+    const caseDef = snapshot.cases.find((item) => item.id === caseId);
+    if (!caseHasExpectRejection(caseDef)) {
+      continue;
+    }
+    succeeded += 1;
   }
   const total = allCaseIds.size === 0 && writePoints > 0 ? writePoints : allCaseIds.size;
   return { total, succeeded };
