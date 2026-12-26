@@ -53,3 +53,43 @@ describe('模板渲染', () => {
     expect(scope).not.toHaveProperty('extra');
   });
 });
+describe('凭据引用模板', () => {
+  it('解析 secret:env 与 secret:file 引用且不进入计划字段', () => {
+    const scope = {
+      input: { name: '示例' },
+      $secret: (ref: string) => (ref === 'env:AITEST_TEST_TOKEN' ? 'tok-123' : `resolved:${ref}`),
+    };
+    expect(renderTemplate('${secret:env:AITEST_TEST_TOKEN}', scope)).toBe('tok-123');
+    expect(renderTemplate('Token ${secret:env:AITEST_TEST_TOKEN}', scope)).toBe('Token tok-123');
+    expect(renderTemplate('${secret:file:/secrets/token.json#key}', scope)).toBe('resolved:file:/secrets/token.json#key');
+    expect(renderTemplate({ Authorization: 'Token ${secret:env:AITEST_TEST_TOKEN}' }, scope)).toEqual({
+      Authorization: 'Token tok-123',
+    });
+  });
+
+  it('缺少凭据时给出明确错误', () => {
+    const previous = process.env.AITEST_TEMPLATE_MISSING_SECRET;
+    delete process.env.AITEST_TEMPLATE_MISSING_SECRET;
+    try {
+      expect(() => renderTemplate('${secret:env:AITEST_TEMPLATE_MISSING_SECRET}', {})).toThrow(/未设置/);
+    } finally {
+      if (previous !== undefined) {
+        process.env.AITEST_TEMPLATE_MISSING_SECRET = previous;
+      }
+    }
+  });
+
+  it('未提供解析器时从进程环境变量读取', () => {
+    const previous = process.env.AITEST_TEMPLATE_TEST_TOKEN;
+    process.env.AITEST_TEMPLATE_TEST_TOKEN = 'from-env';
+    try {
+      expect(renderTemplate('${secret:env:AITEST_TEMPLATE_TEST_TOKEN}', {})).toBe('from-env');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.AITEST_TEMPLATE_TEST_TOKEN;
+      } else {
+        process.env.AITEST_TEMPLATE_TEST_TOKEN = previous;
+      }
+    }
+  });
+});

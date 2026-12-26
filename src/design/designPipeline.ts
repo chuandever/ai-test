@@ -28,7 +28,7 @@ import { deriveCoverageMap, isExcludedTestPoint, mergeCoverageMaps, type Coverag
 import { executionModeAllowsWrite } from '../plan/risk.js';
 import { compileCase } from './caseCompiler.js';
 import { adaptLegacyCase } from './legacyAdapter.js';
-import { validateCasesStatic } from './staticValidate.js';
+import { validateCasesStatic, allowedDesignActions, extensionActionCapabilityMap } from './staticValidate.js';
 import { buildCaseStaticGateOptions, type CaseStaticGateOptions } from './traceability.js';
 
 type StrategyPhase = 'readonly' | 'write_sandbox' | 'api_data' | 'visual_a11y';
@@ -188,10 +188,91 @@ export function planDesignBatches(
   return batches;
 }
 
+const DESIGN_ACTION_REFERENCE: Record<string, { required: string[]; optional?: string[]; note?: string }> = {
+  goto: { required: ['path 或 url'] },
+  login: { required: [], note: '使用项目登录配置，不写选择器与凭据值' },
+  click_link: { required: ['text'] },
+  click: { required: ['selector'], optional: ['text', 'force'] },
+  fill: { required: ['selector', 'value 或 value_ref'], note: '凭据字段用 value_ref（env:变量名 / file:路径#键）' },
+  hover: { required: ['selector'] },
+  press: { required: ['selector', 'key'] },
+  select: { required: ['selector', 'text 或 value 或 values'] },
+  choose: { required: ['selector', 'text 或 value 或 values'] },
+  expect_visible: { required: ['selector'], note: '只断言元素可见；判断元素“不显示/不存在”用 expect_count 且 equals: 0' },
+  expect_text: { required: ['selector', 'contains 或 equals 或 regex'] },
+  expect_value: { required: ['selector', 'contains 或 equals 或 regex'], optional: ['sensitive'] },
+  expect_count: { required: ['selector', 'equals 或 min 或 max'] },
+  expect_url: { required: ['contains 或 equals'] },
+  http_get: { required: ['path 或 url', 'expect'], note: 'expect: {status, json_path, equals/contains/min_length/exists}' },
+  expect_no_request: { required: ['path 或 url'], optional: ['contains'] },
+  wait_for_response: {
+    required: ['url_contains 或 url_equals 或 url_regex 或 interface', 'expect'],
+    note: 'URL/方法匹配写在步骤顶层字段 url_contains/url_equals/url_regex/interface（可选 method），不要把匹配条件写进 expect；expect 支持 status/json_path/min_length/equals/contains/exists。只等待/捕获响应，不构成断言；machine 预期项不能用它作为唯一覆盖步骤，需由 expect_response 覆盖。',
+  },
+  expect_response: {
+    required: ['url_contains 或 url_equals 或 url_regex 或 interface', 'expect'],
+    note: '同 wait_for_response 的顶层匹配字段；断言已捕获响应，expect 支持 status/json_path/min_length/equals/contains/exists；其 covers 必须覆盖对应的 machine 预期项（状态码、字段等）。',
+  },
+  screenshot: { required: ['name'], optional: ['mode', 'selector'], note: '只取证，不构成断言；每条用例至少要有 1 个观测动作步骤' },
+  assert_data_distinct: { required: ['selector', 'min_distinct'] },
+  assert_series_order: { required: ['selector', 'order'] },
+  assert_row_pattern: { required: ['row_selector', 'cell_selector'] },
+  assert_rows_in_set: { required: ['selector', 'expected'] },
+  assert_row_set: { required: ['selector', 'expected'] },
+  expect_file: { required: ['path'] },
+  expect_document: { required: ['path'] },
+  download: { required: ['trigger_selector 或 url'] },
+  auth_prompt: { required: ['username_selector', 'password_selector'] },
+};
+
+function caseSchemaForDesign(): Record<string, unknown> {
+  const schema = loadSchema('test-case-v1');
+  const defs = isRecord(schema.$defs) ? schema.$defs : {};
+  const step = isRecord(defs.step) ? defs.step : {};
+  const stepProps = isRecord(step.properties) ? step.properties : {};
+  const allowed = allowedDesignActions();
+  const augmentedStep: JsonRecord = {
+    ...step,
+    properties: {
+      ...stepProps,
+      action: {
+        type: 'string',
+        enum: allowed,
+        description: '必须是允许动作表中的英文动作名（不是自然语言描述）。',
+      },
+      covers: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '机器断言步骤必须列出本步骤覆盖的 expected_items[].id。',
+      },
+      selector: { type: 'string', description: 'CSS 选择器' },
+      path: { type: 'string', description: '相对路径，如 /login' },
+      url: { type: 'string', description: '完整地址或相对路径' },
+      value: { type: 'string', description: '填入的固定文本' },
+      value_ref: { type: 'string', description: '敏感输入的凭据引用：env:变量名 或 file:路径#键' },
+      contains: { type: 'string', description: '文本/URL 包含断言' },
+      equals: { description: '相等断言（文本、数字或 JSON 值）' },
+      min: { type: 'number', description: '计数下界' },
+      max: { type: 'number', description: '计数上界' },
+      evidence: {
+        type: 'object',
+        properties: {
+          types: { type: 'array', items: { enum: ['dom', 'api', 'data', 'screenshot', 'file'] } },
+          on: { enum: ['always', 'failure'] },
+        },
+      },
+    },
+  };
+  return {
+    ...schema,
+    $defs: { ...defs, step: augmentedStep },
+  };
+}
+
 /** 构造 Brain design 输出 Schema：cases（v1 用例）、coverage_map、questions、gaps。 */
 export function buildDesignOutputSchema(): { schema_id: string; json_schema: Record<string, unknown> } {
   const planSchema = loadSchema('test-plan');
-  const caseSchema = loadSchema('test-case-v1');
+  const caseSchema = caseSchemaForDesign();
   const modelSchema = loadSchema('system-model');
   const planDefs = isRecord(planSchema.$defs) ? planSchema.$defs : {};
   const caseDefs = isRecord(caseSchema.$defs) ? caseSchema.$defs : {};
@@ -252,12 +333,28 @@ function buildDesignContext(
   capabilityTable: CapabilityTableView,
   language: string,
 ): Record<string, unknown> {
+  const allowedActions = allowedDesignActions();
+  const actionReference: Record<string, unknown> = {};
+  for (const action of allowedActions) {
+    actionReference[action] = DESIGN_ACTION_REFERENCE[action] ?? { required: [] };
+  }
+  const unavailable = capabilityTable.entries
+    .filter((entry) => !entry.available)
+    .map((entry) => entry.capability);
   return {
     system_model: input.model,
     test_plan: input.plan,
     selected_test_points: batch.testPointIds,
-    case_schema: loadSchema('test-case-v1'),
+    case_schema: caseSchemaForDesign(),
     capability_table: capabilityTable.entries,
+    action_reference: actionReference,
+    capability_guidance: {
+      extension_action_capability: extensionActionCapabilityMap(),
+      unavailable_capabilities: unavailable,
+      rule: '普通动作（goto/login/click_link/click/fill/expect_*/http_get/screenshot 等）不需要在 case.requires 或 capability_claims 中声明任何能力；只有使用扩展动作（http_request/assert_json/assert_data/seed_data/cleanup_data/interact/expect_visual/expect_a11y）时才声明对应能力。available=false 的能力不得写入 requires，否则执行前会被判 blocked。',
+      observation_rule: '每条用例至少有 1 个观测动作步骤；每个 machine 预期项必须被至少一个观测动作步骤的 covers（或 step_ids）覆盖：expect_visible/expect_text/expect_value/expect_count/expect_url/assert_data_distinct/assert_series_order/assert_row_pattern/assert_rows_in_set/assert_row_set/expect_no_request/http_get/expect_response/expect_file/expect_document。断言“元素不显示/不存在/无分页”用 expect_count + equals: 0（selector 指向该元素），不要只用 screenshot。goto/login/fill/click/click_link/wait_for_response/screenshot 不算断言；用 wait_for_response + expect_response 时，expect_response 的 covers 要包含状态码与响应字段对应的全部 machine 预期项。',
+      parser_rule: '用例必须同时通过 aitest/case@1 解析：wait_for_response/expect_response 必须在步骤顶层提供 url_contains/url_equals/url_regex/interface 之一；data_preconditions 可省略，若声明则 min_distinct 必须是 >=2 的整数（凭据/环境前提写进 preconditions，不要写 min_distinct: 1）。',
+    },
     data_plan: input.plan.data_plan,
     constraints: designConstraints(batch, input.bundle),
     acceptance_criteria: input.bundle.task?.acceptance_criteria ?? [],

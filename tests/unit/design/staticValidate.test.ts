@@ -11,7 +11,12 @@ import type {
   TestPlan,
 } from '../../../src/contracts/types.js';
 import { adaptLegacyCase } from '../../../src/design/legacyAdapter.js';
-import { validateCasesStatic, type StaticValidateOptions } from '../../../src/design/staticValidate.js';
+import {
+  allowedDesignActions,
+  extensionActionCapabilityMap,
+  validateCasesStatic,
+  type StaticValidateOptions,
+} from '../../../src/design/staticValidate.js';
 import { buildTraceabilityIndex } from '../../../src/design/traceability.js';
 import { KnowledgeStore } from '../../../src/knowledge/index.js';
 import { cleanup, tempDir } from '../../helpers.js';
@@ -559,5 +564,14 @@ describe('design/staticValidate G4', () => {
       test_point_ids: ['tp-auth-guard', 'tp-legacy-legacy-w'],
     });
     expect(validateCasesStatic([legacyWrite], legacyPlan, options()).passed).toBe(true);
+  });
+
+  it('允许动作清单只包含基础动作与当前已启用能力对应的扩展动作', () => {
+    const actions = allowedDesignActions();
+    expect(actions).toEqual(expect.arrayContaining(['goto', 'login', 'fill', 'expect_count', 'http_get']));
+    expect(actions).not.toContain('interact');
+    expect(actions).not.toContain('http_request');
+    expect(extensionActionCapabilityMap().http_request).toBe('api_data_assert');
+    expect(extensionActionCapabilityMap().interact).toBe('complex_interaction');
   });
 });

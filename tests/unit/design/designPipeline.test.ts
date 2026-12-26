@@ -173,6 +173,14 @@ describe('design/designPipeline batches', () => {
     expect(json.$defs).toHaveProperty('question');
     expect(json.$defs).toHaveProperty('gap');
     expect(json.properties.cases).toBeDefined();
+    const step = json.$defs.step as {
+      properties: { action: { enum?: string[]; description?: string }; value_ref?: unknown; covers?: unknown };
+    };
+    expect(step.properties.action.enum).toEqual(expect.arrayContaining(['goto', 'login', 'fill', 'expect_count']));
+    expect(step.properties.action.enum).not.toContain('interact');
+    expect(step.properties.action.description).toContain('英文动作名');
+    expect(step.properties.value_ref).toBeDefined();
+    expect(step.properties.covers).toBeDefined();
   });
 });
 
@@ -204,6 +212,25 @@ describe('design/runDesign', () => {
       write_allowed: false,
     });
     expect((requests[0]?.context.selected_test_points as string[]).length).toBe(3);
+    const context = requests[0]?.context as Record<string, unknown>;
+    expect(Object.keys(context.action_reference as Record<string, unknown>)).toEqual(
+      expect.arrayContaining(['goto', 'login', 'fill', 'expect_count', 'http_get']),
+    );
+    const guidance = context.capability_guidance as {
+      unavailable_capabilities: string[];
+      rule: string;
+      observation_rule: string;
+      parser_rule: string;
+      extension_action_capability: Record<string, string>;
+    };
+    expect(guidance.unavailable_capabilities).toContain('complex_interaction');
+    expect(guidance.rule).toContain('requires');
+    expect(guidance.observation_rule).toContain('expect_response');
+    expect(guidance.observation_rule).toContain('equals: 0');
+    expect(guidance.parser_rule).toContain('min_distinct');
+    expect(guidance.extension_action_capability.http_request).toBe('api_data_assert');
+    const caseSchema = context.case_schema as { $defs: { step: { properties: { action: { enum?: string[] } } } } };
+    expect(caseSchema.$defs.step.properties.action.enum).toContain('expect_visible');
 
     const gateOptions = buildCaseStaticGateOptions({
       plan: loadPlan(),

@@ -62,6 +62,19 @@ const READ_ONLY_ACTION_CAPABILITY: Record<string, string> = {
   expect_a11y: 'a11y_check',
 };
 
+/** 当前阶段实际可用的动作名（基础动作 + 扩展动作中能力已启用的部分）。 */
+export function allowedDesignActions(): string[] {
+  return CASE_ACTIONS_V1.filter(
+    (action) =>
+      CASE_ACTION_SET.has(action) || (EXTENSION_ACTIONS.has(action) && actionCapabilityAvailable(action)),
+  );
+}
+
+/** 扩展动作与所需能力的对应关系；用于向设计侧说明能力声明口径。 */
+export function extensionActionCapabilityMap(): Record<string, string> {
+  return { ...READ_ONLY_ACTION_CAPABILITY };
+}
+
 type JsonRecord = Record<string, unknown>;
 
 function isRecord(value: unknown): value is JsonRecord {

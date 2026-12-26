@@ -5,6 +5,7 @@ import { AitestError, configError } from './errors.js';
 import { nowIso } from './fsx.js';
 import { isSensitiveJsonPath, previewSafe, redactDeep, redactUrl } from './redact.js';
 import { computeResourceHash, environmentMeta, versionMeta } from './runMeta.js';
+import { resolveSecretRef } from './secrets.js';
 import { renderTemplate, templateValue, type TemplateScope } from './template.js';
 import {
   assertPlanAuthorized,
@@ -523,6 +524,7 @@ export class ApplyRunner {
       },
       env: { id: environment.id, base_url: environment.base_url },
       project: { id: project.data.identity.id, name: project.data.identity.name },
+      $secret: (ref: string) => resolveSecretRef(ref, { env: process.env, baseDir: project.dir }),
     };
     for (const [name, handle] of this.handles) {
       scope[name] = handleScope(handle);
