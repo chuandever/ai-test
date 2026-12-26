@@ -1002,3 +1002,35 @@ describe('design/staticValidate G4 用例登录自包含', () => {
     ).toBe(false);
   });
 });
+
+describe('design/staticValidate G4 交互步骤观测要求', () => {
+  it('连续交互无观测（fill→fill→click）被 G4 拦截，改用 login 动作通过', () => {
+    const manualLogin = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/login' },
+        { id: 's2', action: 'fill', selector: 'input[name="email"]', value_ref: 'env:USER' },
+        { id: 's3', action: 'fill', selector: 'input[name="password"]', value_ref: 'env:PASS' },
+        { id: 's4', action: 'click', selector: 'button[type="submit"]' },
+        { id: 's5', action: 'expect_url', contains: '/login', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([manualLogin], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('交互动作且其后没有观测断言'),
+      ),
+    ).toBe(true);
+
+    const loginAction = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/login' },
+        { id: 's2', action: 'login' },
+        { id: 's3', action: 'expect_url', contains: '/', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([loginAction], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('交互动作且其后没有观测断言'),
+      ),
+    ).toBe(false);
+  });
+});

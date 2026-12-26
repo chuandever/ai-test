@@ -7,7 +7,7 @@ import type {
   TestPlan,
   TestPoint,
 } from '../contracts/types.js';
-import { CASE_ACTIONS } from '../core/caseRunner.js';
+import { CASE_ACTIONS, stepWithoutEvidence } from '../core/caseRunner.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import { checkExpectedItemKnowledgeSource } from '../knowledge/sourceGuard.js';
 import type { KnowledgeStore } from '../knowledge/store.js';
@@ -493,6 +493,17 @@ export function validateCasesStatic(
             `步骤 ${stepId} 的 expect_url.equals 必须为完整 URL（含 http:// 或 https://）；路径匹配请使用 contains`,
           );
         }
+      }
+      if (
+        generatedCase &&
+        stepWithoutEvidence(steps as unknown as Parameters<typeof stepWithoutEvidence>[0], stepIndex)
+      ) {
+        push(
+          errors,
+          stepPath,
+          'case_static_invalid',
+          `步骤 ${stepId} 为交互动作且其后没有观测断言（或紧跟另一交互动作）；需要登录态的用例请改用 action: login，或在每个交互步骤后紧跟 expect_* 观测断言`,
+        );
       }
       if (action === 'expect_response') {
         expectResponseStreak += 1;
