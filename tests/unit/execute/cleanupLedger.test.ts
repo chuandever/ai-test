@@ -689,4 +689,82 @@ describe('账本持久化与快照', () => {
     expect(ledger.snapshot().entries[0]?.status).toBe('cleaned');
     expect(ledger.snapshot().entries[0]?.readback.passed).toBe(true);
   });
+
+  it('写计划清理回读传播到账本条目 cleanup.readback（含未匹配清理记录）', () => {
+    const ledger = new CleanupLedger({ now: FIXED_NOW });
+    const cleanupWithReadback = cleanupRecord({
+      readback: { passed: true, values: { status: 404, value: null }, message: '已清理' },
+    });
+    const entries = ledger.recordRunResult(
+      'tc-write',
+      writeRun(
+        writeInfo({
+          cleanup: { ok: true, attempted: 1, records: [cleanupWithReadback], residue: [] },
+        }),
+      ),
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.cleanup.readback).toEqual({
+      passed: true,
+      values: { status: 404, value: null },
+      message: '已清理',
+    });
+    expect(entries[0]?.status).toBe('cleaned');
+    expect(ledger.pendingEntries()).toEqual([]);
+
+    const unmatched = new CleanupLedger({ now: FIXED_NOW });
+    const unmatchedEntries = unmatched.recordRunResult(
+      'tc-unmatched',
+      writeRun(
+        writeInfo({
+          actions: [],
+          writes: 0,
+          cleanup: { ok: true, attempted: 1, records: [cleanupWithReadback], residue: [] },
+        }),
+      ),
+    );
+    expect(unmatchedEntries).toHaveLength(1);
+    expect(unmatchedEntries[0]?.cleanup.readback).toEqual({
+      passed: true,
+      values: { status: 404, value: null },
+      message: '已清理',
+    });
+  });
+
+  it('清理回读失败写入账本并标记残留', () => {
+    const ledger = new CleanupLedger({ now: FIXED_NOW });
+    const failed = cleanupRecord({
+      ok: false,
+      message: '清理回读不一致',
+      residue: 'h1: cleanup 已发出但回读未通过',
+      readback: { passed: false, values: { status: 200 } },
+    });
+    const entries = ledger.recordRunResult(
+      'tc-fail',
+      writeRun(
+        writeInfo({
+          cleanup: { ok: false, attempted: 1, records: [failed], residue: [] },
+        }),
+      ),
+    );
+    expect(entries[0]?.cleanup.readback).toEqual({ passed: false, values: { status: 200 } });
+    expect(entries[0]?.residue).toBe(true);
+    expect(entries[0]?.status).toBe('residue');
+  });
+
+  it('pending 条目按 cleanup_required/status/attempted/residue 口径识别', () => {
+    const ledger = new CleanupLedger({ now: FIXED_NOW });
+    const entries = ledger.recordRunProgress(
+      'tc-pending',
+      writeRun(
+        writeInfo({
+          cleanup: { ok: true, attempted: 0, records: [], residue: [] },
+        }),
+      ),
+      { pendingCleanup: true },
+    );
+    expect(entries[0]?.status).toBe('applied');
+    expect(entries[0]?.cleanup_required).toBe(true);
+    expect(ledger.pendingEntries()).toHaveLength(1);
+  });
 });

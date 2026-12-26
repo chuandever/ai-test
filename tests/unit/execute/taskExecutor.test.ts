@@ -1077,4 +1077,124 @@ describe('executeTask 步骤重试计数（用于 task.json.retries.step 落账�
     expect(exhausted.cases[0]?.step_retries_used).toBe(2);
     expect(exhausted.step_retries_used).toBe(2);
   });
+
+  it('写计划工厂拿到运行上下文并返回编译失败时按原因码生成预检阻塞', async () => {
+    const project = writableProject();
+    const contexts: Array<Record<string, unknown>> = [];
+    const cases: Array<{ reasonCode: string; message: string; expectedCode: string; expectedReason: string }> = [
+      {
+        reasonCode: 'case_static_invalid',
+        message: '步骤缺少 handle',
+        expectedCode: 'BLOCKED',
+        expectedReason: 'case_static_invalid',
+      },
+      {
+        reasonCode: 'capability_missing:items.create',
+        message: '能力不可用',
+        expectedCode: 'CAPABILITY_MISSING',
+        expectedReason: 'capability_missing:items.create',
+      },
+      {
+        reasonCode: 'out_of_phase_write',
+        message: '阶段外写',
+        expectedCode: 'OUT_OF_PHASE_WRITE',
+        expectedReason: 'out_of_phase_write',
+      },
+      {
+        reasonCode: 'write_approval_required',
+        message: '缺少审批',
+        expectedCode: 'WRITE_APPROVAL_REQUIRED',
+        expectedReason: 'write_approval_required',
+      },
+      {
+        reasonCode: '',
+        message: '',
+        expectedCode: 'BLOCKED',
+        expectedReason: 'case_static_invalid',
+      },
+    ];
+    for (const [index, item] of cases.entries()) {
+      const result = await executeTask({
+        taskId: `task-compile-${index}`,
+        project,
+        cases: [{ definition: writeCase(`tc-${index}`), caseFile: 'cases/tc.yaml' }],
+        mode: 'full',
+        now: FIXED_NOW,
+        writePlanFor: (_definition, caseIndex, context) => {
+          contexts.push({ caseIndex, ...context });
+          return { ok: false, reasonCode: item.reasonCode, message: item.message };
+        },
+      });
+      const executed = result.cases[0]!;
+      expect(executed.route).toBe('preflight');
+      expect(executed.run.status).toBe('blocked');
+      expect(executed.run.blockers[0]).toMatchObject({
+        code: item.expectedCode,
+        category: 'tool',
+        reason_code: item.expectedReason,
+      });
+      expect(executed.run.steps[0]?.action).toBe('preflight');
+    }
+    expect(contexts[0]).toMatchObject({
+      caseIndex: 0,
+      runId: expect.any(String),
+      project,
+    });
+    expect(contexts[0]?.definition).toBeDefined();
+    expect(contexts[0]?.audit).toBeDefined();
+  });
+
+  it('写计划执行的 dispose 会被调用，抛错不影响用例结果', async () => {
+    const project = writableProject();
+    const driver = new FakeWriteDriver(memoryHandler({ items: new Map() }));
+    const calls: string[] = [];
+    const result = await executeTask({
+      taskId: 'task-write-dispose',
+      project,
+      cases: [{ definition: writeCase('tc-wd'), caseFile: 'cases/tc.yaml' }],
+      mode: 'full',
+      now: FIXED_NOW,
+      writePlanFor: () => ({
+        ...planExecution(project, driver),
+        dispose: () => {
+          calls.push('sync');
+        },
+      }),
+    });
+    expect(result.status).toBe('completed');
+    expect(calls).toEqual(['sync']);
+
+    const throwing = await executeTask({
+      taskId: 'task-write-dispose-throw',
+      project,
+      cases: [{ definition: writeCase('tc-wdt'), caseFile: 'cases/tc.yaml' }],
+      mode: 'full',
+      now: FIXED_NOW,
+      writePlanFor: () => ({
+        ...planExecution(project, new FakeWriteDriver(memoryHandler({ items: new Map() }))),
+        dispose: async () => {
+          throw new Error('dispose failed');
+        },
+      }),
+    });
+    expect(throwing.status).toBe('completed');
+    expect(throwing.cases[0]?.run.status).toBe('passed');
+  });
+
+  it('shouldCancel 透传到写计划执行器并在步骤边界返回 blocked:tool', async () => {
+    const project = writableProject();
+    const driver = new FakeWriteDriver(memoryHandler({ items: new Map() }));
+    const result = await executeTask({
+      taskId: 'task-write-cancel',
+      project,
+      cases: [{ definition: writeCase('tc-wc'), caseFile: 'cases/tc.yaml' }],
+      mode: 'full',
+      now: FIXED_NOW,
+      shouldCancel: () => true,
+      writePlanFor: () => planExecution(project, driver),
+    });
+    const executed = result.cases[0]!;
+    expect(executed.run.status).toBe('blocked');
+    expect(executed.run.blockers.some((blocker) => blocker.code === 'blocked:tool')).toBe(true);
+  });
 });

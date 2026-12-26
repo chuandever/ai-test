@@ -977,6 +977,59 @@ function parseMigration(value: unknown, errors: string[]): CaseMigrationInfo | u
   };
 }
 
+function parseCapabilityStepFields(
+  stepRecord: Record<string, unknown>,
+  action: string,
+  stepId: string,
+  errors: string[],
+): void {
+  if (action !== 'seed_data' && action !== 'cleanup_data') {
+    return;
+  }
+  if (stepRecord.capability !== undefined && !asString(stepRecord.capability)) {
+    errors.push(`步骤 ${stepId} 的 capability 必须是非空字符串`);
+  }
+  if (stepRecord.handle !== undefined && !asString(stepRecord.handle)) {
+    errors.push(`步骤 ${stepId} 的 handle 必须是非空字符串`);
+  }
+  if (stepRecord.input !== undefined) {
+    const input = stepRecord.input;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      errors.push(`步骤 ${stepId} 的 input 必须是对象`);
+    }
+  }
+  if (stepRecord.expect !== undefined) {
+    const expect = stepRecord.expect;
+    if (!expect || typeof expect !== 'object' || Array.isArray(expect)) {
+      errors.push(`步骤 ${stepId} 的 expect 必须是对象`);
+    }
+  }
+  if (stepRecord.expect_rejection !== undefined) {
+    const rejection = stepRecord.expect_rejection;
+    if (!rejection || typeof rejection !== 'object' || Array.isArray(rejection)) {
+      errors.push(`步骤 ${stepId} 的 expect_rejection 必须是对象`);
+    } else {
+      const record = rejection as Record<string, unknown>;
+      const status = record.status;
+      if (
+        !Array.isArray(status) ||
+        status.length === 0 ||
+        status.some(
+          (code) => typeof code !== 'number' || !Number.isInteger(code) || code < 400 || code > 499,
+        )
+      ) {
+        errors.push(`步骤 ${stepId} 的 expect_rejection.status 必须是非空数组且每项为 400–499 整数`);
+      }
+      if (record.body_contains !== undefined && !asString(record.body_contains)) {
+        errors.push(`步骤 ${stepId} 的 expect_rejection.body_contains 必须是非空字符串`);
+      }
+    }
+  }
+  if (stepRecord.idempotency_key !== undefined && !asString(stepRecord.idempotency_key)) {
+    errors.push(`步骤 ${stepId} 的 idempotency_key 必须是非空字符串`);
+  }
+}
+
 export function parseCaseDefinition(raw: unknown): CaseValidation {
   const errors: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -1102,6 +1155,7 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
     }
     seenIds.add(stepId);
     const step: CaseStep = { ...stepRecord, id: stepId, action };
+    parseCapabilityStepFields(stepRecord, action, stepId, errors);
     const stepRequirementIds = parseIdList(
       stepRecord.requirement_ids,
       'requirement_ids',

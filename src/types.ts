@@ -671,6 +671,18 @@ export interface CaseStep {
   data_gate?: 'not_backfilled' | 'not_distinct' | 'missing_tier' | 'missing_threshold';
   /** 档位门禁要求的档位文案（如 高/中/低）。 */
   tiers?: string[];
+  /** 能力步骤引用的项目能力 ID。 */
+  capability?: string;
+  /** 写/清理步骤声明的句柄名。 */
+  handle?: string;
+  /** 能力步骤输入。 */
+  input?: Record<string, unknown>;
+  /** 只读能力步骤的断言。 */
+  expect?: CapabilityCheckSpec;
+  /** 写能力步骤的预期拒绝断言。 */
+  expect_rejection?: ExpectRejectionSpec;
+  /** 写请求幂等键模板。 */
+  idempotency_key?: string;
   [key: string]: unknown;
 }
 
@@ -978,6 +990,11 @@ export interface CapabilityLoadResult {
 
 export type WriteActionName = 'seed' | 'save' | 'invoke' | 'query' | 'cleanup' | 'goto' | 'login';
 
+export interface ExpectRejectionSpec {
+  status: number[];
+  body_contains?: string;
+}
+
 export interface WritePlanStep {
   id: string;
   action: WriteActionName;
@@ -985,6 +1002,7 @@ export interface WritePlanStep {
   input?: Record<string, unknown>;
   handle?: string;
   expect?: CapabilityCheckSpec;
+  expect_rejection?: ExpectRejectionSpec;
   idempotency_key?: string;
   path?: string;
   url?: string;
@@ -999,6 +1017,8 @@ export interface WritePlan {
   scope?: string;
   approval_ref?: string;
   steps: WritePlanStep[];
+  /** 独立清理阶段：主步骤结束后总是按声明顺序执行。 */
+  cleanup_steps?: WritePlanStep[];
 }
 
 /** 写动作的清理上下文：中断后据此重新渲染清理/恢复请求并执行回读。 */
@@ -1047,7 +1067,16 @@ export interface CleanupRecord {
   ok: boolean;
   message?: string;
   residue?: string;
+  readback?: { passed: boolean; values?: Record<string, unknown>; message?: string };
   at: string;
+}
+
+export interface PostCleanupReadbackRecord {
+  step_id: string;
+  capability?: string;
+  result: 'passed' | 'failed' | 'blocked';
+  readback?: Record<string, unknown>;
+  assertions?: AssertionResult[];
 }
 
 export interface WriteRunInfo {
@@ -1066,4 +1095,6 @@ export interface WriteRunInfo {
     records: CleanupRecord[];
     residue: CleanupRecord[];
   };
+  /** 清理阶段只读回读的结果汇总（跳过的回读不计入）。 */
+  post_cleanup_readback?: PostCleanupReadbackRecord[];
 }
