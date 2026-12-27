@@ -27,6 +27,7 @@ export * from './coverage.js';
 export * from './capability.js';
 export * from './planBuilder.js';
 export * from './planValidator.js';
+export * from './outOfScope.js';
 
 interface RetryValidationError {
   path: string;

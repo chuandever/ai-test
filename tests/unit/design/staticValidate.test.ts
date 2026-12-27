@@ -1163,3 +1163,297 @@ describe('design/staticValidate G4 交互步骤观测要求', () => {
     ).toBe(false);
   });
 });
+
+describe('design/staticValidate G4 JSON 路径与 expect_response 边界', () => {
+  function caseWithOrderSelector(selector: string): TestCaseV1 {
+    return caseWith((item) => {
+      item.steps = [
+        ...item.steps,
+        {
+          id: 's-order',
+          action: 'assert_series_order',
+          selector,
+          order: 'desc',
+          covers: ['ei-1'],
+        } as unknown as TestCaseV1['steps'][number],
+      ];
+    });
+  }
+
+  it('合法 CSS 属性加类选择器不被误判为 JSON 路径', () => {
+    for (const selector of ['a[href].active', 'input[name="email"]', '.row[data-x="1"]']) {
+      expect(
+        validateCasesStatic([caseWithOrderSelector(selector)], examplePlan(), options()).errors.some(
+          (error) => error.message.includes('必须是页面 DOM 的 CSS 选择器'),
+        ),
+        selector,
+      ).toBe(false);
+    }
+  });
+
+  it('JSON 路径（$ 开头、[]、[数字]）仍被拦截', () => {
+    for (const selector of ['$.items', 'articles[].createdAt', 'data.items[0].title']) {
+      expect(
+        validateCasesStatic([caseWithOrderSelector(selector)], examplePlan(), options()).errors.some(
+          (error) => error.message.includes('必须是页面 DOM 的 CSS 选择器'),
+        ),
+        selector,
+      ).toBe(true);
+    }
+  });
+
+  function responseCase(steps: unknown[], mutate?: (item: TestCaseV1) => void): TestCaseV1 {
+    return caseWith((item) => {
+      item.capture = { response: 'all', max_body_bytes: 1024, interfaces: [] };
+      item.steps = steps as TestCaseV1['steps'];
+      mutate?.(item);
+    });
+  }
+
+  it('跨步骤重复消费同一响应来源（含中间隔开其他步骤）被 G4 拦截', () => {
+    const spaced = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'wait_for_response', url_contains: '/api/x', expect: { status: 200 } },
+      { id: 's2', action: 'expect_response', url_contains: '/api/x', expect: { status: 200 }, covers: ['ei-1'] },
+      { id: 's3', action: 'expect_visible', selector: '#ok', covers: ['ei-2'] },
+      { id: 's4', action: 'expect_response', url_contains: '/api/x', expect: { json_path: 'user.email' }, covers: ['ei-1'] },
+    ]);
+    expect(
+      validateCasesStatic([spaced], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('与步骤 s2 重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+
+    const overlappingContains = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'expect_response', url_contains: '/api/x', covers: ['ei-1'] },
+      { id: 's2', action: 'expect_response', url_contains: '/api/x?page=1', covers: ['ei-2'] },
+    ]);
+    expect(
+      validateCasesStatic([overlappingContains], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+  });
+
+  it('相同 interface id 跨步骤重复，以及 interface 与内联地址指向同一响应时被拦截', () => {
+    const sameInterface = responseCase(
+      [
+        { id: 's0', action: 'goto', path: '/' },
+        { id: 's1', action: 'expect_response', interface: 'if-a', covers: ['ei-1'] },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-2'] },
+        { id: 's3', action: 'expect_response', interface: 'if-a', covers: ['ei-1'] },
+      ],
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'if-a', url_contains: '/api/x', method: 'GET' }],
+        };
+      },
+    );
+    expect(
+      validateCasesStatic([sameInterface], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+
+    const interfaceAndInline = responseCase(
+      [
+        { id: 's0', action: 'goto', path: '/' },
+        { id: 's1', action: 'expect_response', interface: 'if-a', covers: ['ei-1'] },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-2'] },
+        { id: 's3', action: 'expect_response', url_contains: '/api/x', method: 'GET', covers: ['ei-1'] },
+      ],
+      (item) => {
+        item.capture = {
+          response: 'declared',
+          max_body_bytes: 1024,
+          interfaces: [{ id: 'if-a', url_contains: '/api/x', method: 'GET' }],
+        };
+      },
+    );
+    expect(
+      validateCasesStatic([interfaceAndInline], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+  });
+
+  it('不同接口来源或方法不同不触发重复消费，重复 wait_for_response 不消费响应', () => {
+    const distinct = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'wait_for_response', url_contains: '/api/a', covers: ['ei-1'] },
+      { id: 's2', action: 'wait_for_response', url_contains: '/api/a' },
+      { id: 's3', action: 'expect_response', url_contains: '/api/a', covers: ['ei-1'] },
+      { id: 's4', action: 'expect_response', url_contains: '/api/b', covers: ['ei-2'] },
+    ]);
+    expect(
+      validateCasesStatic([distinct], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(false);
+
+    const methodDiff = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'expect_response', url_equals: 'http://demo.test/api/x', method: 'GET', covers: ['ei-1'] },
+      { id: 's2', action: 'expect_response', url_equals: 'http://demo.test/api/x', method: 'POST', covers: ['ei-2'] },
+    ]);
+    expect(
+      validateCasesStatic([methodDiff], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(false);
+  });
+
+  it('内联匹配条件的重叠判断覆盖 equals/contains/regex 组合', () => {
+    const equalsWithContains = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'expect_response', url_equals: 'http://demo.test/api/x?y=1', covers: ['ei-1'] },
+      { id: 's2', action: 'expect_response', url_contains: '/api/x', covers: ['ei-2'] },
+    ]);
+    expect(
+      validateCasesStatic([equalsWithContains], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+
+    const regexOverlap = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'expect_response', url_regex: '^http://demo\\.test/api/x', covers: ['ei-1'] },
+      { id: 's2', action: 'expect_response', url_equals: 'http://demo.test/api/x', covers: ['ei-2'] },
+    ]);
+    expect(
+      validateCasesStatic([regexOverlap], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+
+    const sameRegex = responseCase([
+      { id: 's0', action: 'goto', path: '/' },
+      { id: 's1', action: 'expect_response', url_regex: '^/api/x$', covers: ['ei-1'] },
+      { id: 's2', action: 'expect_response', url_regex: '^/api/x$', covers: ['ei-2'] },
+    ]);
+    expect(
+      validateCasesStatic([sameRegex], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('重复消费同一捕获响应'),
+      ),
+    ).toBe(true);
+  });
+
+  it('只读生成用例点击登出/退出动作被 G4 提前拦截，普通点击通过', () => {
+    const logoutLink = caseWith((item) => {
+      item.steps = [
+        { id: 's0', action: 'goto', path: '/settings' },
+        { id: 's1', action: 'click_link', text: 'Or click here to logout.' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's3', action: 'expect_visible', selector: '#ok2', covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([logoutLink], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('只读用例中点击登出/退出动作'),
+      ),
+    ).toBe(true);
+
+    const logoutButton = caseWith((item) => {
+      item.steps = [
+        { id: 's0', action: 'goto', path: '/settings' },
+        { id: 's1', action: 'click', selector: 'button.logout', text: '退出登录' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's3', action: 'expect_visible', selector: '#ok2', covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([logoutButton], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('只读用例中点击登出/退出动作'),
+      ),
+    ).toBe(true);
+
+    const ordinaryClick = caseWith((item) => {
+      item.steps = [
+        { id: 's0', action: 'goto', path: '/' },
+        { id: 's1', action: 'click', selector: 'button.more', text: '查看详情' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's3', action: 'expect_visible', selector: '#ok2', covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([ordinaryClick], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('只读用例中点击登出/退出动作'),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('design/staticValidate G4 登录自包含对照/条件表述', () => {
+  it('否定与对照表述不误拦，条件恢复语句不误拦', () => {
+    const contrast = caseWith((item) => {
+      item.title = '首页导航与登录入口';
+      item.description = '未登录时跳转登录页；已登录用户可见导航。';
+      item.preconditions = [{ id: 'pre-1', description: '匿名访问首页' }];
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([contrast], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(false);
+
+    const conditionalRecovery = caseWith((item) => {
+      item.title = 'GET /api/articles 分页契约';
+      item.description = '通过只读 http_get 验证分页。';
+      item.preconditions = [
+        {
+          id: 'pre-api-anon',
+          description:
+            '首页 / 可访问以建立同源页面上下文；系统模型标注 GET /api/articles auth_required=false；若运行时返回 401 需登录后重试。',
+        },
+      ];
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/' },
+        { id: 's2', action: 'http_get', path: '/api/articles', expect: { status: 200 }, covers: ['ei-1'] },
+        { id: 's3', action: 'expect_visible', selector: '#ok', covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([conditionalRecovery], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(false);
+
+    const recoveryClause = caseWith((item) => {
+      item.description = '会话失效时重新登录后重试。';
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's3', action: 'expect_visible', selector: '#ok2', covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([recoveryClause], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(false);
+  });
+
+  it('正面假设登录态且无登录步骤仍被拦截', () => {
+    const assumed = caseWith((item) => {
+      item.title = '文章列表';
+      item.description = '登录后页面显示文章列表。';
+      item.steps = [
+        { id: 's1', action: 'goto', path: '/' },
+        { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's3', action: 'expect_visible', selector: '#ok2', covers: ['ei-2'] },
+      ];
+    });
+    expect(
+      validateCasesStatic([assumed], examplePlan(), options()).errors.some((error) =>
+        error.message.includes('不共享登录态'),
+      ),
+    ).toBe(true);
+  });
+});

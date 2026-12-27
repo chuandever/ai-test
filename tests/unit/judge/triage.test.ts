@@ -599,3 +599,47 @@ describe('triage 输出 Schema 对齐契约 Attribution 形状', () => {
     expect(outcome.attribution?.suggested_next_action).toContain('检查');
   });
 });
+
+
+describe('triage 输出 Schema 单源派生', () => {
+  it('输出 Schema 的 attributions/required 与契约 brain-response Schema 一致', async () => {
+    const requests: BrainRequest[] = [];
+    const adapter: BrainAdapter = {
+      backend: 'mock',
+      describe: () => ({
+        backend: 'mock',
+        model: 'mock',
+        agent_id: null,
+        prompt_version: 'brain.v1',
+        contract_version: 'contract-v1',
+      }),
+      async invoke(request) {
+        requests.push(request);
+        return validResponse(request, [validAttribution()]);
+      },
+    };
+    const outcome = await runTriage({
+      taskId: 'task-1',
+      caseDefinition: failureCase(),
+      run: failureRun(),
+      verdict: judgeCase({ taskId: 'task-1', caseDefinition: failureCase(), run: failureRun() }),
+      adapter,
+    });
+    expect(outcome.warnings).not.toContain('triage_failed');
+    const schema = loadSchema('brain-response') as Record<string, unknown>;
+    const defs = schema.$defs as Record<string, unknown>;
+    const attribution = defs.attribution as Record<string, unknown>;
+    const outputSchema = requests[0]?.output.json_schema as Record<string, unknown>;
+    expect(outputSchema.required).toEqual(['attributions', 'summary', 'questions', 'unknowns']);
+    const properties = outputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(properties.attributions?.type).toBe('array');
+    expect(properties.attributions?.items).toEqual(attribution);
+    const attributionSchema = attribution as {
+      properties: Record<string, Record<string, unknown>>;
+    };
+    const items = properties.attributions?.items as {
+      properties: Record<string, Record<string, unknown>>;
+    };
+    expect(items.properties.category?.enum).toEqual(attributionSchema.properties.category?.enum);
+  });
+});

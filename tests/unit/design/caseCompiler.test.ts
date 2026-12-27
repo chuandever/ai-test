@@ -206,12 +206,12 @@ describe('design/traceability', () => {
       expect(withProject.traceability?.knowledgeStore).toBe(withProject.knowledgeStore);
       expect(withProject.requiredTestPointIds).toEqual(['tp-auth-guard']);
       expect(withProject.capabilityTable).toEqual(['cell_series_read']);
-      expect(withProject.projectCaptureResponse).toBeUndefined();
+      expect(withProject.projectCaptureResponse).toBe('declared');
 
       const noProject = buildCaseStaticGateOptions({ plan: loadPlan(), now: NOW });
       expect(noProject.knowledgeStore).toBeNull();
       expect(noProject.traceability?.knowledgeStore).toBeNull();
-      expect(noProject.projectCaptureResponse).toBeUndefined();
+      expect(noProject.projectCaptureResponse).toBe('declared');
 
       const captureDir = tempDir('aitest-design-capture-');
       try {
@@ -239,10 +239,36 @@ describe('design/traceability', () => {
         ).toBe('declared');
 
         fs.writeFileSync(path.join(captureDir, 'project.yaml'), 'identity: [broken', 'utf8');
-        expect(buildCaseStaticGateOptions({ plan: loadPlan(), projectDir: captureDir, now: NOW }).projectCaptureResponse).toBeUndefined();
+        expect(buildCaseStaticGateOptions({ plan: loadPlan(), projectDir: captureDir, now: NOW }).projectCaptureResponse).toBe('declared');
       } finally {
         cleanup(captureDir);
       }
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('项目未配置 network.capture.response 时默认按 declared 校验内联捕获', () => {
+    const dir = tempDir('aitest-design-default-capture-');
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'project.yaml'),
+        YAML.stringify({
+          schema: 'aitest/project@1',
+          identity: { id: 'project-default', name: 'demo', created_at: NOW.toISOString() },
+          status: 'ready_readonly',
+          environments: [
+            {
+              id: 'local',
+              base_url: 'http://127.0.0.1:4173',
+              allowed_hosts: ['127.0.0.1'],
+              tls: 'default',
+            },
+          ],
+        }),
+        'utf8',
+      );
+      expect(buildCaseStaticGateOptions({ plan: loadPlan(), projectDir: dir, now: NOW }).projectCaptureResponse).toBe('declared');
     } finally {
       cleanup(dir);
     }

@@ -385,3 +385,59 @@ describe('contract schemas and examples', () => {
     expect(validateWithSchema('cancel-request', { ...cancel, mode: 'stop' }).valid).toBe(false);
   });
 });
+
+describe('工具构建来源字段（tool_build）', () => {
+  it('评估报告环境与任务版本允许可选 tool_build，并校验字段与来源枚举', () => {
+    const report = parseExample('evaluation-report.example.json')[0] as Record<string, unknown>;
+    expect(validateWithSchema('evaluation-report', report).valid).toBe(true);
+    const env = report.environment as Record<string, unknown>;
+    expect(env.tool_build).toMatchObject({ source: 'git' });
+    expect(
+      validateWithSchema('evaluation-report', {
+        ...report,
+        environment: { ...env, tool_build: { git_commit: 'abc', artifact_sha256: 'unknown', source: 'git' } },
+      }).valid,
+    ).toBe(true);
+    expect(
+      validateWithSchema('evaluation-report', {
+        ...report,
+        environment: { ...env, tool_build: { git_commit: 'abc', artifact_sha256: 'unknown', source: 'invalid' } },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateWithSchema('evaluation-report', {
+        ...report,
+        environment: { ...env, tool_build: { git_commit: 'abc', source: 'git' } },
+      }).valid,
+    ).toBe(false);
+    expect(
+      validateWithSchema('evaluation-report', {
+        ...report,
+        environment: { ...env, tool_build: { git_commit: 'abc', artifact_sha256: 'unknown', source: 'git', extra: 1 } },
+      }).valid,
+    ).toBe(false);
+    const legacy = { ...report, environment: { ...env } };
+    delete (legacy.environment as Record<string, unknown>).tool_build;
+    expect(validateWithSchema('evaluation-report', legacy).valid).toBe(true);
+
+    const state = parseExample('task-state.example.json')[0] as Record<string, unknown>;
+    const version = state.version as Record<string, unknown>;
+    expect(validateWithSchema('task-state', state).valid).toBe(true);
+    expect(version.tool_build).toMatchObject({ source: 'git' });
+    expect(
+      validateWithSchema('task-state', {
+        ...state,
+        version: { ...version, tool_build: { git_commit: 'abc', artifact_sha256: 'unknown', source: 'none' } },
+      }).valid,
+    ).toBe(true);
+    expect(
+      validateWithSchema('task-state', {
+        ...state,
+        version: { ...version, tool_build: { git_commit: 'abc', artifact_sha256: 'unknown', source: 'bogus' } },
+      }).valid,
+    ).toBe(false);
+    const legacyVersion = { ...version };
+    delete legacyVersion.tool_build;
+    expect(validateWithSchema('task-state', { ...state, version: legacyVersion }).valid).toBe(true);
+  });
+});

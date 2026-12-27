@@ -269,11 +269,13 @@ describe('runEvalSuite 报告生成与门禁', () => {
     });
     expect(report.gates.every((gate) => gate.passed)).toBe(true);
     expect(report.gates.map((gate) => gate.metric)).not.toContain('human_agreement_rate');
-    expect(report.environment).toEqual({
+    expect(report.environment).toMatchObject({
       base_url: 'http://127.0.0.1:4173',
       commit: 'abc1234',
       reset_ref: 'scripts/reset.sh',
     });
+    expect(report.environment.tool_build?.git_commit).toMatch(/^[0-9a-f]{7,40}$|^unknown$/);
+    expect(report.environment.tool_build?.source).toMatch(/^(env|build-info|git|artifact|none)$/);
     const bundleFile = fs
       .readdirSync(path.join(outDir, 'bundles'))
       .find((name) => name.endsWith('.yaml'));
@@ -761,11 +763,12 @@ describe('runEvalSuite 报告生成与门禁', () => {
     const report = readReport(path.dirname(outcome.report_path));
     expect(report.variant).toBe('mixed');
     expect(report.cases).toHaveLength(2);
-    expect(report.environment).toEqual({
+    expect(report.environment).toMatchObject({
       base_url: 'http://127.0.0.1:4173',
       commit: 'deadbee',
       reset_ref: 'scripts/reset.sh',
     });
+    expect(report.environment.tool_build?.git_commit).toMatch(/^[0-9a-f]{7,40}$|^unknown$/);
   });
 
   it('未注入时钟时使用系统时间并调用默认时间源', async () => {

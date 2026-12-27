@@ -6,6 +6,7 @@ import {
 import type { MaterialInput, MaterialLimits } from '../brain/contextBuilder.js';
 import { errorMessage } from '../core/errors.js';
 import { ATTRIBUTION_CATEGORIES, PROMPT_VERSION } from '../contracts/constants.js';
+import { loadSchema } from '../contracts/loader.js';
 import type {
   Attribution,
   BrainAdapter,
@@ -20,43 +21,75 @@ import { judgeCase, type JudgeInput } from './verdictEngine.js';
 
 type TriageSource = Verdict['triage_source'];
 const ATTRIBUTION_CONFIDENCES = ['high', 'medium', 'low'] as const;
-const ATTRIBUTION_ITEM_SCHEMA: Record<string, unknown> = {
-  type: 'object',
-  required: [
-    'attribution_id',
-    'case_id',
-    'category',
-    'hypothesis',
-    'evidence_refs',
-    'confidence',
-    'suggested_next_action',
-  ],
-  additionalProperties: false,
-  properties: {
-    attribution_id: { type: 'string' },
-    case_id: { type: 'string' },
-    category: { enum: [...ATTRIBUTION_CATEGORIES] },
-    hypothesis: { type: 'string' },
-    evidence_refs: { type: 'array', items: { type: 'string' } },
-    confidence: { enum: [...ATTRIBUTION_CONFIDENCES] },
-    supporting_expected_item_ids: { type: 'array', items: { type: 'string' } },
-    suggested_next_action: { type: 'string' },
-  },
-};
 
-const TRIAGE_OUTPUT_SPEC: BrainRequestOutputSpec = {
-  schema_id: 'aitest/brain-response@1#triage',
-  json_schema: {
-    type: 'object',
-    required: ['attributions', 'summary', 'questions', 'unknowns'],
-    properties: {
-      attributions: { type: 'array', items: ATTRIBUTION_ITEM_SCHEMA },
-      summary: { type: 'string' },
-      questions: { type: 'array', items: { type: 'object' } },
-      unknowns: { type: 'array', items: { type: 'object' } },
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 展开 `#/$defs/...` 引用，保证输出 Schema 与契约 Schema 同源。 */
+function resolveSchemaRefs(value: unknown, defs: Record<string, unknown>): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => resolveSchemaRefs(item, defs));
+  }
+  if (isRecord(value)) {
+    const ref = typeof value.$ref === 'string' ? value.$ref : undefined;
+    if (ref?.startsWith('#/$defs/')) {
+      const target = defs[ref.slice('#/$defs/'.length)];
+      if (isRecord(target)) {
+        return resolveSchemaRefs(structuredClone(target), defs);
+      }
+    }
+    const resolved: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      resolved[key] = resolveSchemaRefs(item, defs);
+    }
+    return resolved;
+  }
+  return value;
+}
+
+/** triage 输出 Schema 从契约 brain-response Schema 单源派生，避免字段/枚举漂移。 */
+function triageOutputSpec(): BrainRequestOutputSpec {
+  const schema = loadSchema('brain-response');
+  const defs = isRecord(schema.$defs) ? schema.$defs : {};
+  const properties = isRecord(schema.properties) ? schema.properties : {};
+  const outputSchema = isRecord(properties.output) ? properties.output : {};
+  const outputProps = isRecord(outputSchema.properties) ? outputSchema.properties : {};
+  const branches = Array.isArray(schema.allOf) ? schema.allOf : [];
+  const triageBranch = branches.find((entry) => {
+    if (!isRecord(entry) || !isRecord(entry.if)) {
+      return false;
+    }
+    const conditionProps = isRecord(entry.if.properties) ? entry.if.properties : {};
+    const task = isRecord(conditionProps.task) ? conditionProps.task : {};
+    return task.const === 'triage';
+  });
+  const required: string[] = [];
+  if (isRecord(triageBranch) && isRecord(triageBranch.then)) {
+    const thenProps = isRecord(triageBranch.then.properties) ? triageBranch.then.properties : {};
+    const thenOutput = isRecord(thenProps.output) ? thenProps.output : {};
+    if (Array.isArray(thenOutput.required)) {
+      for (const item of thenOutput.required) {
+        if (typeof item === 'string') {
+          required.push(item);
+        }
+      }
+    }
+  }
+  const resolvedProperties: Record<string, unknown> = {};
+  for (const key of required) {
+    const raw = outputProps[key];
+    resolvedProperties[key] = resolveSchemaRefs(raw ?? { type: 'object' }, defs);
+  }
+  return {
+    schema_id: 'aitest/brain-response@1#triage',
+    json_schema: {
+      type: 'object',
+      required,
+      properties: resolvedProperties,
     },
-  },
-};
+  };
+}
 
 export interface TriageCaseSummary {
   id: string;
@@ -94,10 +127,6 @@ export interface TriageOutcome {
   gaps?: Gap[];
   request?: BrainRequest;
   error?: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function collectEvidenceRefs(options: TriageOptions): string[] {
@@ -266,7 +295,7 @@ export async function runTriage(options: TriageOptions): Promise<TriageOutcome> 
     task: 'triage',
     context,
     untrusted_materials: preparedMaterials.materials,
-    output: TRIAGE_OUTPUT_SPEC,
+    output: triageOutputSpec(),
     prompt_version: options.promptVersion ?? PROMPT_VERSION,
     language: options.language ?? 'zh-CN',
     tool_version: options.toolVersion,

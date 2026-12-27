@@ -6,6 +6,7 @@ import YAML from 'yaml';
 import { V1Error } from '../contracts/errors.js';
 import { validateWithSchema } from '../contracts/loader.js';
 import { errorMessage } from '../core/errors.js';
+import { toolBuildInfo } from '../core/buildInfo.js';
 import { exists, readTextFile, writeJsonFile, writeTextFile } from '../core/fsx.js';
 import { loadProject } from '../core/project.js';
 import { readTaskStatus, runTaskConfirm, runTaskResume, runTaskStart } from '../orchestrator/engine.js';
@@ -252,6 +253,7 @@ function buildEnvironment(
     base_url: baseUrl,
     ...(commit !== undefined ? { commit } : {}),
     ...(resetRef !== undefined ? { reset_ref: resetRef } : {}),
+    tool_build: toolBuildInfo(),
   };
 }
 

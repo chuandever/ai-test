@@ -261,3 +261,43 @@ describe('写计划解析', () => {
     ).toContain('清理步骤 q1 的 input 必须是对象');
   });
 });
+
+describe('写计划凭据引用守卫', () => {
+  it('拒绝步骤与清理步骤的 input/expect/idempotency_key 使用 ${secret:...}', () => {
+    const base = { ...valid(), steps: [] as unknown[] };
+    const plan = parseWritePlan({
+      ...base,
+      steps: [
+        {
+          id: 'seed',
+          action: 'seed',
+          capability: 'items.create',
+          handle: 'item',
+          input: { name: '${secret:env:TOKEN}' },
+          expect: { json_path: 'name', equals: '${secret:env:TOKEN}' },
+          idempotency_key: '${secret:env:TOKEN}',
+        },
+        { id: 'cleanup', action: 'cleanup', handle: 'item' },
+      ],
+      cleanup_steps: [
+        {
+          id: 'cq',
+          action: 'query',
+          capability: 'items.get',
+          input: { id: '${secret:env:TOKEN}' },
+          expect: { json_path: 'name', contains: '${secret:env:TOKEN}' },
+          idempotency_key: '${secret:env:TOKEN}',
+        },
+      ],
+    });
+    expect(plan.errors).toContain('步骤 seed 的 input 不得包含 ${secret:...} 凭据引用');
+    expect(plan.errors).toContain('步骤 seed 的 expect 不得包含 ${secret:...} 凭据引用');
+    expect(plan.errors).toContain('步骤 seed 的 idempotency_key 不得包含 ${secret:...} 凭据引用');
+    expect(plan.errors).toContain('清理步骤 cq 的 input 不得包含 ${secret:...} 凭据引用');
+    expect(plan.errors).toContain('清理步骤 cq 的 expect 不得包含 ${secret:...} 凭据引用');
+    expect(plan.errors).toContain('清理步骤 cq 的 idempotency_key 不得包含 ${secret:...} 凭据引用');
+
+    const clean = parseWritePlan(valid());
+    expect(clean.errors).toEqual([]);
+  });
+});

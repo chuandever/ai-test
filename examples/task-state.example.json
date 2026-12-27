@@ -74,6 +74,11 @@
     "contract_version": "contract-v1",
     "prompt_version": "brain.v1",
     "model": "deepseek-v4.1-flash-1214",
-    "backend": "multica-agent"
+    "backend": "multica-agent",
+    "tool_build": {
+      "git_commit": "0123456789abcdef0123456789abcdef01234567",
+      "artifact_sha256": "unknown",
+      "source": "git"
+    }
   }
 }

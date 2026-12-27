@@ -221,7 +221,17 @@
         "contract_version": { "enum": ["contract-v1", "contract-v2"] },
         "prompt_version": { "type": "string" },
         "model": { "type": ["string", "null"] },
-        "backend": { "enum": ["multica-agent", "http", "mock"] }
+        "backend": { "enum": ["multica-agent", "http", "mock"] },
+        "tool_build": {
+          "type": "object",
+          "required": ["git_commit", "artifact_sha256", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "git_commit": { "type": "string" },
+            "artifact_sha256": { "type": "string" },
+            "source": { "enum": ["env", "build-info", "git", "artifact", "none"] }
+          }
+        }
       }
     }
   }

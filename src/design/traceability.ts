@@ -186,7 +186,7 @@ export interface CaseStaticGateOptions {
   requiredTestPointIds?: readonly string[];
   /** 仅校验指定测试点覆盖（设计批次）；缺省校验全部计划测试点是否覆盖。 */
   enforceSelectedCoverage?: boolean;
-  /** 项目档案 `network.capture.response`（用例未显式声明 capture 时的默认捕获范围）。 */
+  /** 项目档案 `network.capture.response`（用例未显式声明 capture 时的默认捕获范围；未配置按 declared）。 */
   projectCaptureResponse?: 'declared' | 'all' | 'none';
 }
 
@@ -244,7 +244,7 @@ export function buildCaseStaticGateOptions(
     currentVersionRef: input.currentVersionRef,
     requiredTestPointIds: input.requiredTestPointIds,
     projectCaptureResponse:
-      input.projectCaptureResponse ?? readProjectCaptureResponse(input.projectDir),
+      input.projectCaptureResponse ?? readProjectCaptureResponse(input.projectDir) ?? 'declared',
   };
 }
 

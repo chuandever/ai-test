@@ -525,6 +525,46 @@ describe('buildRowDetail', () => {
     expect(allExcused.acceptanceCriteriaCovered).toBe(0);
   });
 
+  it('验收标准覆盖：out_of_scope 边界匹配不把 AC-1 误判为 AC-10，也不按 reason 文本剔除', () => {
+    const detail = build(
+      {
+        verdicts: [
+          {
+            case_id: 'tc-10',
+            status: 'pass',
+            expected_items: [{ id: 'ei-10', status: 'verified' }],
+          },
+        ],
+        plan: {
+          scope: {
+            in_scope: ['AC-10'],
+            out_of_scope: [
+              { item: 'AC-1', reason: '理由中提到 AC-10 仍需覆盖' },
+              'AC-2 不在本轮范围',
+            ],
+          },
+          test_points: [{ test_point_id: 'tp-10', acceptance_criterion_ids: ['AC-10'] }],
+        },
+        cases: [
+          {
+            id: 'tc-10',
+            test_point_ids: ['tp-10'],
+            expected_items: [{ id: 'ei-10', acceptance_criterion_ids: ['AC-10'] }],
+          },
+        ],
+      },
+      {
+        acceptance_criteria: [
+          { id: 'AC-1', text: '首页可见' },
+          { id: 'AC-10', text: '分页可见' },
+          { id: 'AC-2', text: '写操作' },
+        ],
+      },
+    );
+    expect(detail.acceptanceCriteriaTotal).toBe(1);
+    expect(detail.acceptanceCriteriaCovered).toBe(1);
+  });
+
   it('测试点覆盖：排除 out_of_scope 且仅统计已有判定的用例', () => {
     const detail = build({
       verdicts: [{ case_id: 'tc-1', status: 'pass' }],
