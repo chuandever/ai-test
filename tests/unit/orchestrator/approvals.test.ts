@@ -8,7 +8,9 @@ import { V1Error } from '../../../src/contracts/errors.js';
 import { listCases } from '../../../src/core/caseWorkflow.js';
 import { loadProject, saveProject } from '../../../src/core/project.js';
 import type { InputBundle, TestCaseV1, TestPlan } from '../../../src/contracts/types.js';
+import type { LoadedProject } from '../../../src/types.js';
 import {
+  normalizeCapabilityHashes,
   caseApprovalRecord,
   createPlanApproval,
   createTaskCaseConfirmation,
@@ -728,7 +730,14 @@ describe('orchestrator/approvals write approval', () => {
     });
     expect(byAll.approval.capability_ids).toEqual(['items.create']);
     expect(byAll.approval.scopes).toEqual(['data']);
-    expect(byAll.approval.environment).toBe('local');
+    // 环境解析为项目执行环境 id（fixture 项目仅一个环境 demo-test）
+    expect(byAll.approval.environment).toBe('demo-test');
+    expect(byAll.approval.capability_hashes).toEqual([
+      {
+        capability_id: 'items.create',
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    ]);
     expect(byAll.approval.approval_ref).toBe('ref-1');
     expect(byAll.approval.irreversible).toBe(false);
     expect(byAll.approval.write_policy_hash).toBe(writePolicyHashOf(project.data.write_policy));
@@ -926,5 +935,311 @@ describe('orchestrator/approvals write approval', () => {
         }))],
       }).ok,
     ).toBe(true);
+  });
+});
+
+describe('orchestrator/approvals 写审批 contract-v2 增量', () => {
+  function writeCase(id: string, capabilities: string[]): TestCaseV1 {
+    return testCase(id, {
+      read_only: false,
+      write: true,
+      phase: 2,
+      capability_claims: capabilities.map((capability) => ({
+        capability,
+        available_at_design_time: true,
+        fallback: 'blocked' as const,
+      })),
+      cleanup: { steps: [{ id: 'cleanup', action: 'cleanup_data' }], always_run: true },
+    });
+  }
+
+  function multiEnvProject(): LoadedProject {
+    const project = writeProject();
+    project.data.environments = [
+      { id: 'local', base_url: 'http://127.0.0.1:4173', allowed_hosts: ['127.0.0.1'], tls: 'default' },
+      { id: 'staging', base_url: 'http://staging.test', allowed_hosts: ['staging.test'], tls: 'default' },
+    ];
+    saveProject(project);
+    return loadProject(project.dir);
+  }
+
+  it('environment 按项目环境解析：id/base_url 唯一匹配，多环境无匹配拒绝，单环境回退', () => {
+    const project = multiEnvProject();
+    const targetPlan = plan();
+    targetPlan.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-w'] }];
+    targetPlan.test_points = [
+      { ...targetPlan.test_points[0]!, test_point_id: 'tp-w', needs_write: true, capability_requirements: [] },
+    ];
+    const candidate = writeCase('tc-w', ['items.create']);
+    const base = {
+      project,
+      projectDir: project.dir,
+      taskId: 'task-1',
+      bundle: bundle(),
+      plan: targetPlan,
+      cases: [candidate],
+      selectedCaseIds: ['tc-w'],
+      approvedBy: 'operator',
+      now: NOW,
+    };
+    expectV1(
+      () =>
+        createWriteApproval({
+          ...base,
+          bundle: bundle([{ id: 'other', base_url: 'http://other.test' }]),
+        }),
+      'CONFIG',
+      'validation_failed',
+    );
+    const byId = createWriteApproval({
+      ...base,
+      taskId: 'task-env-id',
+      bundle: bundle([{ id: 'staging', base_url: 'http://nomatch.test' }]),
+    });
+    expect(byId.approval.environment).toBe('staging');
+    const byUrl = createWriteApproval({
+      ...base,
+      taskId: 'task-env-url',
+      bundle: bundle([{ id: 'unknown', base_url: 'http://staging.test' }]),
+    });
+    expect(byUrl.approval.environment).toBe('staging');
+
+    const single = writeProject();
+    single.data.environments = [
+      { id: 'only', base_url: 'http://only.test', allowed_hosts: ['only.test'], tls: 'default' },
+    ];
+    saveProject(single);
+    const loadedSingle = loadProject(single.dir);
+    const fallback = createWriteApproval({
+      ...base,
+      project: loadedSingle,
+      projectDir: loadedSingle.dir,
+      taskId: 'task-env-single',
+      bundle: bundle([{ id: 'unknown', base_url: 'http://elsewhere.test' }]),
+    });
+    expect(fallback.approval.environment).toBe('only');
+
+    const ambiguous = multiEnvProject();
+    ambiguous.data.environments = [
+      { id: 'a', base_url: 'http://same.test', allowed_hosts: ['same.test'], tls: 'default' },
+      { id: 'b', base_url: 'http://same.test', allowed_hosts: ['same.test'], tls: 'default' },
+    ];
+    saveProject(ambiguous);
+    expectV1(
+      () =>
+        createWriteApproval({
+          ...base,
+          project: loadProject(ambiguous.dir),
+          projectDir: ambiguous.dir,
+          bundle: bundle([{ id: 'a', base_url: 'http://same.test' }]),
+        }),
+      'CONFIG',
+      'validation_failed',
+    );
+  });
+
+  it('capability_hashes 按 capability_id 排序去重；v2 审批校验环境、哈希与冲突', () => {
+    const project = writeProject();
+    writeCapability(project.dir, 'items.read');
+    const loaded = loadProject(project.dir);
+    const targetPlan = plan();
+    targetPlan.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-w'] }];
+    targetPlan.test_points = [
+      { ...targetPlan.test_points[0]!, test_point_id: 'tp-w', needs_write: true, capability_requirements: [] },
+    ];
+    const candidate = writeCase('tc-w', ['items.read', 'items.create']);
+    const created = createWriteApproval({
+      project: loaded,
+      projectDir: loaded.dir,
+      taskId: 'task-hash',
+      bundle: bundle(),
+      plan: targetPlan,
+      cases: [candidate],
+      selectedCaseIds: ['tc-w'],
+      approvedBy: 'operator',
+      now: NOW,
+    });
+    expect(created.approval.capability_ids).toEqual(['items.create', 'items.read']);
+    expect(created.approval.capability_hashes?.map((item) => item.capability_id)).toEqual([
+      'items.create',
+      'items.read',
+    ]);
+    const record = writeApprovalRecord(created);
+    expect(
+      verifyWriteApproval({
+        project: loaded,
+        projectDir: loaded.dir,
+        taskId: 'task-hash',
+        approvals: [record],
+        bundle: bundle(),
+      }).ok,
+    ).toBe(true);
+    const original = JSON.parse(fs.readFileSync(created.file, 'utf8')) as Record<string, unknown>;
+    // 同一 capability_id 不同 sha256：按 confirmation_hash_mismatch 拒绝
+    const conflictFile = path.join(loaded.dir, 'tasks', 'task-hash', 'approvals', 'conflict.json');
+    fs.writeFileSync(
+      conflictFile,
+      JSON.stringify({
+        ...original,
+        capability_hashes: ((original.capability_hashes as Array<Record<string, unknown>>) ?? []).concat({
+          capability_id: 'items.create',
+          sha256: 'f'.repeat(64),
+        }),
+      }),
+      'utf8',
+    );
+    expectV1(
+      () =>
+        verifyWriteApproval({
+          project: loaded,
+          projectDir: loaded.dir,
+          taskId: 'task-hash',
+          approvals: [{ ...record, approval_ref: 'tasks/task-hash/approvals/conflict.json' }],
+          bundle: bundle(),
+        }),
+      'CONFIG',
+      'confirmation_hash_mismatch',
+    );
+    // 缺少某能力的哈希
+    const missingFile = path.join(loaded.dir, 'tasks', 'task-hash', 'approvals', 'missing.json');
+    fs.writeFileSync(
+      missingFile,
+      JSON.stringify({
+        ...original,
+        capability_hashes: ((original.capability_hashes as Array<Record<string, unknown>>) ?? []).slice(0, 1),
+      }),
+      'utf8',
+    );
+    expectV1(
+      () =>
+        verifyWriteApproval({
+          project: loaded,
+          projectDir: loaded.dir,
+          taskId: 'task-hash',
+          approvals: [{ ...record, approval_ref: 'tasks/task-hash/approvals/missing.json' }],
+          bundle: bundle(),
+        }),
+      'CONFIG',
+      'confirmation_hash_mismatch',
+    );
+    // 环境不一致：BLOCKED/write_scope
+    const envMismatch = expectV1(
+      () =>
+        verifyWriteApproval({
+          project: loaded,
+          projectDir: loaded.dir,
+          taskId: 'task-hash',
+          approvals: [record],
+          environmentId: 'other',
+        }),
+      'BLOCKED',
+      'write_scope',
+    );
+    expect(envMismatch.details).toMatchObject({ expected_environment: 'other' });
+    // 能力文件变化：哈希不一致
+    writeCapability(loaded.dir, 'items.create', { irreversible: true });
+    expectV1(
+      () =>
+        verifyWriteApproval({
+          project: loadProject(loaded.dir),
+          projectDir: loaded.dir,
+          taskId: 'task-hash',
+          approvals: [record],
+          bundle: bundle(),
+        }),
+      'CONFIG',
+      'confirmation_hash_mismatch',
+    );
+  });
+
+  it('normalizeCapabilityHashes 按 capability_id 去重排序，同一能力不同 sha256 拒绝', () => {
+    expect(
+      normalizeCapabilityHashes([
+        { capability_id: 'b', sha256: 'b'.repeat(64) },
+        { capability_id: 'a', sha256: 'a'.repeat(64) },
+        { capability_id: 'b', sha256: 'b'.repeat(64) },
+      ]),
+    ).toEqual([
+      { capability_id: 'a', sha256: 'a'.repeat(64) },
+      { capability_id: 'b', sha256: 'b'.repeat(64) },
+    ]);
+    expectV1(
+      () =>
+        normalizeCapabilityHashes([
+          { capability_id: 'a', sha256: 'a'.repeat(64) },
+          { capability_id: 'a', sha256: 'c'.repeat(64) },
+        ]),
+      'CONFIG',
+      'confirmation_hash_mismatch',
+    );
+  });
+
+  it('旧审批（无 capability_hashes）legacy 跳过环境与能力哈希校验', () => {
+    const project = writeProject();
+    const candidate = writeCase('tc-w', ['items.create']);
+    const created = createWriteApproval({
+      project,
+      projectDir: project.dir,
+      taskId: 'task-legacy',
+      bundle: bundle(),
+      plan: plan(),
+      cases: [candidate],
+      selectedCaseIds: ['tc-w'],
+      approvedBy: 'operator',
+      now: NOW,
+    });
+    const original = JSON.parse(fs.readFileSync(created.file, 'utf8')) as Record<string, unknown>;
+    delete original.capability_hashes;
+    original.environment = 'old-env';
+    const legacyFile = path.join(project.dir, 'tasks', 'task-legacy', 'approvals', 'legacy.json');
+    fs.writeFileSync(legacyFile, JSON.stringify(original), 'utf8');
+    const record = {
+      ...writeApprovalRecord({ ...created, approval: original as never }),
+      approval_ref: 'tasks/task-legacy/approvals/legacy.json',
+    };
+    // 能力文件变化且环境不一致仍通过（legacy 跳过）
+    writeCapability(project.dir, 'items.create', { irreversible: true });
+    expect(
+      verifyWriteApproval({
+        project: loadProject(project.dir),
+        projectDir: project.dir,
+        taskId: 'task-legacy',
+        approvals: [record],
+        bundle: bundle([{ id: 'other', base_url: 'http://elsewhere.test' }]),
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('--all 能力取写测试点 capability_requirements 与写用例 requires/capability_claims 并集', () => {
+    const project = writeProject();
+    writeCapability(project.dir, 'items.read');
+    const loaded = loadProject(project.dir);
+    const targetPlan = plan();
+    targetPlan.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-w'] }];
+    targetPlan.test_points = [
+      {
+        ...targetPlan.test_points[0]!,
+        test_point_id: 'tp-w',
+        needs_write: true,
+        capability_requirements: ['items.read'],
+      },
+    ];
+    const candidate = writeCase('tc-w', ['items.create']);
+    const created = createWriteApproval({
+      project: loaded,
+      projectDir: loaded.dir,
+      taskId: 'task-union',
+      bundle: bundle(),
+      plan: targetPlan,
+      cases: [candidate],
+      all: true,
+      approvedBy: 'operator',
+      now: NOW,
+    });
+    expect(created.approval.capability_ids).toEqual(['items.create', 'items.read']);
+    expect(created.approval.capability_hashes?.map((item) => item.capability_id)).toEqual([
+      'items.create',
+      'items.read',
+    ]);
   });
 });

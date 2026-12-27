@@ -10,6 +10,7 @@ import {
 import { jsonMode, projectOf, type CliContext } from './context.js';
 import { optionalPositiveInt } from './options.js';
 import { emitV1Error, emitV1Ok } from './v1Response.js';
+import { buildWriteExecutionDeps } from './writeExecutionDeps.js';
 
 type AnyOptions = Record<string, unknown>;
 
@@ -93,23 +94,33 @@ export function registerEvalCommands(program: Command, context: CliContext): voi
         const out = stringOption(options, 'out');
         const baseline = stringOption(options, 'baseline');
         const config = stringOption(options, 'config');
-        const result = await Promise.resolve(
-          runner(
-            {
-              projectDir: project.dir,
-              suite: path.resolve(context.cwd, suite),
-              variant: variantRaw,
-              repeat,
-              ...(out ? { outDir: path.resolve(context.cwd, out) } : {}),
-              ...(baseline ? { baseline: path.resolve(context.cwd, baseline) } : {}),
-              ...(config ? { configPath: path.resolve(context.cwd, config) } : {}),
-              now: new Date(),
-            },
-            context.orchestrator ? { orchestrator: context.orchestrator } : undefined,
-          ),
-        );
+        const resolved = buildWriteExecutionDeps({
+          project,
+          base: context.orchestrator,
+          env: context.env,
+        });
+        let result: unknown;
+        try {
+          result = await Promise.resolve(
+            runner(
+              {
+                projectDir: project.dir,
+                suite: path.resolve(context.cwd, suite),
+                variant: variantRaw,
+                repeat,
+                ...(out ? { outDir: path.resolve(context.cwd, out) } : {}),
+                ...(baseline ? { baseline: path.resolve(context.cwd, baseline) } : {}),
+                ...(config ? { configPath: path.resolve(context.cwd, config) } : {}),
+                now: new Date(),
+              },
+              { orchestrator: resolved.deps },
+            ),
+          );
+        } finally {
+          await resolved.dispose();
+        }
         const raw: EvalRunResult =
-          typeof result === 'object' && result !== null ? result : {};
+          typeof result === 'object' && result !== null ? (result as EvalRunResult) : {};
         const reportPath = typeof raw.report_path === 'string' ? raw.report_path : null;
         const exitCode =
           typeof raw.exit_code === 'number'

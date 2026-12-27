@@ -3,6 +3,8 @@ import path from 'node:path';
 import YAML from 'yaml';
 
 import { configError, notFoundError } from './errors.js';
+import { V1Error } from '../contracts/errors.js';
+import type { InputBundle } from '../contracts/types.js';
 import { ensureDir, exists, nowIso, readTextFile, shortHash, writeTextFile } from './fsx.js';
 import { validatePostDeclarations } from './policy.js';
 import { DEFAULT_READINESS } from './readiness.js';
@@ -676,6 +678,120 @@ export function requireEnvironment(project: LoadedProject): EnvironmentSpec {
     );
   }
   return environment;
+}
+
+
+function validateEnvironmentSpec(environment: EnvironmentSpec): EnvironmentSpec {
+  if (!environment.base_url) {
+    throw configError(
+      '项目尚未配置被测系统地址',
+      '执行 aitest ask 查看待确认问题，或编辑 project.yaml 的 environments[].base_url',
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(environment.base_url);
+  } catch {
+    throw configError(
+      `项目环境地址不是合法的 URL：${environment.base_url}`,
+      '修正 project.yaml 的 environments[].base_url（必须是 http/https 完整地址）。',
+    );
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw configError(
+      `项目环境地址只支持 http/https：${environment.base_url}`,
+      '修正 project.yaml 的 environments[].base_url。',
+    );
+  }
+  return environment;
+}
+
+function firstBundleEnvironment(bundle: InputBundle | undefined): Record<string, unknown> | undefined {
+  if (!bundle) {
+    return undefined;
+  }
+  const target = (bundle as { target?: unknown }).target;
+  if (!target || typeof target !== 'object' || Array.isArray(target)) {
+    return undefined;
+  }
+  const environments = (target as { environments?: unknown }).environments;
+  if (!Array.isArray(environments)) {
+    return undefined;
+  }
+  const first = environments.find(
+    (item) => item && typeof item === 'object' && !Array.isArray(item),
+  );
+  return first as Record<string, unknown> | undefined;
+}
+
+/**
+ * 解析项目执行环境 id：优先按 InputBundle 首个目标的 id / base_url 在项目环境中唯一匹配；
+ * 无匹配且项目仅一个环境时取该环境；仍无法唯一确定则报 CONFIG/validation_failed。
+ */
+export function resolveEnvironmentId(project: LoadedProject, bundle?: InputBundle): string {
+  const environments = project.data.environments ?? [];
+  const first = firstBundleEnvironment(bundle);
+  if (first) {
+    const id = typeof first.id === 'string' ? first.id.trim() : '';
+    const baseUrl = typeof first.base_url === 'string' ? first.base_url.trim().replace(/\/+$/, '') : '';
+    const matches = environments.filter(
+      (env) =>
+        (id !== '' && env.id === id) ||
+        (baseUrl !== '' && env.base_url.trim().replace(/\/+$/, '') === baseUrl),
+    );
+    const ids = [...new Set(matches.map((env) => env.id))];
+    if (ids.length === 1) {
+      return ids[0]!;
+    }
+    if (ids.length > 1) {
+      throw new V1Error('CONFIG', `项目环境无法唯一解析：匹配到 ${ids.join('、')}`, {
+        reasonCode: 'validation_failed',
+        hint: '在 InputBundle.target.environments[0] 显式给出项目环境 id 或 base_url',
+        details: { matched_environment_ids: ids },
+      });
+    }
+  }
+  if (environments.length === 1) {
+    return environments[0]!.id;
+  }
+  if (environments.length === 0) {
+    if (first) {
+      const id = typeof first.id === 'string' ? first.id.trim() : '';
+      if (id !== '') {
+        return id;
+      }
+    }
+    throw new V1Error('CONFIG', '项目尚未配置执行环境', {
+      reasonCode: 'validation_failed',
+      hint: '在 project.yaml 的 environments[] 配置项目执行环境',
+    });
+  }
+  throw new V1Error('CONFIG', '项目存在多个环境且无法从 InputBundle 唯一匹配执行环境', {
+    reasonCode: 'validation_failed',
+    hint: '在 InputBundle.target.environments[0] 给出与项目环境一致的 id 或 base_url',
+    details: { environment_ids: environments.map((env) => env.id) },
+  });
+}
+
+/** 按 resolveEnvironmentId 的结果返回对应的项目执行环境定义。 */
+export function resolveEnvironmentSpec(project: LoadedProject, bundle?: InputBundle): EnvironmentSpec {
+  const environments = project.data.environments ?? [];
+  if (!bundle) {
+    const environment = environments[0];
+    if (!environment) {
+      throw configError(
+        '项目尚未配置被测系统地址',
+        '执行 aitest ask 查看待确认问题，或编辑 project.yaml 的 environments[0].base_url',
+      );
+    }
+    return validateEnvironmentSpec(environment);
+  }
+  const id = resolveEnvironmentId(project, bundle);
+  const matched = environments.find((env) => env.id === id);
+  if (!matched) {
+    throw configError(`项目未配置执行环境：${id}`, '修正 project.yaml 的 environments[]');
+  }
+  return validateEnvironmentSpec(matched);
 }
 
 export function allowedHosts(project: LoadedProject): string[] {
