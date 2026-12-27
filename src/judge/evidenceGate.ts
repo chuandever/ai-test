@@ -3,6 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { EvidenceGateResult, EvidenceType } from '../contracts/types.js';
+import {
+  API_EVIDENCE_ACTIONS,
+  DATA_EVIDENCE_ACTIONS,
+  isEvidenceTypeCompatibleWithStep,
+  isWriteCapabilityAction,
+} from '../core/evidenceTypeRules.js';
 import type { AssertionResult, EvidenceRef, RunResult, StepResult } from '../types.js';
 
 export const EVIDENCE_GATE_FORMULA_VERSION = 'evidence_gate@1' as const;
@@ -21,24 +27,6 @@ const TEXT_EXTENSIONS = new Set([
   '.yml',
   '.xml',
   '.csv',
-]);
-
-const API_STEP_ACTIONS = new Set([
-  'http_get',
-  'http_request',
-  'expect_response',
-  'wait_for_response',
-]);
-
-const DATA_STEP_ACTIONS = new Set([
-  'assert_data_distinct',
-  'assert_series_order',
-  'assert_row_pattern',
-  'assert_rows_in_set',
-  'assert_row_set',
-  'assert_data',
-  'seed_data',
-  'cleanup_data',
 ]);
 
 const PLACEHOLDER_PATTERNS = [
@@ -290,6 +278,7 @@ function uniqueStrings(values: readonly string[]): string[] {
 interface GateContext {
   run: RunResult;
   runSteps: Map<string, StepResult>;
+  caseStepsById: Map<string, JudgeStep>;
   expectedById: Map<string, JudgeExpectedItem>;
   steps: JudgeStep[];
   resolver: EvidenceResolver;
@@ -300,22 +289,98 @@ function stepExecuted(step: StepResult | undefined): step is StepResult {
   return Boolean(step && step.status !== 'blocked' && step.status !== 'skipped');
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stepEvidenceTypes(step: JudgeStep | undefined): string[] {
+  const evidence = isRecord(step?.evidence) ? step.evidence : undefined;
+  const types = evidence?.types;
+  return Array.isArray(types)
+    ? types.filter((item): item is string => typeof item === 'string')
+    : [];
+}
+
+function numericStatus(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function writeCapabilityEvidencePresent(
+  item: EvidencePlanItem,
+  step: StepResult,
+  action: string,
+  context: GateContext,
+): boolean {
+  const readback = isRecord(step.readback) ? step.readback : undefined;
+  if (readback?.skipped === true) {
+    return false;
+  }
+  switch (item.type) {
+    case 'api': {
+      if (!readback) {
+        return false;
+      }
+      if (action === 'cleanup') {
+        return numericStatus(readback.status);
+      }
+      const request = isRecord(readback.request) ? readback.request : undefined;
+      if (numericStatus(request?.status)) {
+        return true;
+      }
+      if (action === 'seed') {
+        const rejection = isRecord(readback.expect_rejection) ? readback.expect_rejection : undefined;
+        return numericStatus(rejection?.status);
+      }
+      return false;
+    }
+    case 'data':
+      if (step.status !== 'passed') {
+        return false;
+      }
+      return hasMeaningfulReadback(step.readback) || hasMeaningfulAssertion(step.assertions);
+    case 'screenshot':
+      return hasMatchingEvidenceRef(step, 'screenshot', context.resolver);
+    default:
+      return false;
+  }
+}
+
 function isEvidenceItemPresent(item: EvidencePlanItem, context: GateContext): boolean {
   const step = context.runSteps.get(item.step_id);
   if (!stepExecuted(step)) {
+    return false;
+  }
+  if (item.type === 'manual') {
+    const bound = context.countedBinding.get(item.evidence_id) ?? [];
+    return bound.some((expectedId) =>
+      isManualEvidenceValid(context.expectedById.get(expectedId)),
+    );
+  }
+  const action = typeof step.action === 'string' ? step.action : '';
+  if (isWriteCapabilityAction(action)) {
+    return writeCapabilityEvidencePresent(item, step, action, context);
+  }
+  const caseStep = context.caseStepsById.get(step.id ?? item.step_id);
+  if (
+    !isEvidenceTypeCompatibleWithStep(
+      item.type,
+      action,
+      stepEvidenceTypes(caseStep),
+    )
+  ) {
     return false;
   }
   switch (item.type) {
     case 'dom':
       return hasMeaningfulObservation(step);
     case 'data':
-      return DATA_STEP_ACTIONS.has(step.action) && hasMeaningfulObservation(step);
+      return DATA_EVIDENCE_ACTIONS.has(action) && hasMeaningfulObservation(step);
     case 'api': {
       const httpRefs = (step.evidence ?? []).filter((ref) => ref.kind === 'http');
       if (httpRefs.some((ref) => evidenceRefPresent(ref, context.resolver))) {
         return true;
       }
-      if (!API_STEP_ACTIONS.has(step.action)) {
+      if (!API_EVIDENCE_ACTIONS.has(action)) {
         return false;
       }
       if (hasMeaningfulObservation(step)) {
@@ -330,12 +395,6 @@ function isEvidenceItemPresent(item: EvidencePlanItem, context: GateContext): bo
     case 'screenshot':
     case 'file':
       return hasMatchingEvidenceRef(step, item.type, context.resolver);
-    case 'manual': {
-      const bound = context.countedBinding.get(item.evidence_id) ?? [];
-      return bound.some((expectedId) =>
-        isManualEvidenceValid(context.expectedById.get(expectedId)),
-      );
-    }
     default:
       return false;
   }
@@ -365,7 +424,7 @@ function evaluateExpectedItem(
   const evidenceRefs = uniqueStrings([
     ...covering.flatMap((step) => (step.evidence ?? []).map((ref) => ref.path)),
     ...(context.run.network_file &&
-    covering.some((step) => API_STEP_ACTIONS.has(step.action))
+    covering.some((step) => API_EVIDENCE_ACTIONS.has(step.action))
       ? [context.run.network_file]
       : []),
   ]);
@@ -462,6 +521,15 @@ export function evaluateEvidenceGate(input: EvidenceGateInput): EvidenceGateEval
       runSteps.set(step.id, step);
     }
   }
+  const caseStepsById = new Map<string, JudgeStep>();
+  const cleanupSteps = Array.isArray((caseDefinition as { cleanup?: { steps?: unknown } }).cleanup?.steps)
+    ? ((caseDefinition as { cleanup?: { steps?: unknown[] } }).cleanup?.steps ?? [])
+    : [];
+  for (const step of [...steps, ...(cleanupSteps.filter(isRecord) as unknown as JudgeStep[])]) {
+    if (typeof step.id === 'string' && step.id.length > 0) {
+      caseStepsById.set(step.id, step);
+    }
+  }
   const stepCovers = new Map<string, string[]>();
   for (const step of steps) {
     if (step.id) {
@@ -491,6 +559,7 @@ export function evaluateEvidenceGate(input: EvidenceGateInput): EvidenceGateEval
   const gateContext: GateContext = {
     run: input.run,
     runSteps,
+    caseStepsById,
     expectedById,
     steps,
     resolver,

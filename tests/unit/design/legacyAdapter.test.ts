@@ -298,6 +298,28 @@ describe('legacyAdapter adaptLegacyCase', () => {
       ),
     ).toEqual(['dom']);
     expect(inferEvidenceTypes({ id: 'ei-1', criterion: 'manual' }, [])).toEqual(['manual']);
+    expect(
+      inferEvidenceTypes(
+        { id: 'ei-1', criterion: 'machine', step_ids: ['s1'] },
+        [
+          { id: 's1', action: 'assert_series_order', selector: 'table tbody' },
+          { id: 's2', action: 'assert_json', interface: 'api' },
+          { id: 's3', action: 'assert_data_distinct', selector: 'ul li' },
+        ],
+      ),
+    ).toEqual(['data']);
+    expect(
+      inferEvidenceTypes(
+        { id: 'ei-1', criterion: 'machine', step_ids: ['s1'] },
+        [{ id: 's1', action: 'custom_action', readback: { url: '/x' } }],
+      ),
+    ).toEqual(['dom']);
+    expect(
+      inferEvidenceTypes(
+        { id: 'ei-1', criterion: 'machine', step_ids: ['s1'] },
+        [{ id: 's1', action: 'custom_action' }],
+      ),
+    ).toEqual(['dom']);
   });
 
   it('规范化真实旧用例夹具并通过 G4', () => {
@@ -311,10 +333,35 @@ describe('legacyAdapter adaptLegacyCase', () => {
     const result = adaptLegacyCase(raw, { plan, sourceFile: 'r3/tc-01.yaml', sourceSha256: 'c'.repeat(64) });
     expect(result.ok).toBe(true);
     expect(result.case?.expected_items.every((item) => item.source.kind === 'legacy_case')).toBe(true);
-    expect(result.case?.expected_items.every((item) => item.evidence_type.includes('dom'))).toBe(true);
+    expect(result.case?.expected_items.every((item) => item.evidence_type.includes('data'))).toBe(true);
     const gate = validateCasesStatic([result.case!], plan, {
       capabilityTable: buildCapabilityTable().names,
     });
     expect(gate.passed).toBe(true);
+    expect(
+      gate.errors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.message.includes('data') &&
+          error.message.includes('assert_series_order'),
+      ),
+    ).toBe(false);
+
+    const domBound = structuredClone(result.case!);
+    domBound.evidence_plan.items = domBound.evidence_plan.items.map((item) =>
+      item.type === 'data' ? { ...item, type: 'dom' as const } : item,
+    );
+    const domGate = validateCasesStatic([domBound], plan, {
+      capabilityTable: buildCapabilityTable().names,
+    });
+    expect(domGate.passed).toBe(false);
+    expect(
+      domGate.errors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.message.includes('dom') &&
+          error.message.includes('assert_series_order'),
+      ),
+    ).toBe(true);
   });
 });

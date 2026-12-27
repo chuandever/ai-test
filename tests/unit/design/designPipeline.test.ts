@@ -1072,3 +1072,44 @@ cleanup:
     expect((context.constraints as { rule: string }).rule).toContain('needs_write=false');
   });
 });
+
+describe('design/runDesign 只读批次能力表达与证据映射上下文', () => {
+  it('只读批次上下文声明只读动作表达读能力、字段边界、必填字段与证据类型映射', async () => {
+    const requests: BrainRequest[] = [];
+    const adapter = new MockBrainAdapter({
+      handler: (request) => {
+        requests.push(request);
+        return { response: buildMockBrainResponse(request, { now: NOW }) };
+      },
+    });
+    await runDesign(designInput(adapter));
+    const context = requests[0]?.context as Record<string, unknown>;
+    const guidance = context.capability_guidance as { rule: string; evidence_plan_rule: string };
+    for (const fragment of [
+      '只读批次',
+      '只读动作',
+      '不得生成 seed_data/cleanup_data',
+      'capability/input/handle/expect_rejection/idempotency_key',
+      'http_get/http_request 必须声明 path 或 url',
+    ]) {
+      expect(guidance.rule).toContain(fragment);
+    }
+    expect(guidance.evidence_plan_rule).toContain('data 绑定 http_get');
+    expect(guidance.evidence_plan_rule).toContain('dom 绑定 assert_*');
+    const ref = context.action_reference as Record<string, { required?: string[] }>;
+    expect(ref.http_get?.required).toContain('path 或 url');
+    const props = (
+      context.case_schema as {
+        $defs: {
+          step: {
+            properties: Record<string, { description: string }>;
+          };
+        };
+      }
+    ).$defs.step.properties;
+    for (const field of ['capability', 'input', 'handle', 'expect_rejection', 'idempotency_key']) {
+      expect(props[field]?.description).toContain('只读动作不得携带');
+    }
+    expect((context.constraints as { rule: string }).rule).toContain('不得给只读动作附加');
+  });
+});

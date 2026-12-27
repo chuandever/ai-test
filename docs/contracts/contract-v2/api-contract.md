@@ -2,13 +2,13 @@
 
 | 项 | 值 |
 |---|---|
-| 契约版本 | `contract-v2`（现行 rev 6；基于 `contract-v1` 评审修订 1 / rev 7；rev 5 冻结后按 D-088/D-089 修订为 rev 6，不升 `contract-v3`） |
-| 状态 | 草案（待 G1 评审）；`contract-v1`（D-012）仍为现行语义权威源，本草案不改变未涉及条款 |
-| 文档修订 | rev 6（2026-12-27）：P2-6 取证缺陷口径修订（D-088/D-089）——§4.4.2/§4.4.3 plan/design 能力上下文明细（项目能力结构化条目、能力步骤契约注入、design 不依赖 `untrusted_materials`）与 plan/design 相位一致性不变量；§5.4.1 项目能力条目结构化字段；§5.4.3 句柄模板唯一口径 `${<handle>.result.<JSON 字段路径>}`、能力步骤 `expect` 单对象与允许键、G4 与 `compileWriteCase` 统一校验边界（拒绝 `json` 数组/`assertions`/未知键且不静默忽略、输入键/必填、模板、cleanup 引用与重复）；不新增 ErrorCode/reason_code；§0.3/§11 版本与变更记录；`db-change.md` 无变更（保持 rev 4）；G1 返工 Q60–Q62（§9 修订兼容/回滚行、§4.4.2 非写阶段归一表述、§11 同步）。rev 5（2026-12-27）：baseline-v3 / D-079 修订（§6.10 夹具 `write_approval` 扩展授权写用例确认的条件与守卫、多 repeat 覆盖/完整率门禁按轮取最差轮）；rev 4（2026-12-26）：G1 收尾复审 Q22–Q25 修订（写闭环指标成功条件排除 pending 条目、零条目要求非空清理回读、§2.3/§15.8 默认取消残留文字统一、idle 取消记录 cancellation、文档小同步）；rev 3：G1 复审 Q16–Q21 修订（默认取消 residue>0→BLOCKED、清理阶段失败继续、B1/B5 用 tag 过滤与 `cleanup.readback`、`write_success_rate` 写闭环口径、`cleanup_steps[]` 预检与未登记句柄 query skip、`task.json.cleanup` 字段统一、`--resumable` 终态拒绝）；rev 2：G1 返工 Q1–Q15 修订（cleanup 独立阶段与 always_run、expect_rejection 句柄/清理语义、cancel 默认与 `--resumable` 组合与退出码、checkpoint 写阶段检查点、写闭环指标口径、blocked:tool code、closure 计数公式、write-plans/cancel-request Schema 纳入 24 Schema、B1 无句柄回读、--all 能力并集、旧审批环境兼容、勘误与新 Schema/示例）；rev 1 为初版 P2 增量（基于 v1 rev 7 合并，v1 历史变更见 §11.2） |
+| 契约版本 | `contract-v2`（现行 rev 7；基于 `contract-v1` 评审修订 1 / rev 7；rev 5 冻结后按 D-088/D-089 修订为 rev 6，rev 7 按 D-096/D-097 修订，不升 `contract-v3`） |
+| 状态 | rev 7 草案（待代码评审员 G1 复审）；现行生效基线为 contract-v2 rev 6（baseline-v4，D-092）；`contract-v1`（D-012）只读留档，本草案不改变未涉及条款 |
+| 文档修订 | rev 7（2026-12-27）：P2-6 二轮取证口径修订（D-096/D-097）——§4.4.2/§4.4.3/§5.4.3 只读批次能力表达与动作字段边界（`capability`/`input`/`handle`/`expect_rejection`/`idempotency_key` 仅允许写用例能力步骤 `seed_data`/`cleanup_data`；只读动作不得携带；`http_get` 等动作必填字段由 G4 前置校验并进入既有设计重试）；§5.4.2 规则 3/7 写用例能力步骤证据门禁口径落实（`seed`/`query`/`cleanup` 的 `api`/`data` 存在判定）与 G4↔`evidenceGate` 共用动作→证据类型映射（`data` 绑定 `http_get`、`dom`/`file` 绑定能力步骤 → G4 `case_static_invalid`）；不新增 ErrorCode/reason_code；无 Schema 字段变更；§0.3/§9/§11 版本、兼容与变更记录；`db-change.md` 无变更保持 rev 4。rev 6（2026-12-27）：P2-6 取证缺陷口径修订（D-088/D-089）——§4.4.2/§4.4.3 plan/design 能力上下文明细（项目能力结构化条目、能力步骤契约注入、design 不依赖 `untrusted_materials`）与 plan/design 相位一致性不变量；§5.4.1 项目能力条目结构化字段；§5.4.3 句柄模板唯一口径 `${<handle>.result.<JSON 字段路径>}`、能力步骤 `expect` 单对象与允许键、G4 与 `compileWriteCase` 统一校验边界（拒绝 `json` 数组/`assertions`/未知键且不静默忽略、输入键/必填、模板、cleanup 引用与重复）；不新增 ErrorCode/reason_code；§0.3/§11 版本与变更记录；`db-change.md` 无变更（保持 rev 4）；G1 返工 Q60–Q62（§9 修订兼容/回滚行、§4.4.2 非写阶段归一表述、§11 同步）。rev 5（2026-12-27）：baseline-v3 / D-079 修订（§6.10 夹具 `write_approval` 扩展授权写用例确认的条件与守卫、多 repeat 覆盖/完整率门禁按轮取最差轮）；rev 4（2026-12-26）：G1 收尾复审 Q22–Q25 修订（写闭环指标成功条件排除 pending 条目、零条目要求非空清理回读、§2.3/§15.8 默认取消残留文字统一、idle 取消记录 cancellation、文档小同步）；rev 3：G1 复审 Q16–Q21 修订（默认取消 residue>0→BLOCKED、清理阶段失败继续、B1/B5 用 tag 过滤与 `cleanup.readback`、`write_success_rate` 写闭环口径、`cleanup_steps[]` 预检与未登记句柄 query skip、`task.json.cleanup` 字段统一、`--resumable` 终态拒绝）；rev 2：G1 返工 Q1–Q15 修订（cleanup 独立阶段与 always_run、expect_rejection 句柄/清理语义、cancel 默认与 `--resumable` 组合与退出码、checkpoint 写阶段检查点、写闭环指标口径、blocked:tool code、closure 计数公式、write-plans/cancel-request Schema 纳入 24 Schema、B1 无句柄回读、--all 能力并集、旧审批环境兼容、勘误与新 Schema/示例）；rev 1 为初版 P2 增量（基于 v1 rev 7 合并，v1 历史变更见 §11.2） |
 | 日期 | 2026-12-27 |
 | 作者 | 契约与架构设计 |
-| 设计基线 | 根 AE-1877 / RE-1001 baseline-v2（D-062、D-063）；baseline-v3（D-079，2026-12-27）；rev 6 依据 D-088/D-089（2026-12-27，baseline-v4 待拆解员发布）；源码基线 `github.com/chuandever/ai-test` `agent/feature/ae-1921` @ `4a2831a182ed4190935e8d8f02d302f7aa2a02cf`（PR #16）；rev 6 实核基线 `agent/feature/ae-1877` @ `d3ab500f95bcaae11ca30dc832f0a6dd0bd55f1f`（PR #22）；`contract-v1` @ rev 7 |
-| 适用范围 | `aitest v1` P2 编码与验收（写用例/写阶段清理恢复/写闭环评估）；P1 全部语义保持不变 |
+| 设计基线 | 根 AE-1877 / RE-1001 baseline-v2（D-062、D-063）；baseline-v3（D-079，2026-12-27）；rev 6 依据 D-088/D-089（2026-12-27，baseline-v4 已由 D-092 发布）；rev 7 依据 D-096/D-097（2026-12-27，baseline-v5 待拆解员发布）；rev 7 实核基线 `agent/feature/ae-1877` @ `7b80f391fa726c72db34d875dd44e97819fec444`（PR #23 合并，D-094；AE-1975 round2 证据包 sha256 `c5f22ba338c559e68f2ab2df094a47669607e0c3b5315d0e0510e03364824964`）；源码基线 `github.com/chuandever/ai-test` `agent/feature/ae-1921` @ `4a2831a182ed4190935e8d8f02d302f7aa2a02cf`（PR #16）；rev 6 实核基线 `agent/feature/ae-1877` @ `d3ab500f95bcaae11ca30dc832f0a6dd0bd55f1f`（PR #22）；`contract-v1` @ rev 7 |
+| 适用范围 | `aitest v1` P2 编码与验收（写用例/写阶段清理恢复/写闭环评估；rev 7 补只读批次能力表达、G4 动作/证据绑定校验与写用例证据门禁）；P1 全部语义保持不变 |
 | 配套文件 | `design.md`（contract-v2 增量 §15）、`db-change.md`（contract-v2 增量 §9）、`schemas/v1/*.schema.json`、`examples/*`、`docs/contracts/contract-v2/`（冻结后归档） |
 
 **结论先行**
@@ -54,6 +54,7 @@
 - Brain 请求记录 `prompt_version`、模型名、`contract_version`；响应回显 `echo`；任务记录到 `task.json.version` 与每次 `RunResult.version` 的 v1 扩展字段。
 - `contract-v2` 为 P2 增量版本（写用例编译、写阶段清理/恢复、写夹具）；新建任务 `task.json.version.contract_version = "contract-v2"`，旧任务（`contract-v1`）仍被接受；`CONTRACT_VERSION` 常量在 contract-v2 冻结后置 `contract-v2`。
 - `contract-v2` rev 6（D-088/D-089）属**口径澄清、能力上下文加法与校验边界收紧**：不改变 v1/v2 既有字段语义、不新增 ErrorCode/reason_code、不升 `contract-v3`；波及字段/行为变化统一列在 §11.2 与 README §2.3/§3。
+- `contract-v2` rev 7（D-096/D-097）属**只读批次能力表达澄清、G4 动作/证据绑定校验与写用例证据门禁口径落实**：不新增 ErrorCode/reason_code、无 Schema 字段变更、不升 `contract-v3`、不改变 v1 只读动作语义与 `case_hash`；仅收紧非法生成/手写用例的 G4 语义校验并落实 §5.4.2 规则 7；波及行为、兼容与回滚统一列在 §9、§11.2 与 README §2.3/§3/§4。
 
 ### 0.4 本契约的四个冻结面
 
@@ -388,8 +389,9 @@ export type BrainInvokeOptions = {
 **能力步骤契约（plan 的 `capability_guidance`/`execution_guidance` 与 design 的 `capability_guidance`/`constraints` 必含规则；同步注入）**
 
 - `capability_table`：项目 `capabilities/*.yaml` 派生条目必须结构化提供 `capability`、`available`、`summary`、`effect`、`reversible`、`scope`、`inputs`（字段名/类型/必填/默认/说明）、`readback` 摘要（是否声明回读及路径/期望状态/字段路径）、`cleanup`/`restore` 摘要（是否声明、动作方法/路径、是否带回读）；全部从项目能力文件派生，内核不得硬编码项目名/字段名/路径（项目能力条目字段见 §5.4.1）。
-- 能力步骤规则（与 §5.4.3 一致）：只读能力步骤 `expect` 仅允许**单个断言对象**，允许键 `status`/`path`/`request`/`json_path`/`equals`/`exists`/`contains`/`ui`/`same_as`（不支持 `json` 数组或 `assertions` 数组）；写能力步骤不得声明 `expect`；`input` 键必须属于该能力 `inputs` 且必填输入（无 `default`）齐全；句柄模板唯一规范写法 `${<handle>.result.<JSON 字段路径>}`（不支持 `${<handle>.<字段>}` 简写）；`cleanup_data` 只能引用已声明句柄（含 `expect_rejection` 条件句柄），恢复类（`restore`）先于删除类（`cleanup`）声明；`expect_rejection` 仅用于写能力步骤且 `status` 为 400–499 非空数组、`body_contains` 为非空字符串。
+- 能力步骤规则（与 §5.4.3 一致；其中「只读能力步骤」仅指写用例能力步骤中 `effect=read` 的 `seed_data`（运行期 `query`，含 `cleanup.steps[]` 回读），**不是**只读动作 `http_get`/`expect_*` 等）：只读能力步骤 `expect` 仅允许**单个断言对象**，允许键 `status`/`path`/`request`/`json_path`/`equals`/`exists`/`contains`/`ui`/`same_as`（不支持 `json` 数组或 `assertions` 数组）；写能力步骤不得声明 `expect`；`input` 键必须属于该能力 `inputs` 且必填输入（无 `default`）齐全；句柄模板唯一规范写法 `${<handle>.result.<JSON 字段路径>}`（不支持 `${<handle>.<字段>}` 简写）；`cleanup_data` 只能引用已声明句柄（含 `expect_rejection` 条件句柄），恢复类（`restore`）先于删除类（`cleanup`）声明；`expect_rejection` 仅用于写能力步骤且 `status` 为 400–499 非空数组、`body_contains` 为非空字符串。
 - 相位规则：`execution_mode=readonly` 不得规划 `needs_write=true` 测试点或 `write_sandbox` 阶段；`write_sandbox` 测试点的 `capability_requirements` 应列全该测试点写用例将使用的项目写能力（非阻塞提示；写审批 `--all` 仍取并集，§6.4）。
+- **只读能力表达与字段边界（rev 7）**：项目只读能力出现在 `capability_requirements` 中时仅表示计划/能力可见性；非写批次（`readonly`/`api_data`/`visual_a11y`）的 design 仍使用只读动作表达读能力（如 `http_get` + `path`/`url` + `expect`），不得生成能力步骤（`seed_data`/`cleanup_data`），也不得给只读动作附加 `capability`/`input`/`handle`/`expect_rejection`/`idempotency_key`；能力步骤契约仅适用于写批次（`write_sandbox`）。
 - 上述字段与规则为上下文加法/说明澄清：不改变 §4.4.2 既有必填字段与不变量；`planBuilder.buildPlanContext` 的 `capability_guidance` 与 `execution_guidance` 同步承载这些规则。
 
 #### 4.4.3 `design`
@@ -412,6 +414,13 @@ export type BrainInvokeOptions = {
 - design 按 `strategy.phases` 分批：`write_sandbox` 批次的 `selected_test_points` **仅**包含 `needs_write=true` 测试点，非写批次**仅**包含 `needs_write=false` 测试点；`coverage_map` 必须覆盖该批次 `selected_test_points`；写批次 `case_schema` 仅放开写能力动作（`seed_data`/`cleanup_data`），只读批次保持只读动作集，不得因相位混入只读测试点而生成非法动作。
 - `case_schema.steps[].input.description` 必须写明唯一句柄模板写法 `${<handle>.result.<JSON 字段路径>}`（例 `${article.result.article.slug}`），不得写成 `${<handle>.<path>}` 或 `${<handle>.<字段>}`；`expect` 描述与能力步骤契约一致（单对象、允许键集合、写步骤禁止）。
 - 能力步骤契约与 §4.4.2 共用（`capability_guidance`/`constraints` 同步注入）；`design` 仅依据本次注入的 `capability_table`/`capability_guidance`/`constraints`/`case_schema` 生成用例，不假设存在 `untrusted_materials`。
+
+**只读批次能力表达与动作字段边界（rev 7）**
+
+- 只读批次（`readonly`/`api_data`/`visual_a11y`）表达项目读能力一律使用只读动作：如 `http_get` 必须声明 `path` 或 `url`（取 `system_model`/接口契约/需求材料中的真实路径，内核不得硬编码项目名/接口路径），并配 `expect` 断言；不得把读能力生成为能力步骤（`seed_data`/`cleanup_data`），也不得给只读动作附加 `capability`/`input`/`handle`/`expect_rejection`/`idempotency_key`（这五个字段仅允许写用例能力步骤，G4 检出即 `case_static_invalid`）。
+- 计划侧（`plan`）`capability_requirements` 含读能力时，只读批次仍按只读动作生成；能力步骤契约（`capability_table`/`capability_guidance`）仅适用于写批次（`write_sandbox`），不得因读能力出现在计划中而把只读批次改写为能力步骤或给只读动作附加能力字段。
+- `context.capability_guidance`/`constraints`/`action_reference` 必须同步上述字段边界、动作必填字段（至少 `http_get` 需 `path` 或 `url`）与 §5.4.2 规则 7 的动作→证据类型映射；生成的非法用例在 G4 拦截并进入既有设计重试（一次），重试耗尽 `BLOCKED/case_static_invalid`，不得拖到 auto-confirm `loadCaseFile` 才报 `validation_failed`。
+- 不变量补充：每个步骤的字段集合符合上述边界；`http_get` 有 `path` 或 `url`；`evidence_plan.items[]` 的证据类型与绑定步骤动作兼容（§5.4.2 规则 7）。
 
 #### 4.4.4 `triage`
 
@@ -654,7 +663,7 @@ X-Aitest-Contract: contract-v1
 **legacy/manual 用例校验路径（Q17）**：`test-case-v1.schema.json` 约束的是**规范化后的 v1 用例**（G4 唯一入口）。
 
 - `source.kind="generated"`：由 Brain `design` 直接产出，必须原生满足全部必填字段；
-- `source.kind="legacy_import"`：由 `design/legacyAdapter.ts` 在进入 G4 前规范化——① 若当前计划无对应测试点，追加合成测试点 `tp-legacy-<case_id>`（`kind=exploratory`、`method=scenario`、`oracle` 由原 `expected_items` 摘要生成）；② `plan_id` = 当前 `plan_id`（无计划时创建 `plan-legacy`）；`test_point_ids=["tp-legacy-<case_id>"]`；③ `source={kind:"legacy_import", source_file, source_sha256}`；④ 缺失的 `expected_items[].source` 补 `{kind:"legacy_case", ref:"legacy_case:<case_id>#<item_id>"}`；`evidence_type` 按断言推导（DOM 断言→`dom`、`expect_response`/`http_get`→`api`、`expect_file`/`expect_document`→`file`、`screenshot`→`screenshot`、`criterion=manual`→`manual`）；⑤ 缺失的 `evidence_plan` 按机器预期项逐项合成 `required:true` 证据项（绑定到覆盖步骤）+ 失败截图 `required:false`。适配器输出必须通过 v1 Schema 与 G4；
+- `source.kind="legacy_import"`：由 `design/legacyAdapter.ts` 在进入 G4 前规范化——① 若当前计划无对应测试点，追加合成测试点 `tp-legacy-<case_id>`（`kind=exploratory`、`method=scenario`、`oracle` 由原 `expected_items` 摘要生成）；② `plan_id` = 当前 `plan_id`（无计划时创建 `plan-legacy`）；`test_point_ids=["tp-legacy-<case_id>"]`；③ `source={kind:"legacy_import", source_file, source_sha256}`；④ 缺失的 `expected_items[].source` 补 `{kind:"legacy_case", ref:"legacy_case:<case_id>#<item_id>"}`；`evidence_type` 按断言推导，与 §5.4.2 规则 7 共享同一份动作→允许证据类型映射：DOM 观察/交互断言（`expect_*`、`goto`/`login`/`click*`/`fill`/`select`/`choose`/`hover`/`press`/`auth_prompt`/`interact`）→ `dom`；`assert_*` 数据断言（含 `assert_json`）→ `data`；`expect_response`/`http_get`/`http_request`/`wait_for_response` → `api`；`expect_file`/`expect_document`/`download` → `file`；`screenshot` → `screenshot`；`criterion=manual` → `manual`（D-099 选项 A：所有 `source.kind` 一致，不设 `legacy_import` 来源作用域例外）；⑤ 缺失的 `evidence_plan` 按机器预期项逐项合成 `required:true` 证据项（绑定到覆盖步骤）+ 失败截图 `required:false`。适配器输出必须通过 v1 Schema 与 G4；
 - `source.kind="manual"`：由人工按 v1 格式编写；缺必填字段视为校验错误（不自动补）。
 
 v0.6.0 已有字段（语义不变，见源码 `src/types.ts` / `src/core/caseRunner.ts`）：`id`、`title`、`description?`、`read_only`、`requires?`、`write?`、`phase?`、`migration?`、`requirement_ids?`、`knowledge_refs?`、`expected_items?`、`data_preconditions?`、`capture?`、`on_failure?`、`steps[]`。
@@ -669,7 +678,7 @@ v1 新增可选字段：
 | `source` | `{ kind: generated|legacy_import|manual, generator?: aitest-brain|human, prompt_version?, model?, generated_at?, source_file?, source_sha256? }` | 是 | 来源与可追溯性 |
 | `preconditions` | `[{ id, description, data_ref?, capability_ref? }]` | 否 | 用例前置条件 |
 | `capability_claims` | `[{ capability, available_at_design_time: boolean, fallback: blocked|manual|skip }]` | 否 | 设计期能力声明；与 `requires` 对齐 |
-| `evidence_plan` | `{ items: [{ evidence_id, type: dom|api|data|screenshot|file|manual, step_id, expected_item_ids?: string[], purpose, required: boolean }], min_completeness: number }` | 是 | 证据计划；`items[]` 必填；`min_completeness` 默认 `0.95`；`required=true` 恒计入、`required=false` 仅运行状态为 `failed`/`blocked` 时计入（见 §5.4.2，Q1） |
+| `evidence_plan` | `{ items: [{ evidence_id, type: dom|api|data|screenshot|file|manual, step_id, expected_item_ids?: string[], purpose, required: boolean }], min_completeness: number }` | 是 | 证据计划；`items[]` 必填；`min_completeness` 默认 `0.95`；`required=true` 恒计入、`required=false` 仅运行状态为 `failed`/`blocked` 时计入（见 §5.4.2，Q1）；`items[].type` 与绑定步骤动作的兼容性见 §5.4.2 规则 7（rev 7） |
 | `cleanup` | `{ steps: CaseStep[], always_run: true }` | 写用例必填 | 清理/恢复步骤；只读用例可省略 |
 | `metadata` | `{ created_at, updated_at?, tags: string[], owner?, version: integer }` | 否 | 元数据（默认 `tags: []`, `version: 1`） |
 
@@ -749,9 +758,10 @@ v1 新增可选字段：
    - 每个 machine `expected_items[]` 必须至少有 1 个 `counted` 项绑定到它；否则记 `binding:<expected_item_id>:no_evidence_item`；
    - 以上绑定错误进入 `evidence_gate.gaps[]` 并使 `passed=false`。
 3. **存在判定（present）**：一个 `counted` 项计入 `present` 当且仅当：
-   - 其绑定步骤在本次运行中已执行（未被阻塞/跳过且结果含有效观测）；
-   - 按 `type` 存在对应证据且可定位：`dom`→步骤读值/断言记录（`StepResult.assertions`/`readback` 非空）；`api`→`result.json`/`network.jsonl` 中的响应引用；`data`→回读/数据断言记录；`screenshot`/`file`→`EvidenceRef` 指向的文件存在且哈希匹配（若记录 `sha256`）；`manual`→有效 `manual_evidence`；
-   - 证据文件存在但被判定为空/仅占位（如 `""`、`***` 全脱敏）不计为 present。
+   - 其绑定步骤在本次运行中已执行（未被阻塞/跳过且结果含有效观测；写用例清理/回读步骤的「已声明未登记句柄 skip」（`readback.skipped=true`）视为跳过，不计 present）；
+   - `type` 与绑定步骤动作兼容（动作→允许证据类型映射见第 7 条，G4 与 `evidenceGate` 共用同一映射；不兼容的只读用例在 G4 即报 `case_static_invalid`，不依赖运行时判缺失）；
+   - 按 `type` 存在对应证据且可定位：`dom`→DOM 类动作的步骤读值/断言记录（`StepResult.assertions`/`readback` 非空非占位）；`api`→接口响应引用/请求状态（只读动作按 `result.json`/`network.jsonl` 响应引用；写能力步骤按第 7 条）；`data`→数据断言/回读记录（只读 `assert_*` 动作；写能力步骤按第 7 条）；`screenshot`/`file`→`EvidenceRef` 指向的文件存在且哈希匹配（若记录 `sha256`）；`manual`→有效 `manual_evidence`；
+   - 证据文件存在但被判定为空/仅占位（如 `""`、`***` 全脱敏）不计为 present；写能力步骤 `readback`/`assertions` 为空或仅占位同样不计 present。
 4. **计算**：
    - `present = counted.filter(isPresent).length`；
    - `completeness = required === 0 ? 1.0 : present / required`；
@@ -766,7 +776,29 @@ v1 新增可选字段：
    - 运行 `RunResult.status="blocked"`（受环境错误中断，第二步未执行；失败截图 `ev-3` 已落盘）→ `counted` = 3 项（`run.status!=passed`，条件项 `ev-3` 计入）；`present` = 2（`ev-1`、`ev-3`），`ev-2` 缺失；`required=3`、`present=2`、`completeness=0.6667`（展示值，比较用 `2/3 < 0.95`）、`passed=false`、`gaps=["missing:ev-2:dom"]`；
    - `ei-1` = `verified`（URL 断言通过 + `ev-1` 存在）；`ei-2` = `unverified`（`ev-2` 缺失）；
    - `Verdict.status="blocked"`、`reason_code="blocked_environment"`，因 `blocked` 触发 `triage`，`attribution` 为环境归因。
-7. **写用例能力步骤证据（contract-v2 补充，公式不变）**：写用例 `evidence_plan.items[]` 的 `type` 只允许 `data`/`api`/`screenshot`/`manual`，绑定步骤为 `steps[]` 或 `cleanup.steps[]` 的步骤 ID；`data` 当且仅当绑定步骤 `passed` 且步骤 `readback`/`assertions` 非空；`api` 当且仅当步骤 `readback` 含 `request.status` 或 `expect_rejection` 的 `status` 且请求已执行；`screenshot` 当且仅当 `EvidenceRef` 文件存在且哈希匹配（若记录）；`manual` 仅可绑定 `criterion=manual` 预期项；`expect_rejection` 步骤的 `data`/`api` 按同规则判定。绑定 `dom`/`file` 到能力步骤 → G4 `case_static_invalid`。其余计数/绑定/阈值/比较口径与 v1 完全一致。
+7. **动作→证据类型映射与写用例能力步骤证据（contract-v2 补充，公式不变；rev 7 明确）**：
+
+   **动作→允许证据类型（单一映射源，G4 `CaseStaticGate` 与 `evidenceGate` 共用；不新增 ErrorCode/reason_code、不改 Schema 字段）**
+
+   | 绑定步骤动作（用例 `action` / 运行 `StepResult.action`） | 允许的证据类型 | 不允许（G4 `case_static_invalid`） |
+   |---|---|---|
+   | 写用例能力步骤 `seed_data`/`cleanup_data`（运行期 `seed`/`query`/`cleanup`，含 `expect_rejection` 步骤） | `data` / `api` / `screenshot` / `manual` | `dom` / `file` |
+   | 只读接口动作 `http_get` / `http_request` / `expect_response` / `wait_for_response` | `api`（`screenshot` 按既有绑定规则：`action=screenshot` 或步骤 `evidence.types` 含 `screenshot`） | `data` / `dom` / `file`（如 `data` 绑定 `http_get`） |
+   | 只读数据断言 `assert_*`（`assert_data` / `assert_json` / `assert_data_distinct` / `assert_series_order` / `assert_row_pattern` / `assert_rows_in_set` / `assert_row_set`） | `data`（`screenshot` 按既有绑定规则） | `dom` / `api` / `file` |
+   | 只读 DOM/会话/交互动作：`expect_visible` / `expect_text` / `expect_value` / `expect_count` / `expect_url` / `expect_no_request` / `expect_visual` / `expect_a11y` 与 `goto` / `login` / `click` / `click_link` / `fill` / `select` / `choose` / `hover` / `press` / `auth_prompt` / `interact` | `dom`（`screenshot` 按既有绑定规则） | `data` / `api` / `file` |
+   | 文件动作 `expect_file` / `expect_document` / `download` | `file` | `dom` / `data` / `api` |
+   | 截图动作 `screenshot` 或步骤 `evidence.types` 含 `screenshot` | `screenshot` | — |
+   | 任意已绑定步骤（人工确认） | `manual`（仅绑定 `criterion=manual` 预期项；生成用例不得设 `required:true`，既有规则保持） | — |
+
+   - **只读动作口径不变**：上述只读动作分类即 v1 既有口径（`http_get`/`http_request`/`expect_response`/`wait_for_response` → `api`；`assert_*` → `data`；DOM 类动作 → `dom`；`screenshot`/`file`/`manual` 按既有）；只读动作的断言/执行语义与 `case_hash` 不变；仅新增 G4 前置兼容性校验——不兼容的生成用例由设计重试改写（例如 `data` 绑定 `http_get` 改为 `api` 或拆出 `assert_*` 步骤），不得放行到 verdict 恒缺失。`assert_json`（P2 动作）纳入本映射为 `data`，实现时同步补入 `DATA_STEP_ACTIONS`；`legacy_import` 归一输出按本映射（`assert_*` 覆盖的预期项 `evidence_type` 与合成 `evidence_plan.items[].type` 为 `data`），历史/在途 `legacy_import` 归一用例需重新导入（D-099，影响面限历史/临时任务，P2 未发布）。
+   - **写用例能力步骤证据存在判定（rev 7）**：写用例 `evidence_plan.items[]` 的 `type` 只允许 `data`/`api`/`screenshot`/`manual`，绑定步骤为 `steps[]` 或 `cleanup.steps[]` 的步骤 ID；绑定步骤 `RunResult.action` 为 `seed`/`query`/`cleanup`（含 `expect_rejection` 步骤）时：
+     - `api` 存在 ⇔ 绑定步骤已执行（未被阻塞/跳过；清理/回读 `readback.skipped=true` 的未登记句柄步骤视为跳过）且 `readback` 取到请求状态：`seed`/`query` 为 `readback.request.status`（数值）；`expect_rejection` 步骤为 `readback.request.status` 或 `readback.expect_rejection.status`（数值）；`cleanup` 为 `readback.status`（清理/恢复请求 HTTP 状态，非 `null`）；缺状态字段 → 缺失；
+     - `data` 存在 ⇔ 绑定步骤 `status=passed` 且步骤 `readback`/`assertions` 非空且非占位（`""`/`***` 全脱敏不计；`readback.skipped=true` 视为跳过 → 缺失）；
+     - `screenshot` 存在 ⇔ `EvidenceRef`（kind=screenshot）文件存在且哈希匹配（若记录）；`manual` 按既有；`dom`/`file` 绑定能力步骤 → G4 `case_static_invalid`（运行期防御性判缺失，不放宽）；
+     - 未执行/被跳过/缺 `readback.request.status`（或 `cleanup` 无 `readback.status`）/`readback` 为空时仍判缺失（不得放宽）；
+     - `expect_rejection` 步骤的 `data`/`api` 按同规则判定。
+   - **G4 与 `evidenceGate` 单源**：动作→允许证据类型映射必须由同一份常量表/函数提供（G4 `staticValidate` 与 `judge/evidenceGate` 共用，禁止各写一套）；G4 对 `evidence_plan.items[]` 的 `type` × 绑定步骤 `action` 做兼容性校验，不兼容统一 `case_static_invalid`（`path`/`code`/`message` 定位），按既有设计重试语义重试一次，重试耗尽 `BLOCKED/case_static_invalid`；`manual` 按既有规则豁免动作互斥；`screenshot`/`file` 既有绑定规则保持不变。
+   - 其余计数/绑定/阈值/比较口径与 v1 完全一致（第 1–6 条不变）。
 
 #### 5.4.3 写用例能力步骤与编译口径（P2 增量，contract-v2）
 
@@ -850,6 +882,32 @@ v1 新增可选字段：
 - G4 失败按既有设计重试语义重试（`design` 阶段带 `metadata.validation_errors` 重试；引擎 G4 失败回 `DESIGNING` 再试一次）；重试耗尽收口 `BLOCKED/case_static_invalid`（`reason_code=case_static_invalid`；Brain 调用自身重试耗尽沿用既有 `brain_invalid_after_retries`），不新增码。
 - `compileWriteCase` 预检执行同等校验，失败即 `case_static_invalid`（缺能力定义时 `capability_missing:<capability>`）且不打开写驱动、不发出任何写请求；运行期模板解析错误（如 `模板变量不存在`）保留为兜底，**不得成为首次拦截点**。
 - 校验收紧仅限能力步骤/写用例，不改变其他 v1 用例对未知字段的默认语义（`additionalProperties: true`）。
+
+**动作字段归属、动作必填与证据类型兼容（rev 7，G4 语义校验；无 Schema 字段变更）**
+
+- **字段归属**：`capability`、`input`、`handle`、`expect_rejection`、`idempotency_key`（§5.4.3 能力步骤专属字段）**仅允许**出现在写用例能力步骤 `seed_data`/`cleanup_data`（本节及全文所称「只读能力步骤」仅指写用例中 `effect=read` 的 `seed_data` 回读步骤，不是只读动作）；其他任何动作（含 `http_get`/`http_request`/`goto`/`login`/`click*`/`fill`/`expect_*`/`assert_*`、`screenshot`/`download`/`expect_file`/`expect_document` 等只读动作）携带任一字段 → G4 `case_static_invalid`。`expect` 不属于专属字段：只读断言动作（如 `http_get`）与只读能力步骤均可声明，形态按本节与 v1 既有规则。`cleanup_data` 仍不得声明 `idempotency_key`（既有）；只读用例出现 `seed_data`/`cleanup_data` 仍按既有 `case_write_not_allowed`；`expect_rejection` 仅在写能力步骤合法（既有）。
+- **动作必填字段前置校验**：G4 复用/对齐 `parseCaseDefinition`/`caseRunner` 的步骤级必填与类型校验（同一规则集），在 G4 拦截缺失必填字段的生成/手写用例；至少覆盖：
+
+| 动作 | 必填/约束（G4 与 `parseCaseDefinition` 同口径） |
+|---|---|
+| `http_get` | `path` 或 `url` 至少一项非空（均空 → `case_static_invalid`） |
+| `goto` | `path` 或 `url` |
+| `click_link` | `text` |
+| `click` | `selector` |
+| `select` / `choose` | `selector`；`values` 为非空字符串数组且不得同时声明 `text`/`value`，或 `text`/`value` 至少一项 |
+| `fill` | `selector`；`value` 字符串与 `value_ref` 凭据引用二选一 |
+| `hover` | `selector` |
+| `press` | `key`（Enter/Escape/Tab 或单个可打印字符） |
+| `expect_visible` / `expect_text` / `expect_count` | `selector`；`expect_text` 需 `contains`/`equals`/`regex` 之一；`expect_count` 需 `equals`/`min`/`max` 之一 |
+| `expect_value` | `selector` + `contains`/`equals`/`regex` 之一 |
+| `expect_url` | `contains` 或 `equals` |
+| `auth_prompt` | `username_selector`/`password_selector`/`submit_selector`/`username_ref`/`password_ref` 非空；凭据引用为 `env:`/`file:`；`expect_outcome` ∈ `success|failure|either` |
+| `download` | `selector` 与 `url`/`path` 二选一；`max_bytes` ≥1（若声明） |
+| `expect_file` / `expect_document` | `file_from` 或 `path`；`sha256` 为 64 位 hex（若声明）；`expect_document` 需 `contains`/`not_contains`/`json_path`/`table_selector` 之一且 `format` 合法 |
+| 通用 | 步骤 `id` 非空且全局唯一、`action` 在允许动作集、`timeout_ms`≥0、`poll_interval`≥1、`option_timeout_ms`≥1（若声明） |
+
+- **失败语义**：G4 校验失败统一 `case_static_invalid`；按既有设计重试语义进入设计重试（`design` 阶段带 `metadata.validation_errors` 重试；引擎 G4 失败回 `DESIGNING` 再试一次），重试耗尽收口 `BLOCKED/case_static_invalid`；不得拖到 auto-confirm 阶段 `loadCaseFile` 才以 `CONFIG/validation_failed` 阻塞。不新增 ErrorCode/reason_code；不改 v1 既有动作语义与 Schema 主版本（G4 语义校验为主）。
+- **证据类型兼容（与 §5.4.2 规则 7 共用单源映射）**：G4 校验 `evidence_plan.items[]` 的 `type` 与绑定步骤动作兼容（映射与存在判定单一来源，G4 与 `evidenceGate` 共用，详见 §5.4.2 规则 7）；不兼容 → `case_static_invalid`（例如 `data` 绑定 `http_get`、`dom`/`file` 绑定写用例能力步骤）。设计重试应按规则改写证据绑定或拆分 `assert_*` 步骤；重试耗尽 `BLOCKED/case_static_invalid`。`compileWriteCase` 预检复用同一映射/校验函数的写用例部分，失败不打开写驱动、不发写请求。
 - `WritePlan.cleanup_steps[]` 的 `parseWritePlan`/`applyRunner.preflight` 校验：动作白名单仅 `cleanup` 与 `query`；`cleanup` 必填 `handle` 且必须为 `steps[]` 已声明句柄、可选 `capability` 与之匹配、同一句柄不得重复；`query` 必填 `capability` 且 `effect=read`、须有 `expect` 或能力 `readback`、不得声明 `handle`；违反即 `CONFIG/validation_failed`（手写计划）或编译失败（生成计划）；未声明 `cleanup_steps` 的既有手写计划行为不变。
 - 编译失败时执行器不打开写驱动、不发出任何写请求，写用例收口为预检阻塞 `RunResult.status=blocked`、`blocker.reason_code=case_static_invalid`（缺能力定义时 `capability_missing:<capability>`；只读阶段时 `out_of_phase_write`；无写审批时 `write_approval_required`）；判定按 §5.5 产出 `blocked`（`blocked_tool` / `capability_missing` / `write_not_authorized`），不得 `pass`。
 - 编译成功的 `WritePlan` 快照落盘 `tasks/<task_id>/write-plans/<case_id>.yaml`（`applyRunner` 可直接加载的 WritePlan 结构），并在 `tasks/<task_id>/write-plans/manifest.json`（`aitest/write-plans@1`，Schema 见 §5.9.3）记录 `{ schema, task_id, plans: [{ case_id, path, sha256, compiled_at, capability_ids[], capability_hashes[] }] }`；`task.json.artifacts.write_plans_dir` 指向该目录。
@@ -859,7 +917,7 @@ v1 新增可选字段：
 
 - 写用例至少包含 1 个 `criterion=machine` 的 `expected_items[]`，且被能力步骤（`covers` 或 `step_ids`，含 `cleanup.steps[]` 中的只读回读步骤）覆盖；每个 machine 预期项至少绑定 1 个 `required=true` 证据项。
 - 能力步骤绑定的证据项 `type` 只允许 `data`、`api`、`screenshot`、`manual`（`manual` 仅绑定 `criterion=manual` 预期项）；绑定 `dom`/`file` 到能力步骤 → G4 `case_static_invalid`。
-- 证据存在判定（补充 §5.4.2，公式不变）：`data` 当且仅当绑定步骤 `passed` 且步骤 `readback`/`assertions` 非空；`api` 当且仅当步骤 `readback` 含 `request.status` 或 `expect_rejection` 的 `status` 且请求已执行；`screenshot` 当且仅当 `EvidenceRef` 文件存在且哈希匹配（若记录）；`expect_rejection` 步骤的 `data`/`api` 按同规则判定。
+- 证据存在判定（补充 §5.4.2，公式不变；rev 7 按 §5.4.2 规则 7）：`data` 当且仅当绑定步骤 `passed` 且步骤 `readback`/`assertions` 非空非占位（未执行/跳过/`readback.skipped=true` 计缺失）；`api` 当且仅当绑定步骤已执行且 `readback` 取到请求状态（`seed`/`query` 为 `readback.request.status`；`expect_rejection` 为 `readback.request.status` 或 `readback.expect_rejection.status`；`cleanup` 为 `readback.status` 非 `null`）；`screenshot` 当且仅当 `EvidenceRef` 文件存在且哈希匹配（若记录）；`expect_rejection` 步骤的 `data`/`api` 按同规则判定。
 - 写用例 `cleanup.steps[]` 必须非空且 `always_run: true`（沿用 §5.4 Schema/既有 G4）；`cleanup.steps[]` 编译进 `WritePlan.cleanup_steps[]`，在独立清理阶段**总是执行**（主步骤失败/取消亦然）；其中只读回读步骤的断言与 `covers` 参与预期项覆盖与证据绑定；`dom`/`file` 绑定到清理回读步骤同属 `case_static_invalid`。
 
 ### 5.5 `RunResult`（既有，不改）与 `Verdict`（`aitest/verdict@1`）
@@ -1288,7 +1346,7 @@ delivery:
 | 知识 | `knowledge_stale`、`knowledge_version_mismatch`、`recipe_invalid`、`knowledge_not_found` |
 | 评估 | `suite_schema_invalid`、`gate_failed` |
 
-> contract-v2 说明：P2 写用例/写阶段/取消恢复**不新增** ErrorCode 与 reason_code；新增场景的映射见 `design.md` §15.11（编译失败复用 `case_static_invalid`/`missing_capability` 等、审批复用 `write_approval_required`/`no_write_auth`/`write_scope`、残留复用 `blocked_irreversible`、期望拒绝失败归 `assertion_failed`/`step_failed`）。
+> contract-v2 说明：P2 写用例/写阶段/取消恢复**不新增** ErrorCode 与 reason_code；新增场景的映射见 `design.md` §15.11（编译失败复用 `case_static_invalid`/`missing_capability` 等、审批复用 `write_approval_required`/`no_write_auth`/`write_scope`、残留复用 `blocked_irreversible`、期望拒绝失败归 `assertion_failed`/`step_failed`）；rev 7 只读动作字段归属、动作必填字段与证据类型兼容校验同样统一复用 `case_static_invalid`（零新增）。
 
 > 说明：`BRAIN_REQUEST_INVALID` 的典型 `reason_code` 为 `invalid_request`（§2.2/§4.5）；`FAILED` 仅使用 `internal_error`/`unrecoverable_io`；用例断言失败属于 `Verdict.reason_code`（`assertion_failed`/`step_failed`），不是 `ErrorCode`。`Gap.code`（如 `missing_ui_design`、`missing_api_doc`）属于输入缺口词汇，不属于 `reason_code` registry，单独在 `InputBundle.gaps[].code` 中定义，不参与错误判定。
 
@@ -1317,6 +1375,7 @@ delivery:
 | 评估夹具 `write_approval`/`execution_mode`/`execution`（contract-v2） | 旧 eval 不识别 `write_approval`；旧 `entrySucceeded` 受写 `readback.passed` 影响 | 可选字段；写夹具需声明以自动确认写审批（`--all` 取测试点能力 ∪ 写用例 claim 并集）；`write_success_rate` 改按写闭环健康口径（`residue=false`、清理/清理回读成功；零条目预期拒绝按计划/回读判定；写 `readback.passed` 不参与） | 只读夹具行为不变；写闭环指标语义变更已登记 |
 | `checkpoint.last_safe_state`（contract-v2） | 第一个用例完成前可能为 `READY_TO_EXECUTE` | 含写用例任务进入执行阶段时即写 `EXECUTING` | 旧任务 resume 路径不变；取消/恢复/闭环生成条件一致 |
 | rev 6 写用例校验收紧（D-089） | 旧实现接受 `${<handle>.<字段>}` 简写，`expect` 的 `json` 数组/`assertions`/未知键被静默忽略 | 写用例须使用 `${<handle>.result.<path>}` 与 §5.4.3 允许键；G4/编译同口径 | 旧写用例含简写、`expect` 的 `json` 数组/`assertions`/未知键 → rev 6 后 G4/编译统一报 `case_static_invalid`，需改写；只读 v1 用例语义与 `case_hash` 不变；无 Schema/数据迁移；回滚为代码与文档同退（P2 未发布，影响面仅 `work/` 评估夹具与历史/临时任务） |
+| rev 7 只读动作字段与证据映射收紧（D-096/D-097） | 旧生成/手写只读用例在只读动作上携带 `capability`/`input`/`handle`/`expect_rejection`/`idempotency_key`、`http_get` 缺 `path`/`url`，或 `evidence_plan` 证据类型与绑定动作不兼容（如 `data` 绑定 `http_get`、`dom`/`file` 绑定能力步骤） | rev 7 后 G4 统一报 `case_static_invalid` 并进入既有设计重试（一次）；重试耗尽 `BLOCKED/case_static_invalid`（不延迟到 auto-confirm `validation_failed`）；写用例能力步骤 `seed`/`query`/`cleanup` 证据按 §5.4.2 规则 7 判定 | 只读 v1 动作语义/`case_hash`/Schema 不变；无数据迁移；不兼容证据绑定需改写（设计重试改为 `api` 或拆出 `assert_*` 步骤）；回滚为代码与文档同退；P2 未发布，影响面限 `work/` 评估夹具与历史/临时任务 |
 
 ---
 
@@ -1391,12 +1450,14 @@ JSON Schema 位于 `schemas/v1/`（机器可读 DTO 的唯一规范实现；Q9 �
 - [x] 兼容与回滚：§9 + `db-change.md` 给出迁移/回滚/兼容窗口。
 - [x] 与父 issue R/I/A 一致：A1–A7 在 `design.md` §8 逐项落地。
 - [x] G1 复审无必修项 + 拆解员记录放行（`contract-v1`：G1 复审通过；拆解员台账 D-012 记录放行并冻结，2026-12-25；`contract-v2`：G1 评审通过并冻结，D-066，2026-12-26；rev 5 按 baseline-v3 / D-079 修订）。
-- [ ] `contract-v2` rev 6（RE-1001-33 / D-088/D-089）：已按裁决 1–4 修订三份文档与变更清单；G1 返工 Q60–Q62 已收敛（仓库 `examples/write-case.example.yaml` 改写与冻结 SHA 更新归 RE-1001-34；§9 兼容/回滚行；非写阶段归一表述）；待代码评审员 G1 复审通过 → 拆解员发布 baseline-v4 → RE-1001-34 按 rev 6 实现并同步归档 `docs/contracts/contract-v2/`。
+- [x] `contract-v2` rev 6（RE-1001-33 / D-088/D-089）：已按裁决 1–4 修订三份文档与变更清单；G1 返工 Q60–Q62 已收敛；G1 复审通过、D-092 发布 baseline-v4；RE-1001-34 按 rev 6 实现并合并（PR #23 / `7b80f391`）。
+- [ ] `contract-v2` rev 7（RE-1001-35 / D-096/D-097）：已按二轮取证口径修订三份文档（api-contract / design / README）与变更清单——只读批次能力表达、G4 动作字段归属/必填字段/证据类型兼容、写用例能力步骤证据门禁（§5.4.2 规则 7）；无未处置 TBD；不新增 ErrorCode/reason_code；无 Schema 字段变更、不升 `contract-v3`；`db-change.md` 无变更保持 rev 4；待代码评审员 G1 复审通过 → 拆解员发布 baseline-v5 → RE-1001-36 按 rev 7 实现并同步归档 `docs/contracts/contract-v2/`。
 
 ### 11.2 变更记录
 
 | 版本 | 时间（UTC） | 变更 | 影响任务 | 确认 |
 |---|---|---|---|---|
+| contract-v2 草案 rev 7（RE-1001-35） | 2026-12-27 | P2-6 二轮取证口径修订（D-096/D-097；不升 contract-v3、不新增 ErrorCode/reason_code、无 Schema 字段变更）：① 只读批次能力表达与动作字段边界：`capability`/`input`/`handle`/`expect_rejection`/`idempotency_key` 仅允许写用例能力步骤 `seed_data`/`cleanup_data`，只读动作携带任一 → G4 `case_static_invalid`；只读批次用只读动作表达读能力（如 `http_get` + `path`/`url` + `expect`），plan `capability_requirements` 含读能力不改写只读批次；内核不硬编码项目名/接口路径；② G4 动作必填字段前置校验（至少 `http_get` 需 `path` 或 `url`，其余动作与 `parseCaseDefinition` 同口径），G4 拦截并进入既有设计重试一次，仍失败 `BLOCKED/case_static_invalid`，不延迟到 auto-confirm `loadCaseFile` 的 `validation_failed`；③ 写用例能力步骤证据门禁落实 §5.4.2 规则 7：`seed`/`query`/`cleanup`（含 `expect_rejection`）的 `api`（`readback.request.status`/`readback.expect_rejection.status`/`cleanup` `readback.status`）与 `data`（步骤 `passed` 且 `readback`/`assertions` 非空非占位）存在判定，未执行/跳过/缺状态/回读空仍判缺失；④ G4 增加 `evidence_plan` 项×绑定步骤动作证据类型兼容校验，与 `evidenceGate` 共用单源映射（写能力步骤允许 `data`/`api`/`screenshot`/`manual`；只读动作保持 v1 口径：接口动作→`api`、`assert_*`→`data`、DOM 类→`dom`、`screenshot`/`file`/`manual` 按既有；`data` 绑定 `http_get`、`dom`/`file` 绑定能力步骤 → G4 `case_static_invalid`）；⑤ 影响任务与变更记录写入 README §2.3/§3/§4；`db-change.md` 无变更保持 rev 4；⑥ G1 返工 Q63/Q64（D-099 选项 A）：维持 `assert_*` → `data` 单源映射与 `dom` 绑定 `assert_*` → G4 `case_static_invalid`（所有 `source.kind` 一致，不设 `legacy_import` 来源作用域例外）；授权 RE-1001-36 更新 `tests/unit/design/legacyAdapter.test.ts:314` 期望 `dom`→`data`（保留 `:318` G4 通过作为替代保护，补断言 `data` 绑定 `assert_*` 通过、`dom` 绑定 `assert_*` 报 `case_static_invalid`；PR 描述按工作区 §一.6 登记）；`legacy_import` 归一输出中 `assert_*` 预期项 `evidence_type` 与合成 `evidence_plan.items[].type` 由 `dom` 变 `data`，历史/在途用例需重新导入；`assert_json` 纳入映射并同步补入 `DATA_STEP_ACTIONS`；Q64 状态路径统一为 `readback.request.status`/`readback.expect_rejection.status`（`cleanup` 为 `readback.status`） | RE-1001-36（AE-1985 后续后端修复：按 rev 7 实现 + 契约归档 rev 7 同步 + UT）；AE-1975（P2-6 第三轮重跑：B1–B5 clean/seeded、A1 verdict、D-057 verdict 复核）；AE-1976（P2-7 文档同步）；AE-1982 保持 backlog 不并入 | 待代码评审员 G1 独立复审（RE-1001-35） |
 | contract-v1 | 2026-12-25 | 首版：完整定义分层契约、Brain 请求/响应、核心 DTO、CLI 端点、错误码、鉴权、兼容与评估接口（交付 r1） | P1–P4 全部；P0-4 按 §4.6 实现适配器 | 待评审 |
 | contract-v1 评审修订 1（r3） | 2026-12-25 | 处理 G1 返工 Q1–Q22：① Q1 证据门禁唯一公式 `evidence_gate@1` + `evidence_plan.items[]` + 示例重算；② Q2 `oracle.source_refs` 统一 `string[]`；③ Q3 `Attribution` 单一形状 + triage 仅 fail/blocked；④ Q4 补 `BRAIN_REQUEST_INVALID`、§8 穷尽 registry；⑤ Q5 `FAILED` 仅内部错误 + 任务退出码/`--fail-on`；⑥ Q6 Schema 凭据引用 `secretRef`；⑦ Q7 `parseExpectedItems` 兼容修改点 + 单测；⑧ Q8 审批 Schema/字段/CLI 映射统一；⑨ Q9 Schema 路径统一 `schemas/v1/`（含 Q15/Q21 文档修订）；⑩ Q10 探测记录（r2 已含，r3 保留）；⑪ Q11 新增 design §14 P0 验证底座方案；⑫ Q12 工作区文档落位更新；⑬ Q13 示例悬空引用修复；⑭ Q14 补 7 个 Schema + BrainResponse 按 task 必填 + CI 契约测试；⑮ Q16 lessons 不得作 ExpectedItem.source；⑯ Q17 legacyAdapter 规范化；⑰ Q18 design §11.3 拆分表与 L1/L2 判据；⑱ Q19 默认配置不固化 agent id（默认 `mock`）；⑳ Q20 术语清理 + check-generic 扩展；㉑ Q21 文档小不一致；㉒ Q22 权威源 §0.5 | P1–P4 全部；P0-4 按 §4.6；P0-2 按 design §14 | G1 复审通过；拆解员 D-012 冻结 |
 | contract-v1 文档修订 1（rev 6） | 2026-12-25 | Q18 文档同步：§4.1 补充可选方法 `invokeSingleAttempt(request, options?)` 说明（单次尝试、不做内部重试；调用方在统一重试预算下编排重试，默认总尝试 3 次；未实现时回退 `invoke`）；不改变 `invoke` 语义、DTO 与 `contract-v1` 冻结语义 | P1–P4（实现侧已声明该可选方法，仅文档对齐） | 待拆解员核对（RE-1001-14） |

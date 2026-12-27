@@ -15,6 +15,11 @@ import {
 } from '../core/capabilityStepRules.js';
 import { CASE_ACTIONS, stepWithoutEvidence } from '../core/caseRunner.js';
 import { CASE_CAPABILITIES } from '../core/caseCapabilities.js';
+import { validateStepRequiredFields } from '../core/caseStepRules.js';
+import {
+  ALLOWED_WRITE_EVIDENCE_TYPES,
+  isEvidenceTypeCompatibleWithStep,
+} from '../core/evidenceTypeRules.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import { checkExpectedItemKnowledgeSource } from '../knowledge/sourceGuard.js';
 import type { KnowledgeStore } from '../knowledge/store.js';
@@ -79,7 +84,14 @@ const WRITE_CAPABILITY_ACTIONS = new Set<string>(['seed_data', 'cleanup_data']);
 const BUILTIN_CASE_CAPABILITIES = new Set<string>(CASE_CAPABILITIES);
 const RESERVED_HANDLES = new Set<string>(['input', 'result', 'before', 'run', 'env', 'project']);
 const HANDLE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const WRITE_EVIDENCE_TYPES = new Set<string>(['data', 'api', 'screenshot', 'manual']);
+const WRITE_EVIDENCE_TYPES = new Set<string>(ALLOWED_WRITE_EVIDENCE_TYPES);
+const CAPABILITY_STEP_ONLY_FIELDS = [
+  'capability',
+  'input',
+  'handle',
+  'expect_rejection',
+  'idempotency_key',
+] as const;
 
 /** 当前阶段实际可用的动作名；写批次只暴露写能力动作，只读批次保持只读动作集。 */
 export function allowedDesignActions(phase: string = 'readonly'): string[] {
@@ -430,6 +442,34 @@ function responseConsumptionOverlaps(
  * G4 用例静态校验：契约 Schema、动作白名单、预期来源与追溯、预期覆盖与空断言、
  * 证据计划绑定、能力声明与写操作阶段限制。仅校验已规范化的 v1 用例。
  */
+function validateReadOnlyStepFields(
+  step: Record<string, unknown>,
+  action: string,
+  stepId: string,
+  stepPath: string,
+  caseId: string,
+  errors: CaseStaticIssue[],
+): void {
+  for (const field of CAPABILITY_STEP_ONLY_FIELDS) {
+    if (step[field] !== undefined) {
+      push(
+        errors,
+        `${stepPath}.${field}`,
+        'case_static_invalid',
+        `用例 ${caseId} 的步骤 ${stepId} 为只读动作 ${action}，不得携带能力步骤专属字段 ${field}`,
+      );
+    }
+  }
+  for (const issue of validateStepRequiredFields(step, action, stepId)) {
+    push(
+      errors,
+      issue.field ? `${stepPath}.${issue.field}` : stepPath,
+      'case_static_invalid',
+      `用例 ${caseId} 的${issue.message}`,
+    );
+  }
+}
+
 export function validateCasesStatic(
   cases: readonly TestCaseV1[],
   plan: TestPlan,
@@ -600,6 +640,16 @@ export function validateCasesStatic(
           `只读用例的清理步骤不得包含写动作：${action}`,
         );
       }
+      if (!WRITE_CAPABILITY_ACTIONS.has(action)) {
+        validateReadOnlyStepFields(
+          step as unknown as Record<string, unknown>,
+          action,
+          stepId,
+          stepPath,
+          caseId,
+          errors,
+        );
+      }
     });
     steps.forEach((step, stepIndex) => {
       const stepPath = `${basePath}.steps[${stepIndex}]`;
@@ -637,12 +687,14 @@ export function validateCasesStatic(
           `用例 ${caseId} 使用了当前阶段不可用动作：${action}`,
         );
       }
-      if (!writeCase && (step as unknown as Record<string, unknown>).expect_rejection !== undefined) {
-        push(
-          errors,
+      if (!WRITE_CAPABILITY_ACTIONS.has(action)) {
+        validateReadOnlyStepFields(
+          step as unknown as Record<string, unknown>,
+          action,
+          stepId,
           stepPath,
-          'case_static_invalid',
-          `只有写用例的写能力步骤可以声明 expect_rejection：${stepId}`,
+          caseId,
+          errors,
         );
       }
       if (OBSERVATION_ACTIONS.has(action)) {
@@ -1132,6 +1184,25 @@ export function validateCasesStatic(
         const stepEvidence = isRecord(boundStepRecord?.evidence) ? boundStepRecord?.evidence : undefined;
         const stepEvidenceTypes = asStringArray(stepEvidence?.types);
         const boundStepAction = typeof boundStep?.action === 'string' ? boundStep.action : '';
+        const writeEvidenceTypeRejected = writeCase && (evidenceType === 'dom' || evidenceType === 'file');
+        if (
+          boundStep &&
+          typeof rawEvidence.type === 'string' &&
+          EVIDENCE_TYPE_SET.has(rawEvidence.type) &&
+          !writeEvidenceTypeRejected &&
+          !isEvidenceTypeCompatibleWithStep(
+            rawEvidence.type as Parameters<typeof isEvidenceTypeCompatibleWithStep>[0],
+            boundStepAction,
+            stepEvidenceTypes,
+          )
+        ) {
+          push(
+            errors,
+            `${evidencePath}.type`,
+            'case_static_invalid',
+            `证据项 ${evidenceId} 的类型 ${evidenceType} 与绑定步骤 ${stepId} 的动作 ${boundStepAction} 不兼容`,
+          );
+        }
         if (writeCase && (evidenceType === 'dom' || evidenceType === 'file')) {
           push(
             errors,

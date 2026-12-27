@@ -1403,7 +1403,7 @@ brain:
     // 通过 G4 但在确认解析阶段失败的用例：确认异常转为 BLOCKED + blocker
     const badTimeout = caseDef('tc-1');
     badTimeout.steps = [
-      { id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'], timeout_ms: -1 },
+      { id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'], data_precondition: 'bad' },
     ];
     const badFile = writeBundleFile(
       proj.dir,
