@@ -5,6 +5,7 @@ import {
   validateCapabilityStepTemplates,
   type CapabilityStepRuleIssue,
 } from '../core/capabilityStepRules.js';
+import { ALLOWED_WRITE_EVIDENCE_TYPES } from '../core/evidenceTypeRules.js';
 import { sha256File } from '../core/fsx.js';
 import type {
   CapabilityCheckSpec,
@@ -484,6 +485,34 @@ export function compileWriteCase(input: CompileWriteCaseInput): WriteCaseCompile
       ...(asNonEmptyString(step.idempotency_key) ? { idempotency_key: asNonEmptyString(step.idempotency_key) } : {}),
     });
   });
+
+  const evidencePlan = isRecord(definition.evidence_plan) ? definition.evidence_plan : undefined;
+  if (evidencePlan && Array.isArray(evidencePlan.items)) {
+    evidencePlan.items.forEach((rawItem, itemIndex) => {
+      const path = `evidence_plan.items[${itemIndex}]`;
+      if (!isRecord(rawItem)) {
+        pushError(errors, path, 'case_static_invalid', '证据项必须是对象');
+        return;
+      }
+      const evidenceId = typeof rawItem.evidence_id === 'string' ? rawItem.evidence_id : '';
+      const type = rawItem.type;
+      if (
+        typeof type !== 'string' ||
+        !['dom', 'api', 'data', 'screenshot', 'file', 'manual'].includes(type)
+      ) {
+        pushError(errors, `${path}.type`, 'case_static_invalid', '证据类型不合法');
+        return;
+      }
+      if (!ALLOWED_WRITE_EVIDENCE_TYPES.has(type as Parameters<typeof ALLOWED_WRITE_EVIDENCE_TYPES.has>[0])) {
+        pushError(
+          errors,
+          `${path}.type`,
+          'case_static_invalid',
+          `写用例能力步骤证据类型不允许 ${type}（仅允许 data/api/screenshot/manual）：${evidenceId}`,
+        );
+      }
+    });
+  }
 
   if (errors.length > 0) {
     return { ok: false, errors };

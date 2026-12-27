@@ -521,3 +521,67 @@ describe('输入校验与附加选项', () => {
     expect(first.verdict_id).toBe(second.verdict_id);
   });
 });
+
+describe('写用例判定可达 pass', () => {
+  it('写能力步骤证据齐全时 verdict=pass 且 evidence_gate.passed=true（不再恒缺失）', () => {
+    const writeCase = makeCase({
+      id: 'tc-write-pass',
+      expected_items: [
+        {
+          id: 'ei-w1',
+          description: '写入后回读标题一致',
+          criterion: 'machine',
+          step_ids: ['s-create'],
+        },
+      ],
+      evidence_plan: {
+        items: [
+          {
+            evidence_id: 'ev-api',
+            type: 'api',
+            step_id: 's-create',
+            expected_item_ids: ['ei-w1'],
+            purpose: '写请求响应状态',
+            required: true,
+          },
+          {
+            evidence_id: 'ev-data',
+            type: 'data',
+            step_id: 's-create',
+            expected_item_ids: ['ei-w1'],
+            purpose: '写后回读断言',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      },
+      steps: [{ id: 's-create', action: 'seed_data', covers: ['ei-w1'] }],
+    });
+    const run = makeRunResult({
+      status: 'passed',
+      steps: [
+        makeStepResult({
+          id: 's-create',
+          action: 'seed',
+          assertions: [makeAssertion({ kind: 'readback', expected: 'title=ok', actual: 'title=ok' })],
+          readback: { request: { method: 'POST', url: '/api/items', status: 201 }, readback: { title: 'ok' } },
+        }),
+      ],
+    });
+    const verdict = judgeCase({
+      taskId: 'task-write',
+      caseDefinition: writeCase,
+      run,
+      decidedAt: '2026-12-27T09:00:00.000Z',
+    });
+    expect(verdict.status).toBe('pass');
+    expect(verdict.evidence_gate).toMatchObject({
+      required: 2,
+      present: 2,
+      completeness: 1,
+      passed: true,
+      gaps: [],
+    });
+    expectSchemaValid(verdict);
+  });
+});

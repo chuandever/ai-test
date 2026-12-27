@@ -439,3 +439,32 @@ restore:
     expect(exec.rule).toContain('${<handle>.result.<JSON 字段路径>}');
   });
 });
+
+describe('plan 只读批次能力表达引导', () => {
+  it('capability_requirements 含读能力时上下文声明不改写只读批次', () => {
+    const project = projectWith({ 'items-get.yaml': VALID_READ });
+    const bundle = loadExampleBundle();
+    const table = buildCapabilityTable(bundle, project);
+    const context = buildPlanContext({
+      bundle,
+      model: loadExampleModel(),
+      config: defaultConfigV1(),
+      taskId: 'task-1',
+      now: NOW,
+      capabilityTable: table,
+    });
+    const guidance = context.capability_guidance as { rule: string; capability_step_rule: string };
+    for (const fragment of [
+      'capability_requirements 含项目读能力',
+      '不改写只读批次',
+      '非写批次（readonly/api_data/visual_a11y）',
+      '不得给只读动作附加 capability/input/handle/expect_rejection/idempotency_key',
+    ]) {
+      expect(guidance.rule).toContain(fragment);
+    }
+    expect(guidance.capability_step_rule).toContain('能力步骤契约仅适用于写批次');
+    expect(guidance.capability_step_rule).toContain('不得生成 seed_data/cleanup_data 能力步骤');
+    const exec = context.execution_guidance as { rule: string };
+    expect(exec.rule).toContain('能力步骤契约仅适用于写批次');
+  });
+});

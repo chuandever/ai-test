@@ -1473,3 +1473,243 @@ describe('design/staticValidate G4 登录自包含对照/条件表述', () => {
     ).toBe(true);
   });
 });
+
+describe('design/staticValidate G4 只读动作字段归属与必填字段', () => {
+  function readCase(
+    steps: unknown[],
+    evidenceItems: unknown[],
+    expectedItems?: unknown[],
+  ): TestCaseV1 {
+    return caseWith((item) => {
+      (item as unknown as Record<string, unknown>).steps = steps;
+      item.expected_items = (expectedItems ?? [
+        {
+          id: 'ei-1',
+          description: '接口返回数据',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['api'],
+          step_ids: ['s2'],
+          acceptance_criterion_ids: ['AC-1'],
+        },
+      ]) as TestCaseV1['expected_items'];
+      item.evidence_plan = {
+        items: evidenceItems as TestCaseV1['evidence_plan']['items'],
+        min_completeness: 0.95,
+      };
+    });
+  }
+
+  const apiEvidence = [
+    {
+      evidence_id: 'ev-1',
+      type: 'api',
+      step_id: 's2',
+      expected_item_ids: ['ei-1'],
+      purpose: '证明响应状态',
+      required: true,
+    },
+  ];
+
+  it('http_get 缺 path/url 被 G4 拦截为 case_static_invalid', () => {
+    const missing = readCase(
+      [
+        { id: 'open', action: 'goto', path: '/' },
+        { id: 's2', action: 'http_get', expect: { status: 200 }, covers: ['ei-1'] },
+      ],
+      apiEvidence,
+    );
+    const errors = validateCasesStatic([missing], examplePlan(), options()).errors;
+    expect(errors.some((error) => error.code === 'case_static_invalid' && error.message.includes('需要 url 或 path'))).toBe(true);
+  });
+
+  it('只读动作携带 capability/input/handle/expect_rejection/idempotency_key 均被 G4 拦截', () => {
+    const defectShape = readCase(
+      [
+        { id: 'open', action: 'goto', path: '/' },
+        {
+          id: 's2',
+          action: 'http_get',
+          capability: 'rw.articles.list',
+          input: { tag: 'x' },
+          expect: { status: 200 },
+          covers: ['ei-1'],
+        },
+      ],
+      apiEvidence,
+    );
+    const defectErrors = validateCasesStatic([defectShape], examplePlan(), options()).errors;
+    expect(defectErrors.some((error) => error.code === 'case_static_invalid' && error.message.includes('capability'))).toBe(true);
+    expect(defectErrors.some((error) => error.code === 'case_static_invalid' && error.message.includes('input'))).toBe(true);
+
+    for (const [field, value] of [
+      ['capability', 'rw.articles.list'],
+      ['input', { tag: 'x' }],
+      ['handle', 'article'],
+      ['expect_rejection', { status: [400] }],
+      ['idempotency_key', 'key-1'],
+    ] as const) {
+      const withField = readCase(
+        [
+          { id: 'open', action: 'goto', path: '/' },
+          {
+            id: 's2',
+            action: 'http_get',
+            path: '/api/articles',
+            expect: { status: 200 },
+            covers: ['ei-1'],
+            [field]: value,
+          },
+        ],
+        apiEvidence,
+      );
+      const errors = validateCasesStatic([withField], examplePlan(), options()).errors;
+      expect(
+        errors.some(
+          (error) =>
+            error.code === 'case_static_invalid' &&
+            error.message.includes('只读动作') &&
+            error.message.includes(field),
+        ),
+        field,
+      ).toBe(true);
+    }
+  });
+
+  it('合法只读 http_get（path + expect）通过 G4', () => {
+    const valid = readCase(
+      [
+        { id: 'open', action: 'goto', path: '/' },
+        {
+          id: 's2',
+          action: 'http_get',
+          path: '/api/articles',
+          expect: { status: 200 },
+          covers: ['ei-1'],
+        },
+      ],
+      apiEvidence,
+    );
+    expect(validateCasesStatic([valid], examplePlan(), options()).errors).toEqual([]);
+  });
+
+  it('合法写能力步骤携带能力字段不被误伤', () => {
+    const writeOptions = options({ capabilityTableEntries: projectCapabilityEntries() });
+    const writePlan = structuredClone(examplePlan());
+    writePlan.test_points.find((point) => point.test_point_id === 'tp-auth-guard')!.needs_write = true;
+    writePlan.strategy.phases.push({ phase: 'write_sandbox', test_point_ids: ['tp-auth-guard'] });
+    const writeCase = writeCaseV2((item) => {
+      const step = item.steps[0] as unknown as Record<string, unknown>;
+      step.idempotency_key = 'idem-${run.short}';
+      step.expect_rejection = { status: [409] };
+    });
+    expect(validateCasesStatic([writeCase], writePlan, writeOptions).errors).toEqual([]);
+  });
+
+  it('G4 与运行时解析共用动作必填规则（goto/expect_text/fill/expect_count）', () => {
+    const badGoto = readCase(
+      [
+        { id: 'open', action: 'goto' },
+        { id: 's2', action: 'http_get', path: '/api/articles', expect: { status: 200 }, covers: ['ei-1'] },
+      ],
+      apiEvidence,
+    );
+    expect(validateCasesStatic([badGoto], examplePlan(), options()).errors.some((error) => error.message.includes('需要 url 或 path'))).toBe(true);
+
+    const badText = caseWith((item) => {
+      item.steps = [
+        { id: 's1', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+        { id: 's2', action: 'expect_text', selector: '#ok', covers: ['ei-1'] },
+        { id: 's3', action: 'expect_count', selector: '#ok', covers: ['ei-1'] },
+        { id: 's4', action: 'fill', selector: '#name', covers: ['ei-1'] },
+        { id: 's5', action: 'fill', value: 'x', covers: ['ei-1'] },
+        { id: 's6', action: 'click', covers: ['ei-1'] },
+      ] as never;
+    });
+    const errors = validateCasesStatic([badText], examplePlan(), options()).errors;
+    expect(errors.some((error) => error.message.includes('需要 contains、equals 或 regex 之一'))).toBe(true);
+    expect(errors.some((error) => error.message.includes('需要 equals、min 或 max 之一'))).toBe(true);
+    expect(errors.some((error) => error.message.includes('需要字符串 value 或 value_ref'))).toBe(true);
+    expect(errors.filter((error) => error.message.includes('需要 selector')).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('design/staticValidate G4 证据类型与绑定动作兼容', () => {
+  function withEvidence(
+    steps: unknown[],
+    evidenceType: string,
+    expectedEvidenceType: string[],
+    stepId = 's2',
+  ): TestCaseV1 {
+    return caseWith((item) => {
+      (item as unknown as Record<string, unknown>).steps = steps;
+      item.expected_items = [
+        {
+          id: 'ei-1',
+          description: '目标值',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: expectedEvidenceType as TestCaseV1['expected_items'][0]['evidence_type'],
+          step_ids: [stepId],
+          acceptance_criterion_ids: ['AC-1'],
+        },
+      ];
+      item.evidence_plan = {
+        items: [
+          {
+            evidence_id: 'ev-1',
+            type: evidenceType as TestCaseV1['evidence_plan']['items'][0]['type'],
+            step_id: stepId,
+            expected_item_ids: ['ei-1'],
+            purpose: '证明目标值',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      };
+    });
+  }
+
+  it('data 绑定 http_get 被 G4 拒绝，api 绑定 http_get 通过', () => {
+    const steps = [
+      { id: 'open', action: 'goto', path: '/' },
+      { id: 's2', action: 'http_get', path: '/api/articles', expect: { status: 200 }, covers: ['ei-1'] },
+    ];
+    const bad = withEvidence(steps, 'data', ['data']);
+    const badErrors = validateCasesStatic([bad], examplePlan(), options()).errors;
+    expect(badErrors.some((error) => error.code === 'case_static_invalid' && error.message.includes('不兼容') && error.message.includes('http_get'))).toBe(true);
+    const good = withEvidence(steps, 'api', ['api']);
+    expect(validateCasesStatic([good], examplePlan(), options()).errors).toEqual([]);
+  });
+
+  it('dom 绑定 assert_* 被 G4 拒绝，data 绑定 assert_* 通过', () => {
+    const steps = [
+      { id: 'open', action: 'goto', path: '/' },
+      {
+        id: 's2',
+        action: 'assert_series_order',
+        selector: '.row',
+        order: 'desc',
+        covers: ['ei-1'],
+      },
+    ];
+    const bad = withEvidence(steps, 'dom', ['dom']);
+    const badErrors = validateCasesStatic([bad], examplePlan(), options()).errors;
+    expect(badErrors.some((error) => error.code === 'case_static_invalid' && error.message.includes('不兼容') && error.message.includes('assert_series_order'))).toBe(true);
+    const good = withEvidence(steps, 'data', ['data']);
+    expect(validateCasesStatic([good], examplePlan(), options()).errors).toEqual([]);
+  });
+
+  it('只读 DOM 动作保持 dom 证据口径，合法 api/dom/data 不受影响', () => {
+    const domSteps = [
+      { id: 'open', action: 'goto', path: '/' },
+      { id: 's2', action: 'expect_visible', selector: '#ok', covers: ['ei-1'] },
+    ];
+    const domCase = withEvidence(domSteps, 'dom', ['dom']);
+    expect(validateCasesStatic([domCase], examplePlan(), options()).errors).toEqual([]);
+
+    const apiBoundDom = withEvidence(domSteps, 'api', ['api']);
+    const apiErrors = validateCasesStatic([apiBoundDom], examplePlan(), options()).errors;
+    expect(apiErrors.some((error) => error.code === 'case_static_invalid' && error.message.includes('不兼容'))).toBe(true);
+  });
+});

@@ -7,6 +7,7 @@ import type {
   TestPoint,
 } from '../contracts/types.js';
 import { parseCaseDefinition } from '../core/caseRunner.js';
+import { primaryEvidenceTypeForAction } from '../core/evidenceTypeRules.js';
 
 export interface LegacyAdapterIssue {
   path: string;
@@ -31,22 +32,6 @@ export interface LegacyAdapterResult {
   syntheticTestPoint: boolean;
   errors: LegacyAdapterIssue[];
 }
-
-const DOM_ACTIONS = new Set([
-  'expect_visible',
-  'expect_text',
-  'expect_value',
-  'expect_count',
-  'expect_url',
-  'assert_data_distinct',
-  'assert_series_order',
-  'assert_row_pattern',
-  'assert_rows_in_set',
-  'assert_row_set',
-  'expect_no_request',
-]);
-const API_ACTIONS = new Set(['expect_response', 'http_get', 'wait_for_response']);
-const FILE_ACTIONS = new Set(['expect_file', 'expect_document']);
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
@@ -77,13 +62,10 @@ export function inferEvidenceTypes(
   };
   for (const step of considered) {
     const action = typeof step.action === 'string' ? step.action : '';
-    if (API_ACTIONS.has(action)) {
-      add('api');
-    } else if (FILE_ACTIONS.has(action)) {
-      add('file');
-    } else if (action === 'screenshot') {
-      add('screenshot');
-    } else if (DOM_ACTIONS.has(action) || step.readback !== undefined) {
+    const inferred = primaryEvidenceTypeForAction(action);
+    if (inferred !== undefined) {
+      add(inferred);
+    } else if (step.readback !== undefined) {
       add('dom');
     }
   }

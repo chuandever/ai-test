@@ -1056,3 +1056,363 @@ describe('预期项状态与占位判定', () => {
     }
   });
 });
+
+describe('写能力步骤证据存在判定（seed/query/cleanup）', () => {
+  function writeCaseDefinition(
+    items: EvidencePlanItem[],
+    stepId = 's1',
+  ): JudgeCase & { id: string } {
+    return makeCase({
+      id: 'tc-write-gate',
+      expected_items: [machineItem({ id: 'ei-1', step_ids: [stepId] })],
+      evidence_plan: { items, min_completeness: 0.95 },
+      steps: [{ id: stepId, action: 'seed_data', covers: ['ei-1'] }],
+    });
+  }
+
+  function apiItem(stepId = 's1'): EvidencePlanItem {
+    return evidenceItem({ evidence_id: 'ev-api', type: 'api', step_id: stepId, expected_item_ids: ['ei-1'] });
+  }
+
+  function dataItem(stepId = 's1'): EvidencePlanItem {
+    return evidenceItem({ evidence_id: 'ev-data', type: 'data', step_id: stepId, expected_item_ids: ['ei-1'] });
+  }
+
+  it('seed 步骤通过且含 readback.request.status 与回读断言时 api/data 均 present，门禁通过', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const run = makeRunResult({
+      status: 'passed',
+      steps: [
+        makeStepResult({
+          id: 's1',
+          action: 'seed',
+          assertions: [makeAssertion({ kind: 'readback', actual: 'title=ok' })],
+          readback: { request: { method: 'POST', url: '/api/items', status: 201 }, readback: { title: 'ok' } },
+        }),
+      ],
+    });
+    const gate = evaluateEvidenceGate({ caseDefinition: caseDef, run });
+    expect(gate.result).toMatchObject({ required: 2, present: 2, passed: true, gaps: [] });
+    expect(gate.expected_items[0]?.status).toBe('verified');
+  });
+
+  it('seed 缺 readback.request.status 时 api 缺失；回读与断言为空时 data 缺失', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const missingStatus = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+            readback: { body_preview: 'ok' },
+          }),
+        ],
+      }),
+    });
+    expect(missingStatus.result.present).toBe(1);
+    expect(missingStatus.result.gaps).toEqual(['missing:ev-api:api']);
+
+    const emptyReadback = evaluateEvidenceGate({
+      caseDefinition: writeCaseDefinition([dataItem()]),
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [],
+            readback: {},
+          }),
+        ],
+      }),
+    });
+    expect(emptyReadback.result.present).toBe(0);
+    expect(emptyReadback.result.gaps).toEqual(['missing:ev-data:data']);
+  });
+
+  it('seed 步骤失败（未 passed）时 data 缺失，已执行且含状态码的 api 仍 present', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const gate = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'failed',
+            assertions: [makeAssertion({ kind: 'readback', passed: false, actual: 'title=bad' })],
+            readback: { request: { method: 'POST', url: '/api/items', status: 500 } },
+          }),
+        ],
+      }),
+    });
+    expect(gate.present_ids).toEqual(['ev-api']);
+    expect(gate.missing_ids).toEqual(['ev-data']);
+  });
+
+  it('未执行/被阻塞/跳过（readback.skipped=true）的步骤均不计 present', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const blocked = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'blocked',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'blocked',
+            readback: { request: { status: 201 } },
+          }),
+        ],
+      }),
+    });
+    expect(blocked.result.present).toBe(0);
+
+    const skipped = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'query',
+            status: 'passed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+            readback: { skipped: true, reason: 'handle_not_registered' },
+          }),
+        ],
+      }),
+    });
+    expect(skipped.result.present).toBe(0);
+    expect(skipped.result.gaps).toEqual(['missing:ev-api:api', 'missing:ev-data:data']);
+  });
+
+  it('query 步骤 api 取 readback.request.status；cleanup 步骤 api 取 readback.status 非 null', () => {
+    const queryCase = writeCaseDefinition([apiItem(), dataItem()]);
+    const queryPassed = evaluateEvidenceGate({
+      caseDefinition: queryCase,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'query',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'name=ok' })],
+            readback: { request: { method: 'GET', url: '/api/items/1', status: 200 }, readback: { name: 'ok' } },
+          }),
+        ],
+      }),
+    });
+    expect(queryPassed.result.present).toBe(2);
+
+    const cleanupCase = writeCaseDefinition([apiItem('c1'), dataItem('c1')], 'c1');
+    const cleanupPassed = evaluateEvidenceGate({
+      caseDefinition: cleanupCase,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 'c1',
+            action: 'cleanup',
+            readback: { handle: 'record', kind: 'cleanup', status: 204, ok: true },
+          }),
+        ],
+      }),
+    });
+    expect(cleanupPassed.result.present).toBe(2);
+
+    const cleanupNoStatus = evaluateEvidenceGate({
+      caseDefinition: cleanupCase,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 'c1',
+            action: 'cleanup',
+            readback: { handle: 'record', kind: 'cleanup', status: null, ok: true },
+          }),
+        ],
+      }),
+    });
+    expect(cleanupNoStatus.present_ids).toEqual(['ev-data']);
+    expect(cleanupNoStatus.missing_ids).toEqual(['ev-api']);
+  });
+
+  it('expect_rejection 步骤支持 readback.request.status 或 readback.expect_rejection.status', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const withRequestStatus = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [makeAssertion({ kind: 'expect_rejection', actual: 'HTTP 400' })],
+            readback: {
+              request: { method: 'POST', url: '/api/items', status: 400 },
+              expect_rejection: { status: 400, matched: true },
+            },
+          }),
+        ],
+      }),
+    });
+    expect(withRequestStatus.result.present).toBe(2);
+
+    const onlyRejectionStatus = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [makeAssertion({ kind: 'expect_rejection', actual: 'HTTP 400' })],
+            readback: { expect_rejection: { status: 400, matched: true } },
+          }),
+        ],
+      }),
+    });
+    expect(onlyRejectionStatus.result.present).toBe(2);
+
+    const noStatus = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [makeAssertion({ kind: 'expect_rejection', actual: 'HTTP 400' })],
+            readback: { body_preview: 'rejected' },
+          }),
+        ],
+      }),
+    });
+    expect(noStatus.present_ids).toEqual(['ev-data']);
+    expect(noStatus.missing_ids).toEqual(['ev-api']);
+  });
+
+  it('写能力步骤缺 readback / query 缺 request.status 时 api 缺失', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const noReadback = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+          }),
+        ],
+      }),
+    });
+    expect(noReadback.present_ids).toEqual(['ev-data']);
+
+    const queryMissingStatus = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'query',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+            readback: { body_preview: 'ok' },
+          }),
+        ],
+      }),
+    });
+    expect(queryMissingStatus.present_ids).toEqual(['ev-data']);
+  });
+
+  it('写能力步骤的 screenshot 证据按文件存在性判定', () => {
+    const root = tempDir('aitest-write-shot-');
+    try {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+      writeFile(root, 'run/write-shot.png', png);
+      const caseDef = writeCaseDefinition([
+        evidenceItem({ evidence_id: 'ev-shot', type: 'screenshot', step_id: 's1', expected_item_ids: ['ei-1'] }),
+      ]);
+      const gate = evaluateEvidenceGate({
+        caseDefinition: caseDef,
+        run: makeRunResult({
+          status: 'passed',
+          steps: [
+            makeStepResult({
+              id: 's1',
+              action: 'seed',
+              assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+              readback: { request: { status: 201 } },
+              evidence: [
+                {
+                  kind: 'screenshot',
+                  path: 'run/write-shot.png',
+                  captured_at: '2026-12-27T09:00:00.000Z',
+                },
+              ],
+            }),
+          ],
+        }),
+        projectDir: root,
+      });
+      expect(gate.present_ids).toEqual(['ev-shot']);
+    } finally {
+      cleanup(root);
+    }
+  });
+
+  it('dom/file 绑定写能力步骤在运行期防御性判缺失', () => {
+    const caseDef = writeCaseDefinition([
+      evidenceItem({ evidence_id: 'ev-dom', type: 'dom', step_id: 's1', expected_item_ids: ['ei-1'] }),
+      evidenceItem({ evidence_id: 'ev-file', type: 'file', step_id: 's1', expected_item_ids: ['ei-1'] }),
+    ]);
+    const gate = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+            readback: { request: { status: 201 } },
+          }),
+        ],
+      }),
+    });
+    expect(gate.result.present).toBe(0);
+    expect(gate.result.gaps).toEqual(['missing:ev-dom:dom', 'missing:ev-file:file']);
+  });
+
+  it('assert_json 步骤的 data 证据可判 present', () => {
+    const caseDef = makeCase({
+      id: 'tc-assert-json',
+      expected_items: [machineItem({ id: 'ei-1' })],
+      evidence_plan: {
+        items: [evidenceItem({ evidence_id: 'ev-data', type: 'data', step_id: 's1', expected_item_ids: ['ei-1'] })],
+      },
+      steps: [{ id: 's1', action: 'assert_json', covers: ['ei-1'] }],
+    });
+    const gate = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'passed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'assert_json',
+            assertions: [makeAssertion({ kind: 'json', actual: 'ok' })],
+            readback: { json: { ok: true } },
+          }),
+        ],
+      }),
+    });
+    expect(gate.result.present).toBe(1);
+  });
+});

@@ -942,3 +942,61 @@ describe('写用例编译器能力步骤校验边界', () => {
     }
   });
 });
+
+describe('writeCaseCompiler 写用例证据类型预检', () => {
+  it('禁止 dom/file 绑定写能力步骤，允许 data/api/screenshot/manual', () => {
+    for (const type of ['dom', 'file'] as const) {
+      const definition = baseDefinition();
+      definition.evidence_plan = {
+        items: [
+          {
+            evidence_id: 'ev-bad',
+            type,
+            step_id: 's1',
+            expected_item_ids: ['ei-1'],
+            purpose: '非法类型',
+            required: true,
+          },
+        ],
+      };
+      const result = compile(definition);
+      expect(result.ok).toBe(false);
+      expect(errorText(result)).toContain(`不允许 ${type}`);
+    }
+    const badItem = baseDefinition();
+    badItem.evidence_plan = { items: ['not-an-object'] };
+    expect(errorText(compile(badItem))).toContain('证据项必须是对象');
+
+    const badType = baseDefinition();
+    badType.evidence_plan = {
+      items: [
+        {
+          evidence_id: 'ev-bad-type',
+          type: 'unknown',
+          step_id: 's1',
+          expected_item_ids: ['ei-1'],
+          purpose: '非法类型',
+          required: true,
+        },
+      ],
+    };
+    expect(errorText(compile(badType))).toContain('证据类型不合法');
+
+    for (const type of ['data', 'api', 'screenshot', 'manual'] as const) {
+      const definition = baseDefinition();
+      definition.evidence_plan = {
+        items: [
+          {
+            evidence_id: 'ev-ok',
+            type,
+            step_id: 's1',
+            expected_item_ids: ['ei-1'],
+            purpose: '合法类型',
+            required: false,
+          },
+        ],
+      };
+      expect(compile(definition).ok).toBe(true);
+    }
+  });
+});
