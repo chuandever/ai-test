@@ -887,8 +887,8 @@ describe('写清理执行器', () => {
           short: '${run.short}',
           env: '${env.base_url}',
           project: '${project.id}',
-          handle: '${h1.id}',
-          tags: ['${h1.id}', '${run.short}'],
+          handle: '${h1.result.id}',
+          tags: ['${h1.result.id}', '${run.short}'],
         },
       },
     });
@@ -918,6 +918,45 @@ describe('写清理执行器', () => {
       handle: 7,
       tags: [7, 'run-123'],
     });
+  });
+
+  it('清理/恢复模板的句柄简写不再解析，仅支持 result 根', async () => {
+    const project = projectWith();
+    const scopedCap = cap({
+      id: 'items.scoped',
+      title: '带运行上下文清理',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: {
+        method: 'DELETE',
+        path: '/api/items/${result.id}',
+        body: { handle: '${h1.id}' },
+      },
+    });
+    const driver = new FakeWriteDriver(itemsHandler({ items: new Map([[7, { id: 7, name: '新项' }]]) }));
+    const handler = createWriteCleanupHandler({
+      ...makeContext(project, driver),
+      capabilities: loadedCapabilities(scopedCap),
+    });
+    const result = await handler.handler(
+      entry({
+        cleanup_context: {
+          capability: 'items.scoped',
+          kind: 'cleanup',
+          input: { name: '新项' },
+          result: { id: 7 },
+          handle: 'h1',
+        },
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('模板变量不存在');
+    expect(driver.requests).toEqual([]);
   });
 
   it('项目写锁被占用时拒绝发出清理请求并保留残留，释放后可重试成功', async () => {

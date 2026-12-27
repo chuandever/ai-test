@@ -274,7 +274,7 @@ describe('写计划执行', () => {
       project,
       plan([
         { id: 'seed', action: 'seed', capability: 'items.create', handle: 'item', input: { name: '记录 A' } },
-        { id: 'read', action: 'query', capability: 'items.get', input: { id: '${item.id}' }, expect: { json_path: 'name', equals: '记录 A' } },
+        { id: 'read', action: 'query', capability: 'items.get', input: { id: '${item.result.id}' }, expect: { json_path: 'name', equals: '记录 A' } },
         { id: 'cleanup', action: 'cleanup', handle: 'item' },
       ]),
       [createCap, getCap],
@@ -300,6 +300,30 @@ describe('写计划执行', () => {
       'GET /api/items/1',
     ]);
     expect(audit.events.some((event) => event.kind === 'apply' && event.decision === 'allow')).toBe(true);
+  });
+
+  it('句柄模板仅支持 ${<handle>.result.<path>}，简写运行期不再解析', async () => {
+    const items = new Map<number, MemoryItem>();
+    const driver = new FakeWriteDriver(memoryHandler({ items }));
+    const result = await run(
+      projectWith(),
+      plan([
+        { id: 'seed', action: 'seed', capability: 'items.create', handle: 'item', input: { name: '记录 A' } },
+        {
+          id: 'read',
+          action: 'query',
+          capability: 'items.get',
+          input: { id: '${item.id}' },
+          expect: { json_path: 'name', exists: true },
+        },
+        { id: 'cleanup', action: 'cleanup', handle: 'item' },
+      ]),
+      [createCap, getCap],
+      driver,
+    );
+    expect(result.status).toBe('failed');
+    expect(result.steps[1]?.error?.message ?? '').toContain('模板变量不存在');
+    expect(result.write?.cleanup.residue).toEqual([]);
   });
 
   it('写后回读不一致：失败并自动清理', async () => {

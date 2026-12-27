@@ -332,8 +332,8 @@
     },
     {
       "path": "examples/demo-app/plans/items-write.yaml",
-      "sha256": "259d78696697f92981df58201ac630ee54fe88584f2a181884a9fd6a279993bc",
-      "bytes": 1223
+      "sha256": "0aa379d4c7178951eaa3683d3c7a3b01e32a6242fa825ae0e7091934ad9cf19e",
+      "bytes": 1251
     },
     {
       "path": "examples/demo-app/plans/settings-write.yaml",

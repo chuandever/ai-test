@@ -1602,7 +1602,8 @@ export function validateCasesStatic(
             push(errors, `${stepPath}.input`, 'case_static_invalid', '能力步骤 input 必须是对象');
           }
           const rawHandle = record.handle;
-          if (!isNonEmptyString(rawHandle)) {
+          const handle = isNonEmptyString(rawHandle) ? rawHandle.trim() : undefined;
+          if (!handle) {
             push(
               errors,
               `${stepPath}.handle`,
@@ -1611,24 +1612,24 @@ export function validateCasesStatic(
             );
             return;
           }
-          if (!declaredHandles.has(rawHandle)) {
+          if (!declaredHandles.has(handle)) {
             push(
               errors,
               `${stepPath}.handle`,
               'case_static_invalid',
-              `cleanup_data 引用了未声明句柄：${rawHandle}`,
+              `cleanup_data 引用了未声明句柄：${handle}`,
             );
             return;
           }
-          if (cleanupHandles.has(rawHandle)) {
+          if (cleanupHandles.has(handle)) {
             push(
               errors,
               `${stepPath}.handle`,
               'case_static_invalid',
-              `同一句柄只允许声明一次 cleanup_data：${rawHandle}`,
+              `同一句柄只允许声明一次 cleanup_data：${handle}`,
             );
           } else {
-            cleanupHandles.add(rawHandle);
+            cleanupHandles.add(handle);
           }
           const capabilityId = isNonEmptyString(record.capability) ? record.capability.trim() : undefined;
           if (capabilityId !== undefined) {
@@ -1641,7 +1642,7 @@ export function validateCasesStatic(
                 `cleanup_data 引用了未登记或不可用的能力：${capabilityId}`,
               );
             } else {
-              const handleCap = handleCapability.get(rawHandle);
+              const handleCap = handleCapability.get(handle);
               if (handleCap !== undefined && handleCap !== capabilityId) {
                 push(
                   errors,
