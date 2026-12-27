@@ -17,7 +17,7 @@ steps:
     action: query
     capability: items.get
     input:
-      id: "${item.id}"
+      id: "${item.result.id}"
     expect:
       json_path: name
       equals: "自动造数-${run.short}"
@@ -26,13 +26,13 @@ steps:
     capability: items.update
     handle: item-update
     input:
-      id: "${item.id}"
+      id: "${item.result.id}"
       name: "自动造数-${run.short}-已更新"
   - id: read-updated
     action: query
     capability: items.get
     input:
-      id: "${item.id}"
+      id: "${item.result.id}"
     expect:
       json_path: name
       equals: "自动造数-${run.short}-已更新"
@@ -46,6 +46,6 @@ steps:
     action: query
     capability: items.get
     input:
-      id: "${item.id}"
+      id: "${item.result.id}"
     expect:
       status: 404

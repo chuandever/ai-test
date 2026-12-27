@@ -238,11 +238,7 @@ function cleanupScope(
         ? { value: entry.before, body: null }
         : undefined;
   const input = context?.input ?? {};
-  const record =
-    result && typeof result === 'object' && !Array.isArray(result)
-      ? (result as Record<string, unknown>)
-      : {};
-  const handleScope = { ...record, result, before, input };
+  const handleScope = { result, before, input };
   return {
     ...handleScope,
     ...(context?.handle ? { [context.handle]: handleScope } : {}),

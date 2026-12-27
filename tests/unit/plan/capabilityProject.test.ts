@@ -147,7 +147,10 @@ describe('plan 项目能力表合并', () => {
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
-      readback: true,
+      inputs: { name: { type: 'string', required: true } },
+      readback: { declared: true, path: '/api/items/${result.id}', json_path: 'name' },
+      cleanup: { declared: true, method: 'DELETE', path: '/api/items/${result.id}', readback: false },
+      restore: { declared: false, readback: false },
     });
     expect(entries.find((entry) => entry.capability === 'items.get')).toMatchObject({
       capability: 'items.get',
@@ -156,11 +159,16 @@ describe('plan 项目能力表合并', () => {
       effect: 'read',
       reversible: 'none',
       scope: 'data',
-      readback: true,
+      inputs: {},
+      readback: { declared: true, json_path: 'id' },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: false, readback: false },
     });
     expect(entries.find((entry) => entry.capability === 'items.broken')).toMatchObject({
       available: false,
-      readback: false,
+      inputs: {},
+      readback: { declared: false },
+      cleanup: { declared: true, method: 'DELETE', path: '/api/items/1', readback: false },
     });
     expect(entries.some((entry) => entry.capability === 'data_prepare_cleanup')).toBe(false);
 
@@ -208,7 +216,10 @@ describe('plan 项目能力表合并', () => {
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
-      readback: true,
+      inputs: { name: { type: 'string', required: true } },
+      readback: { declared: true, path: '/api/items/${result.id}', json_path: 'name' },
+      cleanup: { declared: true, method: 'DELETE', path: '/api/items/${result.id}', readback: false },
+      restore: { declared: false, readback: false },
     });
     const guidance = context.capability_guidance as {
       rule: string;
@@ -341,5 +352,90 @@ describe('planValidator 合并能力表校验', () => {
         (error) => error.code === 'plan_write_out_of_phase',
       ),
     ).toBe(true);
+  });
+});
+
+
+describe('plan 能力上下文结构化与规则注入', () => {
+  const VALID_RESTORE = `id: items.update
+title: 更新记录
+effect: write
+operation: data.update
+scope: data
+description: 记录原值并恢复
+inputs:
+  id:
+    type: string
+    required: true
+  name:
+    type: string
+    required: true
+    description: 新名称
+before:
+  path: /api/items/\${input.id}
+  json_path: name
+request:
+  method: PUT
+  path: /api/items/\${input.id}
+readback:
+  path: /api/items/\${input.id}
+  json_path: name
+  equals: "\${input.name}"
+reversible: restore
+restore:
+  method: PUT
+  path: /api/items/\${input.id}
+  readback:
+    path: /api/items/\${input.id}
+    json_path: name
+    exists: true
+`;
+
+  it('项目能力条目结构化输出 inputs/readback/cleanup/restore 摘要', () => {
+    const project = projectWith({ 'items-update.yaml': VALID_RESTORE });
+    const entries = loadProjectCapabilityEntries(project);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      capability: 'items.update',
+      available: true,
+      inputs: {
+        id: { type: 'string', required: true },
+        name: { type: 'string', required: true, description: '新名称' },
+      },
+      readback: { declared: true, path: '/api/items/${input.id}', json_path: 'name' },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: true, method: 'PUT', path: '/api/items/${input.id}', readback: true },
+    });
+  });
+
+  it('plan 上下文 capability_guidance 与 execution_guidance 承载能力步骤契约和相位规则', () => {
+    const project = projectWith({ 'items-update.yaml': VALID_RESTORE });
+    const bundle = loadExampleBundle();
+    bundle.task = { ...bundle.task, execution_mode: 'readonly_then_write' };
+    const table = buildCapabilityTable(bundle, project);
+    const context = buildPlanContext({
+      bundle,
+      model: loadExampleModel(),
+      config: defaultConfigV1(),
+      taskId: 'task-1',
+      now: NOW,
+      capabilityTable: table,
+    });
+    const guidance = context.capability_guidance as { rule: string; capability_step_rule: string };
+    for (const fragment of [
+      'status/path/request/json_path/equals/exists/contains/ui/same_as',
+      '不支持 json 数组或 assertions 数组',
+      '写能力步骤不得声明 expect',
+      '${<handle>.result.<JSON 字段路径>}',
+      'cleanup_data 只能引用已声明句柄',
+    ]) {
+      expect(guidance.rule).toContain(fragment);
+      expect(guidance.capability_step_rule).toContain(fragment);
+    }
+    expect(guidance.rule).toContain('write_sandbox 阶段仅包含 needs_write=true');
+    const exec = context.execution_guidance as { rule: string };
+    expect(exec.rule).toContain('非写阶段（readonly/api_data/visual_a11y）仅包含 needs_write=false');
+    expect(exec.rule).toContain('写能力步骤不得声明 expect');
+    expect(exec.rule).toContain('${<handle>.result.<JSON 字段路径>}');
   });
 });

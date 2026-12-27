@@ -1,13 +1,14 @@
-# aitest contract-v2 · 索引、变更清单与实现任务卡（rev 5）
+# aitest contract-v2 · 索引、变更清单与实现任务卡（rev 6）
 
 | 项 | 值 |
 |---|---|
-| 任务 | RE-1001-21（AE-1936）P2 契约与架构设计：任务级写用例编译与写阶段清理/恢复口径（Q25/Q26） |
-| 依据 | 根 AE-1877 / RE-1001 baseline-v2（D-062、D-063）+ baseline-v3（D-079，2026-12-27）；`contract-v1`（`api-contract.md` rev 7，D-012 冻结） |
-| 契约版本 | `contract-v2` rev 5（2026-12-26 G1 通过并冻结，D-066；2026-12-27 baseline-v3 / D-079 修订，见 §2.3） |
-| 源码基线 | `github.com/chuandever/ai-test` `agent/feature/ae-1921` @ `4a2831a182ed4190935e8d8f02d302f7aa2a02cf`（PR #16，D-063；合并后取根分支最新 SHA） |
+| 任务 | RE-1001-21（AE-1936）P2 契约与架构设计：任务级写用例编译与写阶段清理/恢复口径（Q25/Q26）；RE-1001-33（AE-1983）P2-6 取证缺陷口径修订（contract-v2 rev 6 / baseline-v4 待发布） |
+| 依据 | 根 AE-1877 / RE-1001 baseline-v2（D-062、D-063）+ baseline-v3（D-079，2026-12-27）+ baseline-v4 依据（D-088/D-089/D-090，2026-12-27，待拆解员发布）；`contract-v1`（`api-contract.md` rev 7，D-012 冻结） |
+| 契约版本 | `contract-v2` rev 6（2026-12-26 G1 通过并冻结，D-066；2026-12-27 rev 5 / baseline-v3 / D-079、rev 6 / D-088/D-089 修订，见 §2.3）；**不升 `contract-v3`** |
+| 源码基线 | `github.com/chuandever/ai-test` `agent/feature/ae-1921` @ `4a2831a182ed4190935e8d8f02d302f7aa2a02cf`（PR #16，D-063）；rev 6 实核基线 `agent/feature/ae-1877` @ `d3ab500f95bcaae11ca30dc832f0a6dd0bd55f1f`（PR #22，D-087） |
 | 适配卡 / 手册 | 适配卡 v2（doc `9e51696d-374a-49c5-92b5-ea2829d82e10` rev 4）；手册 `chuan-squad-knowledge/references/projects/aitest/README.md`（manifest 一致） |
-| 日期 | 2026-12-26 |
+| 文档修订 | rev 6（2026-12-27）：G1 返工 Q60–Q62 已收敛（§2.3 增返工索引；§4/§5/§7/§9.1 同步示例同步范围、兼容/回滚、非写阶段归一表述）。 |
+| 日期 | 2026-12-27 |
 | 作者 | 契约与架构设计（本角色不提交 commit/PR；归档由后续实现任务在仓库完成） |
 
 **结论先行**
@@ -19,15 +20,16 @@
 5. B1/B2/B4/B5 以最小项目写能力（create/get/update/list + 第二账号令牌能力；`rw.articles.list` 统一按 RealWorld 支持的 `tag` 过滤，create 输入携带唯一 `tags:["e2e-${run.short}"]`；create readback `article.slug exists`）+ `expect_rejection` 负向写断言（预期 4xx 不产生账本条目；意外 2xx 走正常写回读/清理）+ eval 写夹具 `write_approval` 自动确认实现；`write_success_rate` 改按**写闭环健康**口径（不要求 verdict pass；写阶段 `readback.passed` 不参与；有账本条目要求清理完成且 `pending==0`；零条目 `expect_rejection` 要求 `completed=true` 且 `post_cleanup_total>=1` 全 passed）；B2 清理顺序先 restore `article-edit` 再 delete `article`；预期 seeded `fail` + `product_defect`、clean `pass`、`false_pass=0`、`residue=0`、`write_success_rate=1`。
 6. 错误码/原因码**零新增**；Schema 20→**24**（20 个 v1 原有含 4 个修改 + 4 个新增：`cleanup-ledger`/`write-closure`/`write-plans`/`cancel-request`）；示例新增 6 个（契约示例 17→23）；旧任务/旧审批/旧账本/旧计划兼容读取，行为变更明文登记（活动执行器默认 cancel、`--resumable`、checkpoint、`write_success_rate`）。
 7. 未处置 TBD：0；已知边界：B5 只断言 API 校验响应文本（DOM 提示渲染留后续）、Q30 值级脱敏/Q31 来源锚点/Q32 登出守卫维持既有登记。
+8. **rev 6（RE-1001-33 / D-088/D-089，不升 `contract-v3`）**：① 句柄模板唯一口径 `${<handle>.result.<JSON 字段路径>}`（不支持 `${<handle>.<字段>}` 简写；能力文件模板 `${result.*}`/`${input.*}` 作用域区别写明）；② plan/design 能力上下文结构化（项目能力 `inputs`/`readback`/`cleanup`/`restore` 摘要 + 能力步骤契约与相位规则注入 `capability_guidance`/`constraints`；design 不依赖 `untrusted_materials`；`caseSchemaForDesign.input` 描述改正）；③ G4 与 `compileWriteCase` 统一校验边界（输入键/必填、只读 `expect` 单对象允许键、拒绝 `json` 数组/`assertions`/未知键不静默忽略、写步骤禁 `expect`、非法 `expect_rejection`、模板与 cleanup 引用；统一 `case_static_invalid`，不新增 ErrorCode/reason_code；重试耗尽 `BLOCKED/case_static_invalid`）；④ plan/design 相位一致性（`write_sandbox` 仅 `needs_write=true`、非写阶段仅 `needs_write=false`；`planBuilder` 确定性归一 + `planValidator` 校验；design 按 phase 取批）。`db-change.md` 无变更（保持 rev 4 / doc rev 5）。
 
 ## 1. 文档落位（工作区 doc）
 
 | 文档 | doc id | revision |
 |---|---|---|
-| `aitest contract-v2 草案 · api-contract.md（rev 4）` | `15e1b1f5-ac3c-4a5f-8040-69108f6b1feb` | 6 |
-| `aitest contract-v2 草案 · design.md（rev 4）` | `28e539c7-d731-4c64-ad1d-e48357e8290d` | 7 |
-| `aitest contract-v2 草案 · db-change.md（rev 4）` | `4e62817d-6035-4312-bd67-05c7bb6ac0ea` | 5 |
-| 本文件（索引/变更清单/任务卡 rev 4） | `6aa39c9d-7d61-403e-a1ef-2cb633b15043` | 6 |
+| `aitest contract-v2 草案 · api-contract.md（rev 4）` | `15e1b1f5-ac3c-4a5f-8040-69108f6b1feb` | 12（rev 6，含 G1 返工 Q60–Q62） |
+| `aitest contract-v2 草案 · design.md（rev 4）` | `28e539c7-d731-4c64-ad1d-e48357e8290d` | 14（rev 6，含 G1 返工 Q60–Q62） |
+| `aitest contract-v2 草案 · db-change.md（rev 4）` | `4e62817d-6035-4312-bd67-05c7bb6ac0ea` | 5（rev 4，无变更） |
+| 本文件（索引/变更清单/任务卡 rev 6） | `6aa39c9d-7d61-403e-a1ef-2cb633b15043` | 12（rev 6，含 G1 返工 Q60–Q62） |
 
 ## 2. G1 返工处理索引（Q1–Q15）
 
@@ -69,7 +71,7 @@
 | **Q24【建议】** 零条目成功的清理回读未要求非空 | 已修订 | 零条目成功要求 `readback.post_cleanup_total >= 1` 且 `post_cleanup_passed === post_cleanup_total`（skip 不计、空集合不得判成功）；api §6.10、design §15.10、P2-3/P2-5 单测点 |
 | **Q25【建议】** 收尾文档同步 | 已修订 | README §2 Q5 历史行标注由 Q19 写闭环健康口径取代；README §9 标题更新为 rev 4；api §6.5 与 design §15.8 明确**所有取消路径（idle/活动执行器）均写 `task.json.cancellation`**（idle `requested_at=resolved_at=调用时刻`，`mode=cancel|resumable`，`outcome=cancelled|resumable_stop|residue`）；无取消不出现该字段 |
 
-## 2.3 冻结后修订索引（rev 5 / baseline-v3，2026-12-27，D-079）
+## 2.3 冻结后修订索引（rev 5 / baseline-v3，D-079；rev 6 / baseline-v4 待发布，D-088/D-089/D-090）
 
 | 修订 | 位置 | 内容 |
 |---|---|---|
@@ -78,6 +80,20 @@
 | Q7（AE-1974 评审，D-072 范围确认） | `api-contract.md` §6.10、`design.md` §8.2 | 多 repeat 下 `acceptance_criteria_coverage`、`test_point_coverage`、`expected_source_coverage`、`evidence_completeness` 按每轮分别判定取最差轮，不跨轮求和；其余计数/比率指标沿用原聚合口径 |
 | Q3/Q4（验证底座对齐，不改契约语义） | 验证底座 `B4-delete-still-visible` / `B5-validation-hint-missing` 补丁 | B4 改为「DELETE 204、详情 GET 404、列表仍展示（含 articlesCount）」；B5 改为「4xx 但响应体不含 `title` 提示文本」；由拆解员另立底座对齐小单处理（见台账 D-080） |
 | Q5（Q45/Q48/Q49） | 另立独立小单（stage 8，依赖 P2-5 完成） | 后端研发工程师承接 Q45 工具构建 SHA 绑定、Q48 校验边界（含登录自包含误拦）、Q49 汇总项；不并入 P2-5 本单（见台账 D-081） |
+
+**rev 6 / baseline-v4 修订索引（RE-1001-33，D-088/D-089/D-090，2026-12-27；baseline-v4 待 G1 通过后由拆解员发布）**
+
+| 裁决 / 修订 | 位置 | 内容 |
+|---|---|---|
+| **D-088（G2 与夹具口径，采用选项 a）** | 夹具材料 `work/eval-suites/rw-a2-write/requirements/rw-a2-write.md`（由 RE-1001-34 补齐） | 补「页面与导航」「字段」段（对齐 RealWorld clean 底座/F2 文档）使真实 Brain understand 产出非空 `pages`/`fields`/`nav_graph` 通过 G2；**不放宽 G2 ModelGate 必需段要求、不改契约语义、不改验证底座**；不实现任务流水线运行时只读探索 |
+| **D-089-1 句柄模板唯一口径** | `api-contract.md` §5.4.3；`design.md` §15.4/§15.5 item 4/§15.10；本 README §3 C10 | 唯一合法句柄字段模板 `${<handle>.result.<JSON 字段路径>}`（例 `${article.result.article.slug}`、`${article.result.article.id}`）；句柄上下文根暴露 `result`（写能力响应 JSON）、`input`、`before`（如有）；不支持 `${<handle>.<字段>}` 简写（`${article.slug}`、`${aw_created.slug}` 非法）；其余允许变量 `${run.id}`/`${run.short}`/`${env.id}`/`${env.base_url}`/`${project.id}`/`${project.name}` 不变；用例 `input`/`idempotency_key`/`expect` 禁 `${secret:...}`；能力文件模板顶层作用域 `result`/`input`/`before`（如 `${result.article.slug}`/`${input.tag}`）与用例句柄模板区分写明 |
+| **D-089-2 plan/design 能力上下文** | `api-contract.md` §4.4.2/§4.4.3/§5.4.1；`design.md` §15.5 item 1–3；本 README §3 C11 | `capability_table` 项目能力结构化提供 `capability`/`available`/`summary`/`effect`/`reversible`/`scope`/`inputs`（字段名/类型/必填/默认/说明）/`readback` 摘要（declared/path/status/json_path）/`cleanup`·`restore` 摘要（declared/method/path/readback），全部从项目 `capabilities/*.yaml` 派生、内核不硬编码项目名/字段名/路径；能力步骤契约（只读 `expect` 单对象 + 允许键 `status`/`path`/`request`/`json_path`/`equals`/`exists`/`contains`/`ui`/`same_as`、不支持 `json` 数组/`assertions`；写步骤禁 `expect`；`input` 键白名单与必填；模板规范写法；`cleanup_data` 已声明句柄与恢复类先于删除类）同步注入 plan/design `capability_guidance`/`constraints`；design 不依赖 `untrusted_materials`（0 项仍可生成合法写用例）；`caseSchemaForDesign.input` 描述改为 `${<handle>.result.<path>}`；不改变 §4.4.2/§4.4.3 既有必填字段与不变量 |
+| **D-089-3 G4/编译校验边界** | `api-contract.md` §5.4.3；`design.md` §5.1 G4/§15.5 item 4；本 README §3 C12 | G4 CaseStaticGate 对写用例（含只读能力回读步骤，含 `cleanup.steps[]`）校验：`input` 键 ⊆ 能力 `inputs` 且必填输入齐全；只读 `expect` 单对象且允许键集合，`json` 数组/`assertions`/未知键一律 `case_static_invalid`（**不得静默忽略**）；写步骤禁 `expect`；`expect_rejection` 仅写步骤且 `status` 400–499 非空数组、`body_contains` 非空字符串；模板仅引用已声明句柄（含 `expect_rejection` 条件句柄）与允许变量，句柄写法符合唯一口径；`cleanup_data` 引用已声明句柄、同句柄重复 cleanup 拒绝；G4 失败按既有重试语义重试，重试耗尽 `BLOCKED/case_static_invalid`（**不新增 ErrorCode/reason_code**）；错误条目含 `path`/`code`/`message`；`compileWriteCase` 预检同口径且失败不打开写驱动/不发写请求；运行期模板错误仅兜底；收紧仅限能力步骤/写用例，不改其他 v1 用例 `additionalProperties` 默认语义 |
+| **D-089-4 plan/design 相位一致性** | `api-contract.md` §4.4.2/§4.4.3；`design.md` §4.3/§5.1 G3/§15.5 item 2–4；本 README §3 C13 | 不变量：`write_sandbox` 仅含 `needs_write=true` 测试点；非写阶段仅含 `needs_write=false` 测试点；`needs_write=true` 仅在 `execution_mode` 允许写时规划。`planBuilder.normalizeStrategyPhases` 确定性归一（`needs_write=false` 误入 `write_sandbox` → 移入 `readonly`；`needs_write=true` 位于任一非写阶段（`readonly`/`api_data`/`visual_a11y`）且允许写 → 移入 `write_sandbox`；不允许写却出现 `needs_write=true` → 既有写阶段限制校验错误 `plan_write_out_of_phase` 供 Brain 重试）；`planValidator` 校验归一后不变量；design 写批次 `selected_test_points` 仅 `needs_write=true`、非写批次（`readonly`/`api_data`/`visual_a11y`）仅 `needs_write=false`，`coverage_map` 必须覆盖选中测试点 |
+| **D-089-5 版本与变更记录** | `api-contract.md` §0.3/§11；`design.md` 头部/§15.17；本 README §2.3/§3/§9 | 不升 `contract-v3`（属 rev 6 口径澄清/上下文加法与校验边界收紧，不改 v1/v2 既有字段语义；依据 D-088/D-089）；`db-change.md` 无变更保持 rev 4（doc rev 5）；契约归档 `docs/contracts/contract-v2/` rev 6 同步、仓库 `examples/write-case.example.yaml` 旧句柄简写改写与 `tests/contract/contract-archive.test.ts` 冻结 SHA 更新由 RE-1001-34 完成 |
+| **实现差异（实核 @d3ab500f，需 RE-1001-34 收敛）** | `design.md` §15.2（rev 6 代码事实）/§15.13 | 现有实现 `writeCaseCompiler.validateTemplates` 接受 `${<handle>.<路径>}` 任意根（含 `${article.slug}` 简写）、`applyRunner.handleScope` 展开响应体顶层字段；G4 未校验输入键/`expect` 键/模板；项目能力表无结构化 inputs/readback/cleanup/restore 摘要；plan/design 相位未按 `needs_write` 归一/分批。rev 6 按 D-089 收紧，差异由 RE-1001-34 修复；相位越界复用既有 `plan_write_out_of_phase`（替代裁决文字中的泛称 `plan_incomplete`/`plan_invalid_ref`，不新增码）；G4 重试耗尽走 `BLOCKED/case_static_invalid`，Brain 调用自身重试耗尽沿用 `brain_invalid_after_retries` |
+| **G1 返工 Q60–Q62（RE-1001-33）** | `design.md` §15.4/§15.12/§15.14/§15.5；`api-contract.md` §4.4.2/§9；本 README §4/§5/§7/§9.1 | Q60：仓库 `examples/write-case.example.yaml` 旧句柄简写 `${article.slug}`（:111/:121/:129）改写、`docs/contracts/contract-v2/` MANIFEST 与 `tests/contract/contract-archive.test.ts` 冻结 SHA 更新明确归 RE-1001-34（文档不再声称「无示例变更」或「与当前仓库示例对齐」）；Q61：`api-contract.md` §9 与 `design.md` §15.12 补 rev 6 校验收紧兼容/回滚行；Q62：相位归一明确覆盖任一非写阶段（`readonly`/`api_data`/`visual_a11y`） |
+| **影响任务** | — | **RE-1001-34（AE-1984，后端修复）**：按 rev 6 实现缺陷修复 1–4 + 契约归档 rev 6 同步（含 `examples/write-case.example.yaml` 改写与 `contract-archive.test.ts` 冻结 SHA 更新）+ 夹具材料补 G2（D-088）；**AE-1975（P2-6）**：修复合并后按 baseline-v4 / rev 6 重跑取证；**AE-1976（P2-7 文档）**：按 rev 6 新口径同步文档；**AE-1982（P2-5c Q55–Q57）**：本次证据未命中相关边界，保持 backlog 不并入 |
 
 ## 3. contract-v2 变更记录（相对 contract-v1 rev 7）
 
@@ -92,6 +108,12 @@
 | C7 | `aitest/cleanup-ledger@1`（含 `cleanup.readback`）、`aitest/write-closure@1`（精确计数/`readback` 聚合/`cases[].status/completed`）、`aitest/write-plans@1`、`aitest/cancel-request@1` 四个 Schema 与 DTO 表（Schema 24） | api §5.9；design §15.8/§15.9；db §9.1/§9.3；README §5 | P2-1、P2-3、P2-4、P2-6 |
 | C8 | eval 写夹具：`execution_mode`/`execution`/`write_approval`、生产写依赖注入、`write_success_rate` 写闭环健康口径、B1/B2/B4/B5 方案（tag 过滤无句柄回读、`cleanup.readback`、B2 restore 先于 delete、create readback `article.slug exists`） | api §6.10/§5.8；design §15.10 | P2-5 |
 | C9 | 兼容矩阵、示例/Schema 清单（示例 6 新 1 改）、错误码零新增声明、版本常量 `contract-v2`、行为变更登记（默认取消残留阻塞、活动执行器协作取消、checkpoint、`write_success_rate` 写闭环健康口径） | api §0.3/§8/§9/§10/§11.2；db §9.4；design §15.12 | P2-1、P2-7 |
+| C10（rev 6） | 句柄模板唯一口径 `${<handle>.result.<JSON 字段路径>}`；句柄上下文根暴露 `result`/`input`/`before`；不支持 `${<handle>.<字段>}` 简写；允许变量与禁 `${secret:...}` 不变；能力文件模板作用域 `${result...}`/`${input...}` 区别写明；§15.4/§15.10 旧示例修正；仓库 `examples/write-case.example.yaml` 旧简写随 RE-1001-34 改写并同步归档 | api §5.4.3；design §15.4/§15.5/§15.10 | RE-1001-34、AE-1975、AE-1976 |
+| C11（rev 6） | plan/design 能力上下文：`capability_table` 项目能力结构化（capability/available/summary/effect/reversible/scope/inputs/readback/cleanup/restore，全部从项目 capabilities/*.yaml 派生，内核不硬编码项目词）；能力步骤契约与相位规则同步注入 `capability_guidance`/`constraints`；design 不依赖 `untrusted_materials`；`caseSchemaForDesign.input` 描述改 `${<handle>.result.<path>}`；不改变既有必填字段与不变量 | api §4.4.2/§4.4.3/§5.4.1；design §15.5 item 1–3 | RE-1001-34、AE-1975、AE-1976 |
+| C12（rev 6） | G4/编译校验边界：能力输入键与必填；只读 `expect` 单对象与允许键（拒绝 `json` 数组/`assertions`/未知键，不静默忽略）；写步骤禁 `expect`；`expect_rejection` 形态；模板已声明句柄与唯一写法；`cleanup_data` 引用与重复；统一 `case_static_invalid`、不新增错误码；G4 重试耗尽 `BLOCKED/case_static_invalid`；`compileWriteCase` 预检同口径且不发写请求；仅限能力步骤/写用例 | api §5.4.3；design §5.1 G4/§15.5 item 4 | RE-1001-34、AE-1975、AE-1976 |
+| C13（rev 6） | plan/design 相位一致性：`write_sandbox` 仅 `needs_write=true`、非写阶段仅 `needs_write=false`、`needs_write=true` 仅在允许写时规划；`planBuilder` 确定性归一 + `planValidator` 不变量；design 按 phase/`needs_write` 取批且 `coverage_map` 覆盖选中 | api §4.4.2/§4.4.3；design §4.3/§5.1 G3/§15.5 item 2–4 | RE-1001-34、AE-1975、AE-1976 |
+
+> **版本说明（rev 6）**：`contract-v2` rev 6 属口径澄清、能力上下文加法与校验边界收紧，不改变 v1/v2 既有字段语义，**不升 `contract-v3`**（依据 D-088/D-089）；不新增 ErrorCode/reason_code；无 Schema 变更（`capability_table`/phase 规则为 Brain 上下文与校验口径，不改存储 DTO）；`examples/write-case.example.yaml` 的旧句柄简写随 RE-1001-34 改写为 `${<handle>.result.<path>}` 并同步归档 MANIFEST 与冻结 SHA；`db-change.md` 无变更保持 rev 4（doc `4e62817d-6035-4312-bd67-05c7bb6ac0ea` rev 5）。兼容/回滚见 api §9 与 design §15.12 的 rev 6 行。
 
 ## 4. 四类冻结面自检（contract-v2 增量）
 
@@ -102,7 +124,11 @@
 | 错误码 | **零新增** ErrorCode / reason_code；新增场景映射表（含 `blocked:tool`、步骤级 error code 不入 registry） | api §8 注；design §15.11 |
 | 鉴权 | 写授权四点、写审批、`capability_hashes`、`environment` 解析（legacy 豁免）、凭据只走能力模板 `${secret:env|file:...}`、用例输入/`idempotency_key`/`expect` 禁 secret 引用 | api §3/§6.4/§5.4.3；design §15.6/§15.7 |
 
+> **rev 6 自检**：端点无新增/变更；DTO 无存储字段变更（新增 `capability_table` 项目能力结构化条目与 `capability_guidance` 规则属 Brain 上下文，`case_schema.input` 描述修正）；错误码零新增（新增校验统一 `case_static_invalid`，相位越界复用 `plan_write_out_of_phase`）；鉴权/凭据规则不变（句柄模板唯一写法与禁 secret 重申）。**兼容/回滚**：旧写用例含 `${<handle>.<字段>}` 简写或 `expect` 的 `json` 数组/`assertions`/未知键时，rev 6 后 G4/编译统一报 `case_static_invalid` 需改写；只读 v1 用例与 `case_hash` 不变；无 Schema/数据迁移；回滚为代码与文档同退（P2 未发布，影响面仅 `work/` 评估夹具与历史/临时任务）。
+
 ## 5. Schema / 示例变更清单
+
+> **rev 6 说明**：Schema 不变（24 个）；契约示例数量不变（23 个），但 `examples/write-case.example.yaml` 仍为旧句柄简写 `${article.slug}`（:111/:121/:129），随 RE-1001-34 改写为 `${<handle>.result.<path>}` 并同步 `docs/contracts/contract-v2/` MANIFEST 与 `tests/contract/contract-archive.test.ts` 冻结 SHA（G1 Q60）。
 
 **Schema（`schemas/v1/`，唯一源；20 个 v1 原有含 4 修改 + 4 新增 = 24；冻结后由 P2-1 实现并更新 MANIFEST）**
 
@@ -153,6 +179,7 @@
 | **P2-4 生产注入 `writePlanFor`、写审批增强、取消/恢复协议与 write-closure** | `src/execute/writePlanRuntime.ts`（新）、`src/orchestrator/cancelRequest.ts`（新）、`src/commands/writeExecutionDeps.ts`（新）、`taskCmds.ts`（共享组装 + `--resumable`）、`engine.ts`（执行阶段开始写 `last_safe_state=EXECUTING`、取消四组合/`CANCEL_REQUESTED`+退出码、协作清理阶段、partial RunResult、`--all` 能力并集、legacy 审批环境规则、resume 复核、`write-closure` 含 `readback`/`completed`、`task.json.cleanup/cancellation`）、`approvals.ts`、`orchestrator/index.ts`/types | P2-3 | 单测：生产工厂（Fake session）、会话 dispose、写锁顺序、环境匹配、`capability_hashes` 不匹配、旧审批 legacy 跳过环境/哈希、resume 复核、`--resumable` 前置（无写用例/未执行/终态拒绝）与两路径、默认 cancel 无活动执行器=`CANCELLED`（residue==0）/`BLOCKED`+`blocked_irreversible`（residue>0）、活动执行器=`CANCEL_REQUESTED`→`CANCELLED` 或 `BLOCKED`、首用例前取消仍生成 closure 且 resume 成功、`write-closure` 计数公式/`cases[].completed`、`task.json.cleanup` 与 `cleanup_summary` 同形（含 `pending`/`readback`）、残留阻塞；既有 cancel/resume 测试全绿；增量覆盖 ≥90% | 1.5–2 天 | **L2**：编排状态/审批/并发/清理安全关键 | Node；fake session |
 | **P2-5 eval 写夹具与 B1/B2/B4/B5 夹具/证据** | `src/eval/{runner,fixtures,collect}.ts`、`src/commands/evalCmds.ts`（`write_approval` 自动确认 `--all` 并集+resume、`computeWriteMetrics` 写闭环健康口径）、`work/eval-suites/rw-a2-write/`（4 变体 clean/seeded + suite）、`work/projects/realworld/capabilities/`（含 `cleanup.readback`、`rw.articles.list` tag 查询、create readback `article.slug exists`；非仓库）、评估报告 | P2-4 | 单测：写夹具确认/缺 `write_approval` 不假通过/`write_success_rate` 写闭环健康口径（零条目、意外 2xx 写回读、seeded 4xx 无提示、B5 缺 title）/指标门禁；真实报告 B1/B2/B4/B5：clean pass、seeded fail+product_defect、false_pass=0、residue=0、write_success_rate=1、证据 ≥0.95 | 1–1.5 天 + 真实跑数小时 | **L2**：跨评估入口/夹具/真实环境 + 判定力 | Node + RealWorld 本地底座 + Brain 端点 + 第二账号令牌 env；pids 红线 |
 | **P2-6 真实联调取证：A1 写闭环五件套 + D-057 cancel/resume** | 少量修复 + RealWorld clean 任务流水线运行（含写闭环功能点）+ `task cancel --resumable` 中途取消（含首个写用例执行中场景）+ `task resume`；`work/` 证据归档 | P2-4（可与 P2-5 并行） | A1 写闭环判据（design §15.9）+ D-057 判据（design §15.8）全部满足：`COMPLETED`、`residue=0`、`attempted==ok`、`readback.post_cleanup_total>=1` 且全 passed、`write-closure` 完整（含 `completed=false/true`）、写用例 verdict pass、证据门禁 pass | 0.5–1 天 | **L2**：真实端到端 + 证据门禁 + 写安全 | Node + RealWorld + Brain；pids ≤2 重型并发 |
+| **RE-1001-34（AE-1984）P2-6 取证缺陷修复与 rev 6 对齐** | 按 rev 6 实现缺陷修复 1–4：`src/plan/{capability,planBuilder,planValidator}.ts`（结构化能力条目/相位归一/不变量）、`src/design/{designPipeline,staticValidate}.ts`（能力上下文、`caseSchemaForDesign.input` 描述、G4 同口径、按 phase/needs_write 分批）、`src/execute/writeCaseCompiler.ts`、`src/core/{template,applyRunner}.ts`（句柄模板唯一写法与校验）、`work/eval-suites/rw-a2-write/requirements/rw-a2-write.md`（补 G2 必需段，D-088）、`examples/write-case.example.yaml`（旧句柄简写改写为 `${<handle>.result.<path>}`）、`docs/contracts/contract-v2/` + `MANIFEST.json`（rev 6 归档同步）、`tests/contract/contract-archive.test.ts`（`FROZEN_V2_DOC_SHAS` 冻结 SHA 随 rev 6 归档更新） | RE-1001-33（G1 通过 + baseline-v4 发布） | 单测覆盖 rev 6 全部新增校验/归一分支；`test:contract`/`check:generic` 通过；既有单测不回归；增量覆盖 ≥90%；AE-1975 按 rev 6 重跑取证 | 1–1.5 天 | **L2**：跨 plan/design/execute + 契约归档 | Node；无浏览器 |
 | **P2-7 文档/收口支持（可并入 P2-1）** | `docs/`、README/CHANGELOG、契约索引/版本锚回填、db-change 归档同步 | P2-1..P2-6 | 文档与代码/契约一致；`test:contract`/`check:generic` 通过 | 0.25–0.5 天 | **L1**（如仅文档/配置；若含契约测试调整按 L2 并入 P2-1） | Node |
 
 > 路由建议：G1 复审通过后先并行 P2-1、P2-2；P2-2 完成后 P2-3；P2-3 完成后 P2-4（P2-5 单测可与 P2-4 并行准备）；P2-4 后 P2-5/P2-6；最后收口。单需求在途 ≤4。所有任务单仓库 `aitest`，分支基于根分支 `agent/feature/ae-1877`，子任务 PR 目标根分支；增量覆盖率 ≥90%（对比根分支）；不删/跳过既有 UT；注释按规范自检。
@@ -175,4 +202,14 @@
 - [x] 兼容与回滚有结论（design §15.12、db-change §9.4、api §9）；行为变更（默认取消残留阻塞、活动执行器协作取消、`--resumable`、checkpoint、`write_success_rate` 写闭环健康口径含 pending=0/非空回读）明文登记。
 - [x] D-057 与 A1 写闭环取证格式（含 `readback` 聚合、`completed`、未登记句柄 skip）、B1/B2/B4/B5 评估方案（tag 过滤无句柄回读、`cleanup.readback`、B2 restore 先于 delete）、实现任务卡、S4 缺口归属齐全。
 - [x] 已知边界显式登记（B5 UI 渲染、Q30/Q31/Q32、eval reset/第二账号令牌），未写成已确认。
-- [ ] G1 代码评审员复审通过（待复审）→ 拆解员发布 contract-v2 并归档 `docs/contracts/contract-v2/` → 派实现任务。
+- [x] G1 代码评审员复审通过（contract-v2 rev 5 及以前）→ 拆解员发布 contract-v2 并归档 `docs/contracts/contract-v2/` → 派实现任务。
+
+### 9.1 rev 6 自检（RE-1001-33 / D-088/D-089）
+
+- [x] 裁决 1–4 全部落文档：句柄模板唯一口径与示例修正（C10）；plan/design 结构化能力上下文与能力步骤契约注入（C11）；G4/编译统一校验边界（C12）；plan/design 相位一致性（C13）。
+- [x] 示例与正文一致：`design.md` §15.4/§15.10 已无 `${article.slug}`/`${article.id}` 写法（统一 `${<handle>.result.<path>}`）；能力文件模板 `${result.*}`/`${input.*}` 作用域区别写明。
+- [x] 无未处置 TBD；不新增 ErrorCode/reason_code；不升 `contract-v3`；`db-change.md` 无变更保持 rev 4。
+- [x] 实现差异已实核并登记（`design.md` §15.2/§15.13、README §2.3）：现有 @d3ab500f 接受 `${article.slug}` 简写、G4 未校验输入/`expect` 键/模板、能力表无结构化摘要、相位未归一/分批；由 RE-1001-34 收敛。
+- [x] 影响任务写入 §2.3：RE-1001-34（AE-1984）、AE-1975 重跑、AE-1976 文档同步、AE-1982 保持 backlog 不并入。
+- [x] G1 返工 Q60–Q62 收敛：Q60 仓库 `examples/write-case.example.yaml` 改写与 `contract-archive.test.ts` 冻结 SHA 同步归 RE-1001-34，design §15.4 不再声称与当前仓库示例对齐、README §5 不再写「无示例变更」；Q61 api §9 / design §15.12 / 上节 §4 增 rev 6 校验收紧兼容/回滚行；Q62 相位归一明确覆盖任一非写阶段（`readonly`/`api_data`/`visual_a11y`）。
+- [ ] 代码评审员 G1 独立复审 pass → 拆解员核对并发布 baseline-v4 → 放行 RE-1001-34。

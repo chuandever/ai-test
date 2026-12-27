@@ -159,12 +159,28 @@ describe('design/designPipeline batches', () => {
     expect(batches).toEqual([
       { phase: 'readonly', testPointIds: ['tp-1', 'tp-2', 'tp-3', 'tp-4', 'tp-5'] },
       { phase: 'readonly', testPointIds: ['tp-6', 'tp-7', 'tp-8'] },
-      { phase: 'write_sandbox', testPointIds: ['tp-9', 'tp-10'] },
+      { phase: 'readonly', testPointIds: ['tp-9'] },
+      { phase: 'readonly', testPointIds: ['tp-10'] },
       { phase: 'write_sandbox', testPointIds: ['tp-11'] },
       { phase: 'write_sandbox', testPointIds: ['tp-12'] },
     ]);
     expect(planDesignBatches({ ...plan, test_points: [] })).toEqual([]);
     expect(planDesignBatches(plan, 0).every((batch) => batch.testPointIds.length === 1)).toBe(true);
+  });
+
+  it('批次按 needs_write 过滤：写批次仅 needs_write=true，非写批次仅 needs_write=false', () => {
+    const plan = singlePointPlan(3);
+    plan.test_points[0]!.needs_write = true;
+    plan.test_points[1]!.needs_write = true;
+    plan.strategy.phases = [
+      { phase: 'write_sandbox', test_point_ids: ['tp-1', 'tp-3'] },
+      { phase: 'readonly', test_point_ids: ['tp-2', 'tp-3'] },
+    ];
+    expect(planDesignBatches(plan)).toEqual([
+      { phase: 'write_sandbox', testPointIds: ['tp-1'] },
+      { phase: 'readonly', testPointIds: ['tp-3'] },
+      { phase: 'write_sandbox', testPointIds: ['tp-2'] },
+    ]);
   });
 
   it('设计输出 schema 绑定用例、覆盖映射、问题与缺口定义', () => {
@@ -183,6 +199,11 @@ describe('design/designPipeline batches', () => {
     expect(step.properties.action.description).toContain('英文动作名');
     expect(step.properties.value_ref).toBeDefined();
     expect(step.properties.covers).toBeDefined();
+    const stepProps = step.properties as unknown as Record<string, { description?: string }>;
+    expect(stepProps.input.description).toContain('${<handle>.result.<JSON 字段路径>}');
+    expect(stepProps.input.description).not.toContain('${handle.path}');
+    expect(stepProps.expect.description).toContain('status/path/request/json_path/equals/exists/contains/ui/same_as');
+    expect(stepProps.expect.description).toContain('写能力步骤禁止声明 expect');
   });
 });
 
@@ -208,7 +229,7 @@ describe('design/runDesign', () => {
     expect(result.questions).toEqual([]);
     expect(result.gaps).toEqual([]);
     expect(requests).toHaveLength(1);
-    expect((requests[0]?.context.constraints as Record<string, unknown>)).toEqual({
+    expect((requests[0]?.context.constraints as Record<string, unknown>)).toMatchObject({
       phase: 'readonly',
       read_only: true,
       write_allowed: false,
@@ -287,7 +308,10 @@ describe('design/runDesign', () => {
                 effect: 'write',
                 reversible: 'cleanup',
                 scope: 'data',
-                readback: true,
+                inputs: { name: { type: 'string', required: true } },
+                readback: { declared: true },
+                cleanup: { declared: true, readback: false },
+                restore: { declared: false, readback: false },
               },
             ],
             names: ['mock.create'],
@@ -297,16 +321,18 @@ describe('design/runDesign', () => {
     );
     expect(result.attempts).toBe(2);
     expect(result.cases).toHaveLength(3);
-    expect(requests[0]?.context.constraints).toEqual({
+    expect(requests[0]?.context.constraints).toMatchObject({
       phase: 'write_sandbox',
       read_only: false,
       write_allowed: true,
     });
-    expect(requests[1]?.context.constraints).toEqual({
+    expect((requests[0]?.context.constraints as { rule: string }).rule).toContain('needs_write=true');
+    expect(requests[1]?.context.constraints).toMatchObject({
       phase: 'readonly',
       read_only: true,
       write_allowed: false,
     });
+    expect((requests[1]?.context.constraints as { rule: string }).rule).toContain('needs_write=false');
   });
 
   it('批次数量超过 Brain 调用上限时以预算错误拒绝', async () => {
@@ -350,7 +376,7 @@ describe('design/runDesign', () => {
     void valid;
   });
 
-  it('重试耗尽后以 brain_invalid_after_retries 阻塞', async () => {
+  it('G4 校验重试耗尽后以 case_static_invalid 阻塞', async () => {
     const adapter = new MockBrainAdapter({
       sleep: async () => {},
       handler: (request) => {
@@ -365,7 +391,7 @@ describe('design/runDesign', () => {
     ).catch((err) => err);
     expect(error).toBeInstanceOf(V1Error);
     expect((error as V1Error).code).toBe('BLOCKED');
-    expect((error as V1Error).reasonCode).toBe('brain_invalid_after_retries');
+    expect((error as V1Error).reasonCode).toBe('case_static_invalid');
     expect((error as V1Error).details?.stage).toBe('design');
     expect((error as V1Error).details?.batch).toEqual(['tp-1']);
   });
@@ -958,6 +984,14 @@ cleanup:
             effect: 'write',
             reversible: 'cleanup',
             scope: 'data',
+            inputs: { name: { type: 'string', required: true } },
+            readback: {
+              declared: true,
+              path: '/api/items/${result.id}',
+              json_path: 'name',
+            },
+            cleanup: { declared: true, method: 'DELETE', path: '/api/items/${result.id}', readback: false },
+            restore: { declared: false, readback: false },
           }),
         ]),
       );
@@ -971,7 +1005,7 @@ cleanup:
         'cleanup_data',
         'seed_data',
       ]);
-      expect(context.constraints).toEqual({
+      expect(context.constraints).toMatchObject({
         phase: 'write_sandbox',
         read_only: false,
         write_allowed: true,
@@ -983,6 +1017,20 @@ cleanup:
       expect(guidance.unavailable_capabilities).not.toContain('data_prepare_cleanup');
       expect(guidance.rule).toContain('write_sandbox');
       expect(guidance.rule).toContain('seed_data');
+      expect(guidance.rule).toContain('status/path/request/json_path/equals/exists/contains/ui/same_as');
+      expect(guidance.rule).toContain('${<handle>.result.<JSON 字段路径>}');
+      expect(guidance.rule).toContain('写能力步骤不得声明 expect');
+      const constraintRule = (context.constraints as { rule: string }).rule;
+      expect(constraintRule).toContain('needs_write=true');
+      expect(constraintRule).toContain('coverage_map');
+      expect(constraintRule).toContain('${<handle>.result.<JSON 字段路径>}');
+      const caseStepProps = (
+        context.case_schema as {
+          $defs: { step: { properties: { input: { description: string }; expect: { description: string } } } };
+        }
+      ).$defs.step.properties;
+      expect(caseStepProps.input.description).toContain('${<handle>.result.<JSON 字段路径>}');
+      expect(caseStepProps.expect.description).toContain('json_path');
       const caseSchema = context.case_schema as {
         $defs: { step: { properties: { action: { enum?: string[] } } } };
       };
@@ -1019,5 +1067,8 @@ cleanup:
     expect(guidance.unavailable_capabilities).not.toContain('data_prepare_cleanup');
     expect(guidance.unavailable_capabilities).toContain('complex_interaction');
     expect(guidance.rule).toContain('requires 只接受内置 6 项用例能力');
+    expect(guidance.rule).toContain('${<handle>.result.<JSON 字段路径>}');
+    expect(guidance.rule).toContain('needs_write=false');
+    expect((context.constraints as { rule: string }).rule).toContain('needs_write=false');
   });
 });

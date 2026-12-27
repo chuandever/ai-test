@@ -293,6 +293,13 @@ export function validateTestPlan(
         });
       }
     }
+    if (point.needs_write !== true && writePointIds.has(pointId) && !excludedPoint) {
+      errors.push({
+        path: `${base}.needs_write`,
+        code: 'plan_write_out_of_phase',
+        message: `只读测试点只能出现在非写阶段：${pointId}`,
+      });
+    }
 
     if (excludedPoint && phasePointIds.has(pointId)) {
       errors.push({

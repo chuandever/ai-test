@@ -1,7 +1,11 @@
 import { capabilityProblems, loadCapabilities } from '../core/capability.js';
-import { parseCheckSpec } from '../core/checkSpec.js';
+import {
+  validateCapabilityStepExpect,
+  validateCapabilityStepInput,
+  validateCapabilityStepTemplates,
+  type CapabilityStepRuleIssue,
+} from '../core/capabilityStepRules.js';
 import { sha256File } from '../core/fsx.js';
-import { containsSecretReference } from '../core/template.js';
 import type {
   CapabilityCheckSpec,
   CapabilityLoadResult,
@@ -107,12 +111,6 @@ export interface CompileWriteCaseInput {
 
 const HANDLE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_HANDLES = new Set(['input', 'result', 'before', 'run', 'env', 'project']);
-const TEMPLATE_PATTERN = /\$\{([^}]+)\}/g;
-const ALLOWED_SCOPE_FIELDS: Record<string, ReadonlySet<string>> = {
-  run: new Set(['id', 'short']),
-  env: new Set(['id', 'base_url']),
-  project: new Set(['id', 'name']),
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -132,27 +130,10 @@ function pushError(
   errors.push({ path, code, message, ...(capability ? { capability } : {}) });
 }
 
-function templateExpressions(value: unknown, out: string[] = []): string[] {
-  if (typeof value === 'string') {
-    for (const match of value.matchAll(TEMPLATE_PATTERN)) {
-      if (match[1]) {
-        out.push(match[1].trim());
-      }
-    }
-    return out;
+function pushRuleIssues(errors: WriteCaseCompileError[], issues: CapabilityStepRuleIssue[]): void {
+  for (const issue of issues) {
+    errors.push({ path: issue.path, code: issue.code, message: issue.message });
   }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      templateExpressions(item, out);
-    }
-    return out;
-  }
-  if (isRecord(value)) {
-    for (const item of Object.values(value)) {
-      templateExpressions(item, out);
-    }
-  }
-  return out;
 }
 
 function validateTemplates(
@@ -161,33 +142,7 @@ function validateTemplates(
   allowedHandles: ReadonlySet<string>,
   errors: WriteCaseCompileError[],
 ): void {
-  if (containsSecretReference(value)) {
-    pushError(errors, path, 'case_static_invalid', '步骤 input/expect/idempotency_key 不得包含 ${secret:...} 凭据引用');
-    return;
-  }
-  for (const expression of templateExpressions(value)) {
-    const segments = expression.split('.');
-    const root = segments[0]?.trim() ?? '';
-    const fieldPath = segments.slice(1).join('.');
-    if (Object.hasOwn(ALLOWED_SCOPE_FIELDS, root)) {
-      if (!ALLOWED_SCOPE_FIELDS[root]?.has(fieldPath)) {
-        pushError(
-          errors,
-          path,
-          'case_static_invalid',
-          `模板变量不在允许字段内：\${${expression}}`,
-        );
-      }
-      continue;
-    }
-    if (allowedHandles.has(root)) {
-      if (!fieldPath) {
-        pushError(errors, path, 'case_static_invalid', `句柄模板必须包含字段路径：\${${expression}}`);
-      }
-      continue;
-    }
-    pushError(errors, path, 'case_static_invalid', `模板变量引用了未声明句柄或未知作用域：\${${expression}}`);
-  }
+  pushRuleIssues(errors, validateCapabilityStepTemplates(value, path, allowedHandles));
 }
 
 function parseExpectRejection(
@@ -227,25 +182,8 @@ function validateCapabilityInput(
   path: string,
   errors: WriteCaseCompileError[],
 ): Record<string, unknown> {
-  if (rawInput !== undefined && !isRecord(rawInput)) {
-    pushError(errors, path, 'case_static_invalid', '能力步骤 input 必须是对象');
-    return {};
-  }
-  const input = isRecord(rawInput) ? rawInput : {};
-  for (const name of Object.keys(input)) {
-    if (!Object.hasOwn(capability.inputs, name)) {
-      pushError(errors, `${path}.${name}`, 'case_static_invalid', `能力 ${capability.id} 未声明输入：${name}`);
-    }
-  }
-  for (const [name, spec] of Object.entries(capability.inputs)) {
-    const value = input[name];
-    if (value === undefined || value === null || value === '') {
-      if (spec.required && spec.default === undefined) {
-        pushError(errors, `${path}.${name}`, 'case_static_invalid', `能力 ${capability.id} 缺少必填输入：${name}`);
-      }
-    }
-  }
-  return structuredClone(input);
+  pushRuleIssues(errors, validateCapabilityStepInput(capability.inputs, capability.id, rawInput, path));
+  return isRecord(rawInput) ? structuredClone(rawInput) : {};
 }
 
 function resolveCapability(
@@ -281,16 +219,9 @@ function parseStepExpect(
   if (rawExpect === undefined) {
     return undefined;
   }
-  if (!isRecord(rawExpect)) {
-    pushError(errors, path, 'case_static_invalid', 'expect 必须是对象');
-    return undefined;
-  }
-  const parseErrors: string[] = [];
-  const parsed = parseCheckSpec(rawExpect, parseErrors, 'expect');
-  for (const message of parseErrors) {
-    pushError(errors, path, 'case_static_invalid', message);
-  }
-  return parsed;
+  const validation = validateCapabilityStepExpect(rawExpect, path);
+  pushRuleIssues(errors, validation.issues);
+  return validation.check;
 }
 
 function normalizeDefinitionCleanup(

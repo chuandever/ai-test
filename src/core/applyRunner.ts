@@ -117,12 +117,7 @@ function recordableScalar(value: unknown, sensitive: boolean | undefined): unkno
 }
 
 function handleScope(handle: HandleState): TemplateScope {
-  const resultRecord =
-    handle.result && typeof handle.result === 'object' && !Array.isArray(handle.result)
-      ? (handle.result as Record<string, unknown>)
-      : {};
   return {
-    ...resultRecord,
     result: handle.result,
     before: handle.before,
     input: handle.input,
