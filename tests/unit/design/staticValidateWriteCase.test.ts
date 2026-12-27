@@ -98,6 +98,18 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       restore: { declared: false, readback: false },
     },
     {
+      capability: 'items.list',
+      available: true,
+      summary: '列表查询',
+      effect: 'read',
+      reversible: 'none',
+      scope: 'data',
+      inputs: { tag: { type: 'string', required: false } },
+      readback: { declared: true, json_path: 'count' },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: false, readback: false },
+    },
+    {
       capability: 'items.noreadback',
       available: true,
       summary: '无 readback 的只读能力',
@@ -231,6 +243,13 @@ function writeCase(mutate?: (candidate: TestCaseV1) => void): TestCaseV1 {
         input: { id: '${record.result.id}' },
         expect: { status: 404 },
         covers: ['ei-w2'],
+      },
+      {
+        id: 'q-list',
+        action: 'seed_data',
+        capability: 'items.list',
+        input: { tag: '${run.short}' },
+        expect: { json_path: 'count', equals: 0 },
       },
     ],
     always_run: true,
@@ -552,7 +571,16 @@ describe('design/staticValidate G4 写用例（contract-v2）', () => {
         },
       ];
       item.cleanup = {
-        steps: [{ id: 'c-delete', action: 'cleanup_data', handle: 'record' }],
+        steps: [
+          { id: 'c-delete', action: 'cleanup_data', handle: 'record' },
+          {
+            id: 'q-list',
+            action: 'seed_data',
+            capability: 'items.list',
+            input: { tag: '${run.short}' },
+            expect: { json_path: 'count', equals: 0 },
+          },
+        ],
         always_run: true,
       };
     });
@@ -951,5 +979,367 @@ describe('design/staticValidate G4 写用例能力步骤边界', () => {
       expect(typeof error.message).toBe('string');
       expect(error.message.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('design/staticValidate G4 写用例证据放置与清理回读（rev 8）', () => {
+  it('expect_rejection 步骤之后的主步骤不得被证据项绑定（required=true/false 均禁止）', () => {
+    for (const required of [true, false]) {
+      const boundAfter = writeCase((item) => {
+        primaryStep(item).expect_rejection = { status: [409] };
+        item.evidence_plan.items.push({
+          evidence_id: 'ev-after',
+          type: 'data',
+          step_id: 's-read',
+          expected_item_ids: ['ei-w1'],
+          purpose: '绑定 expect_rejection 之后主步骤',
+          required,
+        });
+      });
+      const errors = errorsOf([boundAfter]);
+      expect(
+        errors.some(
+          (error) =>
+            error.code === 'case_static_invalid' &&
+            error.path.includes('evidence_plan.items[3].step_id') &&
+            error.message.includes('expect_rejection 步骤之后'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('允许绑定 expect_rejection 步骤自身、之前主步骤与 cleanup.steps 步骤', () => {
+    const boundToRejection = writeCase((item) => {
+      primaryStep(item).expect_rejection = { status: [409] };
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-rejection',
+        type: 'api',
+        step_id: 's-create',
+        expected_item_ids: ['ei-w1'],
+        purpose: '预期拒绝响应',
+        required: true,
+      });
+    });
+    expect(validateCasesStatic([boundToRejection], writePlan(), options())).toEqual({
+      passed: true,
+      errors: [],
+    });
+
+    const expectBefore = writeCase((item) => {
+      item.steps.push({
+        id: 's-reject',
+        action: 'seed_data',
+        capability: 'items.create',
+        handle: 'rejected',
+        input: { name: 'bad' },
+        expect_rejection: { status: [409] },
+      } as never);
+    });
+    expect(validateCasesStatic([expectBefore], writePlan(), options())).toEqual({
+      passed: true,
+      errors: [],
+    });
+
+    const noExpectRejection = writeCase((item) => {
+      item.evidence_plan.items.push({
+        evidence_id: 'ev-read',
+        type: 'data',
+        step_id: 's-read',
+        expected_item_ids: ['ei-w1'],
+        purpose: '无 expect_rejection 时不受影响',
+        required: true,
+      });
+    });
+    expect(validateCasesStatic([noExpectRejection], writePlan(), options())).toEqual({
+      passed: true,
+      errors: [],
+    });
+  });
+
+  it('多个 expect_rejection：仅首个 expect_rejection 步骤自身可绑定，后续 expect_rejection 与中间主步骤均禁止', () => {
+    const twoRejections = writeCase((item) => {
+      primaryStep(item).expect_rejection = { status: [409] };
+      item.steps.push({
+        id: 's-reject-2',
+        action: 'seed_data',
+        capability: 'items.create',
+        handle: 'rejected2',
+        input: { name: 'bad-2' },
+        expect_rejection: { status: [400] },
+      } as never);
+      item.evidence_plan.items.push(
+        {
+          evidence_id: 'ev-second-rejection',
+          type: 'api',
+          step_id: 's-reject-2',
+          expected_item_ids: ['ei-w1'],
+          purpose: '绑定第二个 expect_rejection',
+          required: true,
+        },
+        {
+          evidence_id: 'ev-middle-step',
+          type: 'data',
+          step_id: 's-read',
+          expected_item_ids: ['ei-w1'],
+          purpose: '绑定首个 expect_rejection 之后的主步骤',
+          required: true,
+        },
+      );
+    });
+    const errors = errorsOf([twoRejections]);
+    expect(
+      errors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.path.includes('evidence_plan.items[3].step_id') &&
+          error.message.includes('expect_rejection 步骤之后'),
+      ),
+    ).toBe(true);
+    expect(
+      errors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.path.includes('evidence_plan.items[4].step_id') &&
+          error.message.includes('expect_rejection 步骤之后'),
+      ),
+    ).toBe(true);
+  });
+
+  it('cleanup.steps 至少 1 个只读能力回读步骤，缺失报 case_static_invalid', () => {
+    const onlyCleanupData = writeCase((item) => {
+      item.expected_items = [item.expected_items[0]!];
+      item.evidence_plan.items = item.evidence_plan.items.filter((entry) => entry.step_id !== 'q-after-clean');
+      item.cleanup = {
+        steps: [{ id: 'c-delete', action: 'cleanup_data', handle: 'record', capability: 'items.create' }],
+        always_run: true,
+      };
+    });
+    const errors = errorsOf([onlyCleanupData]);
+    expect(
+      errors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.path.endsWith('cleanup.steps') &&
+          error.message.includes('只读能力回读'),
+      ),
+    ).toBe(true);
+  });
+
+  it('仅依赖 expect_rejection 条件句柄的清理回读不计入有效回读；独立回读可通过', () => {
+    const conditionalOnly = writeCase((item) => {
+      item.steps = [
+        {
+          id: 's-reject',
+          action: 'seed_data',
+          capability: 'items.create',
+          handle: 'rejected',
+          input: { name: 'bad' },
+          expect_rejection: { status: [400] },
+          covers: ['ei-w1'],
+          evidence: { types: ['api'], on: 'always' },
+        },
+      ];
+      item.expected_items = [
+        {
+          id: 'ei-w1',
+          description: '预期拒绝',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['api'],
+          step_ids: ['s-reject'],
+          acceptance_criterion_ids: ['AC-1'],
+        },
+      ];
+      item.evidence_plan = {
+        items: [
+          {
+            evidence_id: 'ev-reject',
+            type: 'api',
+            step_id: 's-reject',
+            expected_item_ids: ['ei-w1'],
+            purpose: '预期拒绝响应',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      };
+      item.cleanup = {
+        steps: [
+          { id: 'c-delete', action: 'cleanup_data', handle: 'rejected', capability: 'items.create' },
+          {
+            id: 'q-conditional',
+            action: 'seed_data',
+            capability: 'items.get',
+            input: { id: '${rejected.result.id}' },
+            expect: { status: 404 },
+          },
+        ],
+        always_run: true,
+      };
+    });
+    expect(
+      errorsOf([conditionalOnly]).some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.path.endsWith('cleanup.steps') &&
+          error.message.includes('只读能力回读'),
+      ),
+    ).toBe(true);
+
+    const independentReadback = structuredClone(conditionalOnly);
+    independentReadback.cleanup!.steps.push({
+      id: 'q-list',
+      action: 'seed_data',
+      capability: 'items.list',
+      input: { tag: '${run.short}' },
+      expect: { json_path: 'count', equals: 0 },
+    } as never);
+    expect(validateCasesStatic([independentReadback], writePlan(), options())).toEqual({
+      passed: true,
+      errors: [],
+    });
+  });
+
+  it('零账本 expect_rejection 合法形态与 b1/b5 清理回读形态不被误伤', () => {
+    const zeroLedger = writeCase((item) => {
+      item.steps = [
+        {
+          id: 's-reject',
+          action: 'seed_data',
+          capability: 'items.create',
+          handle: 'rejected',
+          input: { name: 'bad' },
+          expect_rejection: { status: [400, 422] },
+          covers: ['ei-w1'],
+          evidence: { types: ['api'], on: 'always' },
+        },
+      ];
+      item.expected_items = [
+        {
+          id: 'ei-w1',
+          description: '空白标题被拒绝',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['api'],
+          step_ids: ['s-reject'],
+          acceptance_criterion_ids: ['AC-1'],
+        },
+      ];
+      item.evidence_plan = {
+        items: [
+          {
+            evidence_id: 'ev-reject',
+            type: 'api',
+            step_id: 's-reject',
+            expected_item_ids: ['ei-w1'],
+            purpose: '预期拒绝响应',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      };
+      item.cleanup = {
+        steps: [
+          { id: 'c-delete', action: 'cleanup_data', handle: 'rejected', capability: 'items.create' },
+          {
+            id: 'q-list',
+            action: 'seed_data',
+            capability: 'items.list',
+            input: { tag: '${run.short}' },
+            expect: { json_path: 'count', equals: 0 },
+            covers: ['ei-w1'],
+          },
+        ],
+        always_run: true,
+      };
+    });
+    expect(validateCasesStatic([zeroLedger], writePlan(), options())).toEqual({
+      passed: true,
+      errors: [],
+    });
+
+    const b1Shape = writeCase((item) => {
+      item.steps = [
+        {
+          id: 's1',
+          action: 'seed_data',
+          capability: 'items.create',
+          handle: 'record',
+          input: { name: 'e2e-${run.short}' },
+          covers: ['ei-w1'],
+          evidence: { types: ['data'], on: 'always' },
+        },
+        {
+          id: 's5',
+          action: 'seed_data',
+          capability: 'items.create',
+          handle: 'rejected',
+          input: { name: 'bad-${run.short}' },
+          expect_rejection: { status: [400, 422], body_contains: 'title' },
+          covers: ['ei-w2'],
+          evidence: { types: ['api'], on: 'always' },
+        },
+      ];
+      item.expected_items = [
+        {
+          id: 'ei-w1',
+          description: '创建后回读',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['data'],
+          step_ids: ['s1'],
+          acceptance_criterion_ids: ['AC-1'],
+        },
+        {
+          id: 'ei-w2',
+          description: '预期拒绝',
+          criterion: 'machine',
+          source: { kind: 'requirement', ref: 'AC-1' },
+          evidence_type: ['api'],
+          step_ids: ['s5'],
+          acceptance_criterion_ids: ['AC-1'],
+        },
+      ];
+      item.evidence_plan = {
+        items: [
+          {
+            evidence_id: 'ev-1',
+            type: 'data',
+            step_id: 's1',
+            expected_item_ids: ['ei-w1'],
+            purpose: '写后回读',
+            required: true,
+          },
+          {
+            evidence_id: 'ev-2',
+            type: 'api',
+            step_id: 's5',
+            expected_item_ids: ['ei-w2'],
+            purpose: '预期拒绝响应',
+            required: true,
+          },
+        ],
+        min_completeness: 0.95,
+      };
+      item.cleanup = {
+        steps: [
+          { id: 'c1', action: 'cleanup_data', handle: 'record', capability: 'items.create' },
+          { id: 'c2', action: 'cleanup_data', handle: 'rejected', capability: 'items.create' },
+          {
+            id: 'qc1',
+            action: 'seed_data',
+            capability: 'items.list',
+            input: { tag: '${run.short}' },
+            expect: { json_path: 'count', equals: 0 },
+            covers: ['ei-w2'],
+          },
+        ],
+        always_run: true,
+      };
+    });
+    expect(validateCasesStatic([b1Shape], writePlan(), options())).toEqual({
+      passed: true,
+      errors: [],
+    });
   });
 });

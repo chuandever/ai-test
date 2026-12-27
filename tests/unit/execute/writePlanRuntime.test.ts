@@ -11,7 +11,13 @@ import { executeTask, type WritePlanForContext } from '../../../src/execute/task
 import { createWriteApproval } from '../../../src/orchestrator/approvals.js';
 import type { LoadedProject } from '../../../src/types.js';
 import { cleanup, createTestProject } from '../../helpers.js';
-import { NOW, bundle, plan, writeCaseDef } from '../orchestrator/helpers.js';
+import {
+  ITEMS_VERIFY_CAPABILITY,
+  NOW,
+  bundle,
+  plan,
+  writeCaseDef,
+} from '../orchestrator/helpers.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -67,6 +73,7 @@ cleanup:
 `,
     'utf8',
   );
+  fs.writeFileSync(path.join(capDir, 'items-verify.yaml'), ITEMS_VERIFY_CAPABILITY, 'utf8');
   return loadProject(project.dir);
 }
 
@@ -222,7 +229,7 @@ describe('execute/writePlanRuntime 生产写计划工厂', () => {
     expect(opened?.runId).toBe('run-1');
     expect(opened?.evidenceDir).toBe(context.evidenceDir);
     expect(execution.plan.id).toBe('write-plan-tc-runtime');
-    expect(execution.plan.cleanup_steps?.length).toBe(1);
+    expect(execution.plan.cleanup_steps?.length).toBe(2);
     const planSnapshot = path.join(project.dir, 'tasks', 'task-runtime', 'write-plans', 'tc-runtime.yaml');
     expect(fs.existsSync(planSnapshot)).toBe(true);
     const manifest = JSON.parse(
@@ -238,8 +245,11 @@ describe('execute/writePlanRuntime 生产写计划工厂', () => {
       expect.objectContaining({
         case_id: 'tc-runtime',
         path: 'tasks/task-runtime/write-plans/tc-runtime.yaml',
-        capability_ids: ['items.create'],
-        capability_hashes: [expect.objectContaining({ capability_id: 'items.create' })],
+        capability_ids: ['items.create', 'items.verify'],
+        capability_hashes: [
+          expect.objectContaining({ capability_id: 'items.create' }),
+          expect.objectContaining({ capability_id: 'items.verify' }),
+        ],
       }),
     ]);
     await execution.dispose?.();

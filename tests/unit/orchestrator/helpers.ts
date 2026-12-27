@@ -16,6 +16,19 @@ import type { BrainAdapter } from '../../../src/contracts/types.js';
 
 export const NOW = new Date('2026-12-25T05:00:00.000Z');
 
+export const ITEMS_VERIFY_CAPABILITY = `id: items.verify
+title: 清理后回读
+effect: read
+operation: data.query
+scope: data
+inputs: {}
+request:
+  method: GET
+  path: /api/items/1
+readback:
+  status: 404
+`;
+
 export function bundle(overrides: Partial<InputBundle> = {}, taskOverrides: Record<string, unknown> = {}): InputBundle {
   const baseTask: InputBundle['task'] = {
     goal: '验证只读闭环',
@@ -273,7 +286,16 @@ export function writeCaseDef(id = 'tc-write', capabilities = ['items.create']): 
       },
     ],
     cleanup: {
-      steps: [{ id: 'c1', action: 'cleanup_data', handle: 'record' }],
+      steps: [
+        { id: 'c1', action: 'cleanup_data', handle: 'record' },
+        {
+          id: 'q-verify',
+          action: 'seed_data',
+          capability: 'items.verify',
+          input: {},
+          expect: { status: 404 },
+        },
+      ],
       always_run: true,
     },
   });

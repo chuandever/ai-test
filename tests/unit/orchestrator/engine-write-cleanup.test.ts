@@ -25,6 +25,7 @@ import {
   writeBundleFile,
   writeCaseDef,
   writePlan,
+  ITEMS_VERIFY_CAPABILITY,
 } from './helpers.js';
 
 const dirs: string[] = [];
@@ -82,6 +83,7 @@ cleanup:
 `,
     'utf8',
   );
+  fs.writeFileSync(path.join(capDir, 'items-verify.yaml'), ITEMS_VERIFY_CAPABILITY, 'utf8');
   return loadProject(project.dir);
 }
 

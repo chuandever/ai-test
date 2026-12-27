@@ -8,6 +8,7 @@ import type {
   TestPoint,
 } from '../contracts/types.js';
 import {
+  capabilityStepTemplateRoots,
   validateCapabilityStepExpect,
   validateCapabilityStepInput,
   validateCapabilityStepTemplates,
@@ -618,6 +619,8 @@ export function validateCasesStatic(
     );
     const seenStepIds = new Set<string>();
     const stepById = new Map<string, CaseStepV1>();
+    const mainStepIndexById = new Map<string, number>();
+    const conditionalHandles = new Set<string>();
     const observedActions = new Set<string>();
     const consumedExpectResponses: Array<{ stepId: string; step: Record<string, unknown> }> = [];
     cleanupSteps.forEach((step, cleanupIndex) => {
@@ -661,6 +664,14 @@ export function validateCasesStatic(
       } else {
         seenStepIds.add(stepId);
         stepById.set(stepId, step);
+        mainStepIndexById.set(stepId, stepIndex);
+        const stepRecord = step as unknown as Record<string, unknown>;
+        if (stepRecord.expect_rejection !== undefined) {
+          const rawHandle = stepRecord.handle;
+          if (typeof rawHandle === 'string' && rawHandle.trim().length > 0) {
+            conditionalHandles.add(rawHandle.trim());
+          }
+        }
       }
       const action = typeof step.action === 'string' ? step.action : '';
       if (writeCase) {
@@ -825,6 +836,9 @@ export function validateCasesStatic(
         checkKnowledgeRefs(step.knowledge_refs, `${stepPath}.knowledge_refs`, caseId);
       }
     });
+    const firstExpectRejectionIndex = steps.findIndex(
+      (step) => (step as unknown as Record<string, unknown>).expect_rejection !== undefined,
+    );
     if (observedActions.size === 0 && !writeCase) {
       push(errors, `${basePath}.steps`, 'case_empty_assertion', `用例 ${caseId} 不含任何断言或观测动作`);
     }
@@ -1155,6 +1169,17 @@ export function validateCasesStatic(
             'case_static_invalid',
             `证据项引用了不存在的步骤：${stepId}`,
           );
+        }
+        if (writeCase && firstExpectRejectionIndex >= 0) {
+          const boundMainIndex = mainStepIndexById.get(stepId);
+          if (boundMainIndex !== undefined && boundMainIndex > firstExpectRejectionIndex) {
+            push(
+              errors,
+              `${evidencePath}.step_id`,
+              'case_static_invalid',
+              `写用例证据项 ${evidenceId} 不得绑定位于 expect_rejection 步骤之后的主步骤：${stepId}`,
+            );
+          }
         }
         const boundIds = new Set<string>();
         for (const expectedId of asStringArray(rawEvidence.expected_item_ids)) {
@@ -1794,6 +1819,31 @@ export function validateCasesStatic(
           );
         }
       });
+      const hasCleanupReadback = cleanupSteps.some((step) => {
+        const record = step as unknown as Record<string, unknown>;
+        if (record.action !== 'seed_data') {
+          return false;
+        }
+        const capabilityId = isNonEmptyString(record.capability) ? record.capability.trim() : '';
+        const entry = capabilityId ? capabilityEntries.get(capabilityId) : undefined;
+        if (!entry || entry.available !== true || entry.effect !== 'read') {
+          return false;
+        }
+        for (const root of capabilityStepTemplateRoots(record.input)) {
+          if (conditionalHandles.has(root)) {
+            return false;
+          }
+        }
+        return true;
+      });
+      if (!hasCleanupReadback) {
+        push(
+          errors,
+          `${basePath}.cleanup.steps`,
+          'case_static_invalid',
+          `写用例 cleanup.steps 必须至少包含 1 个只读能力回读步骤（action: seed_data 且能力 effect=read，且不得仅依赖 expect_rejection 条件句柄）：${caseId}`,
+        );
+      }
       const claimedCapabilities = new Set(
         claims
           .filter(isRecord)

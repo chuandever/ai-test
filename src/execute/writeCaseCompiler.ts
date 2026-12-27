@@ -1,5 +1,6 @@
 import { capabilityProblems, loadCapabilities } from '../core/capability.js';
 import {
+  capabilityStepTemplateRoots,
   validateCapabilityStepExpect,
   validateCapabilityStepInput,
   validateCapabilityStepTemplates,
@@ -271,6 +272,10 @@ export function compileWriteCase(input: CompileWriteCaseInput): WriteCaseCompile
   const cleanupPlanSteps: WritePlanStep[] = [];
   const cleanupHandles = new Set<string>();
   const writeScopes = new Set<string>();
+  const mainStepIndexById = new Map<string, number>();
+  const conditionalHandles = new Set<string>();
+  let firstExpectRejectionIndex = -1;
+  let validCleanupReadbacks = 0;
 
   const registerStepId = (rawId: unknown, path: string): string | undefined => {
     const stepId = asNonEmptyString(rawId);
@@ -294,6 +299,16 @@ export function compileWriteCase(input: CompileWriteCaseInput): WriteCaseCompile
       return;
     }
     const stepId = registerStepId(step.id, path) ?? `steps[${index}]`;
+    mainStepIndexById.set(stepId, index);
+    if (step.expect_rejection !== undefined) {
+      if (firstExpectRejectionIndex < 0) {
+        firstExpectRejectionIndex = index;
+      }
+      const conditionalHandle = asNonEmptyString(step.handle);
+      if (conditionalHandle) {
+        conditionalHandles.add(conditionalHandle);
+      }
+    }
     const action = asNonEmptyString(step.action);
     if (action !== 'seed_data') {
       pushError(errors, `${path}.action`, 'case_static_invalid', `写用例 steps 只允许 seed_data：${String(step.action)}`);
@@ -476,6 +491,11 @@ export function compileWriteCase(input: CompileWriteCaseInput): WriteCaseCompile
     if (step.expect === undefined && !capability.readback) {
       pushError(errors, `${path}.expect`, 'case_static_invalid', `只读能力步骤既无 expect 且能力未声明 readback：${stepId}`);
     }
+    if (
+      ![...capabilityStepTemplateRoots(step.input)].some((root) => conditionalHandles.has(root))
+    ) {
+      validCleanupReadbacks += 1;
+    }
     cleanupPlanSteps.push({
       id: stepId,
       action: 'query',
@@ -486,6 +506,15 @@ export function compileWriteCase(input: CompileWriteCaseInput): WriteCaseCompile
     });
   });
 
+  if (validCleanupReadbacks === 0) {
+    pushError(
+      errors,
+      'cleanup.steps',
+      'case_static_invalid',
+      '写用例 cleanup.steps 必须至少包含 1 个只读能力回读步骤（action: seed_data 且能力 effect=read，且不得仅依赖 expect_rejection 条件句柄）',
+    );
+  }
+
   const evidencePlan = isRecord(definition.evidence_plan) ? definition.evidence_plan : undefined;
   if (evidencePlan && Array.isArray(evidencePlan.items)) {
     evidencePlan.items.forEach((rawItem, itemIndex) => {
@@ -495,6 +524,18 @@ export function compileWriteCase(input: CompileWriteCaseInput): WriteCaseCompile
         return;
       }
       const evidenceId = typeof rawItem.evidence_id === 'string' ? rawItem.evidence_id : '';
+      const rawStepId = typeof rawItem.step_id === 'string' ? rawItem.step_id : '';
+      if (firstExpectRejectionIndex >= 0) {
+        const boundMainIndex = mainStepIndexById.get(rawStepId);
+        if (boundMainIndex !== undefined && boundMainIndex > firstExpectRejectionIndex) {
+          pushError(
+            errors,
+            `${path}.step_id`,
+            'case_static_invalid',
+            `写用例证据项 ${evidenceId} 不得绑定位于 expect_rejection 步骤之后的主步骤：${rawStepId}`,
+          );
+        }
+      }
       const type = rawItem.type;
       if (
         typeof type !== 'string' ||
