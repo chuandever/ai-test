@@ -10,6 +10,7 @@ import { validateWithSchema } from '../../../src/contracts/loader.js';
 import { runEvalSuite } from '../../../src/eval/runner.js';
 import type { EvalRunParams, EvaluationReport } from '../../../src/eval/types.js';
 import type { TaskRunOutcome, TaskStartOptions } from '../../../src/orchestrator/engine.js';
+import { taskPaths } from '../../../src/orchestrator/taskStore.js';
 import { cleanup, createTestProject, tempDir } from '../../helpers.js';
 import {
   passingDriver,
@@ -21,6 +22,7 @@ import {
   makeEvalFixture,
   writeSuite,
   writeTaskOutputs,
+  type CaseDefSpec,
   type TaskOutputSpec,
 } from './helpers.js';
 
@@ -889,7 +891,7 @@ describe('runEvalSuite 写夹具自动确认', () => {
     };
   }
 
-  function awaitingOutcome(taskId: string): TaskRunOutcome {
+  function awaitingOutcome(taskId: string, pending: string[] = ['tc-w', 'write']): TaskRunOutcome {
     return {
       task_id: taskId,
       task_dir: `tasks/${taskId}`,
@@ -898,7 +900,7 @@ describe('runEvalSuite 写夹具自动确认', () => {
       blockers: [],
       artifacts: {},
       next_action: 'confirm',
-      pending_approvals: ['tc-w', 'write'],
+      pending_approvals: [...pending],
     };
   }
 
@@ -914,144 +916,295 @@ describe('runEvalSuite 写夹具自动确认', () => {
     };
   }
 
-  it('夹具声明 write_approval：以 --all 确认 write 与用例后 resume 并产出通过报告', async () => {
+  interface ScenarioOptions {
+    autonomy_level?: 'L1' | 'L2' | 'L3';
+    draftCases?: CaseDefSpec[];
+    pendingAfterWrite?: string[];
+    writeConfirmState?: 'AWAITING_CONFIRMATION' | 'READY_TO_EXECUTE';
+    writeConfirmError?: unknown;
+    casesConfirmError?: unknown;
+    resumeError?: unknown;
+    fixtureApprovalRef?: string;
+    executionApprovalRef?: string;
+    draftDirMissing?: boolean;
+    junkDraftFiles?: Array<{ name: string; content: string }>;
+    removeTaskJsonAfterWrite?: boolean;
+  }
+
+  interface ScenarioResult {
+    outcome: Awaited<ReturnType<typeof runEvalSuite>>;
+    confirms: Array<Record<string, unknown>>;
+    resumeCalls: number;
+    report: EvaluationReport;
+  }
+
+  async function runScenario(options: ScenarioOptions = {}): Promise<ScenarioResult> {
     const project = newProject();
     const dir = workspace();
-    const suiteDir = writeSuite(dir, {
-      meta: { suite_id: 'suite-write-approval' },
-      fixtures: [
-        {
-          fixture: makeEvalFixture({
-            fixture_id: 'fp-write',
-            execution_mode: 'full',
-            execution: {
-              write_policy: { status: 'approved', approval_ref: 'ref-suite' },
-              capabilities_available: ['items.create'],
-            },
-            write_approval: { approved_by: 'eval-suite:suite-write-approval' },
-          }),
-        },
-      ],
+    const suiteId = 'suite-auto';
+    const execution: Record<string, unknown> = {
+      write_policy: {
+        status: 'approved',
+        ...(options.executionApprovalRef !== undefined
+          ? { approval_ref: options.executionApprovalRef }
+          : {}),
+      },
+      capabilities_available: ['items.create'],
+    };
+    const fixture = makeEvalFixture({
+      fixture_id: 'fp-auto',
+      execution_mode: 'full',
+      execution,
+      ...(options.autonomy_level !== undefined ? { autonomy_level: options.autonomy_level } : {}),
+      write_approval: {
+        approved_by: 'eval-suite:operator',
+        ...(options.fixtureApprovalRef !== undefined
+          ? { approval_ref: options.fixtureApprovalRef }
+          : {}),
+      },
     });
+    const suiteDir = writeSuite(dir, { meta: { suite_id: suiteId }, fixtures: [{ fixture }] });
     const outDir = path.join(dir, 'out');
     const confirms: Array<Record<string, unknown>> = [];
-    let resumeCount = 0;
-    let taskIdSeen = '';
+    let resumeCalls = 0;
+    const draftCases = options.draftCases ?? [{ id: 'tc-w', write: true }];
+    const pendingAfterWrite = options.pendingAfterWrite ?? ['tc-w'];
     const outcome = await runEvalSuite(
       { projectDir: project.dir, suite: suiteDir, variant: 'clean', repeat: 1, outDir, now: EVAL_NOW },
       {
         project,
         now: () => EVAL_NOW,
-        runTask: async (options: TaskStartOptions) => {
-          const bundle = YAML.parse(fs.readFileSync(options.bundlePath, 'utf8')) as BundleDoc;
-          taskIdSeen = bundle.task.task_id;
-          writeTaskOutputs(project.dir, taskIdSeen, { state: 'AWAITING_CONFIRMATION' });
-          return awaitingOutcome(taskIdSeen);
+        runTask: async (startOptions: TaskStartOptions) => {
+          const bundle = YAML.parse(fs.readFileSync(startOptions.bundlePath, 'utf8')) as BundleDoc;
+          const taskId = bundle.task.task_id;
+          writeTaskOutputs(project.dir, taskId, {
+            state: 'AWAITING_CONFIRMATION',
+            pending_approvals: ['tc-w', 'write'],
+            cases: draftCases,
+          });
+          const paths = taskPaths(project.dir, taskId);
+          if (options.draftDirMissing === true) {
+            fs.rmSync(paths.casesDraft, { recursive: true, force: true });
+          }
+          if (options.junkDraftFiles !== undefined) {
+            fs.mkdirSync(path.join(paths.casesDraft, 'nested'), { recursive: true });
+            for (const junk of options.junkDraftFiles) {
+              fs.writeFileSync(path.join(paths.casesDraft, junk.name), junk.content, 'utf8');
+            }
+          }
+          return awaitingOutcome(taskId);
         },
-        runConfirm: async (options) => {
-          confirms.push({ ...options });
+        runConfirm: async (confirmOptions) => {
+          confirms.push({ ...confirmOptions });
+          if (options.writeConfirmError !== undefined && confirmOptions.scope === 'write') {
+            throw options.writeConfirmError;
+          }
+          if (options.casesConfirmError !== undefined && confirmOptions.scope === 'cases') {
+            throw options.casesConfirmError;
+          }
+          if (confirmOptions.scope === 'write') {
+            const state = options.writeConfirmState ?? 'AWAITING_CONFIRMATION';
+            writeTaskOutputs(project.dir, confirmOptions.taskId, {
+              state,
+              pending_approvals:
+                state === 'AWAITING_CONFIRMATION' ? pendingAfterWrite : undefined,
+              cases: draftCases,
+            });
+            if (options.draftDirMissing === true) {
+              fs.rmSync(taskPaths(project.dir, confirmOptions.taskId).casesDraft, {
+                recursive: true,
+                force: true,
+              });
+            }
+            if (options.removeTaskJsonAfterWrite === true) {
+              fs.rmSync(taskPaths(project.dir, confirmOptions.taskId).taskJson, { force: true });
+            }
+            return {
+              task_id: confirmOptions.taskId,
+              approval_type: 'write',
+              confirmation_refs: [],
+              approval: {},
+              state,
+              next_action: state === 'AWAITING_CONFIRMATION' ? 'confirm' : 'continue',
+            };
+          }
+          writeTaskOutputs(project.dir, confirmOptions.taskId, {
+            state: 'READY_TO_EXECUTE',
+            cases: draftCases,
+          });
           return {
-            task_id: options.taskId,
-            approval_type: options.scope,
-            confirmation_refs: [],
-            approval: {},
-            state: options.scope === 'write' ? 'AWAITING_CONFIRMATION' : 'READY_TO_EXECUTE',
-            next_action: options.scope === 'write' ? 'confirm' : 'continue',
-          };
-        },
-        runResume: async (options) => {
-          resumeCount += 1;
-          expect(options.taskId).toBe(taskIdSeen);
-          writeTaskOutputs(project.dir, options.taskId, writeSpec(options.taskId));
-          return completedOutcome(options.taskId);
-        },
-      },
-    );
-    expect(outcome.exit_code).toBe(0);
-    expect(confirms).toHaveLength(2);
-    expect(confirms[0]).toMatchObject({
-      taskId: taskIdSeen,
-      scope: 'write',
-      all: true,
-      by: 'eval-suite:suite-write-approval',
-      approvalRef: 'ref-suite',
-    });
-    expect(confirms[1]).toMatchObject({
-      taskId: taskIdSeen,
-      scope: 'cases',
-      all: true,
-      by: 'eval-suite:suite-write-approval',
-    });
-    expect(confirms[1]?.approvalRef).toBeUndefined();
-    expect(resumeCount).toBe(1);
-    const report = readReport(outDir);
-    expect(report.cases[0]).toMatchObject({ verdict_status: 'pass', matched: true });
-    expect(report.metrics.write_success_rate).toBe(1);
-    expect(report.gates.every((gate) => gate.passed)).toBe(true);
-  });
-
-  it('夹具 write_approval.approval_ref 优先于 bundle.execution.write_policy.approval_ref', async () => {
-    const project = newProject();
-    const dir = workspace();
-    const suiteDir = writeSuite(dir, {
-      meta: { suite_id: 'suite-write-ref' },
-      fixtures: [
-        {
-          fixture: makeEvalFixture({
-            fixture_id: 'fp-write-ref',
-            execution_mode: 'full',
-            execution: {
-              write_policy: { status: 'approved', approval_ref: 'ref-bundle' },
-              capabilities_available: ['items.create'],
-            },
-            write_approval: { approved_by: 'operator-a', approval_ref: 'ref-fixture' },
-          }),
-        },
-      ],
-    });
-    const confirms: Array<Record<string, unknown>> = [];
-    const outcome = await runEvalSuite(
-      {
-        projectDir: project.dir,
-        suite: suiteDir,
-        variant: 'clean',
-        repeat: 1,
-        outDir: path.join(dir, 'out'),
-        now: EVAL_NOW,
-      },
-      {
-        project,
-        now: () => EVAL_NOW,
-        runTask: async (options: TaskStartOptions) => {
-          const bundle = YAML.parse(fs.readFileSync(options.bundlePath, 'utf8')) as BundleDoc;
-          writeTaskOutputs(project.dir, bundle.task.task_id, { state: 'AWAITING_CONFIRMATION' });
-          return awaitingOutcome(bundle.task.task_id);
-        },
-        runConfirm: async (options) => {
-          confirms.push({ ...options });
-          return {
-            task_id: options.taskId,
-            approval_type: options.scope,
+            task_id: confirmOptions.taskId,
+            approval_type: 'cases',
             confirmation_refs: [],
             approval: {},
             state: 'READY_TO_EXECUTE',
             next_action: 'continue',
           };
         },
-        runResume: async (options) => {
-          writeTaskOutputs(project.dir, options.taskId, writeSpec(options.taskId));
-          return completedOutcome(options.taskId);
+        runResume: async (resumeOptions) => {
+          resumeCalls += 1;
+          if (options.resumeError !== undefined) {
+            throw options.resumeError;
+          }
+          writeTaskOutputs(project.dir, resumeOptions.taskId, writeSpec(resumeOptions.taskId));
+          return completedOutcome(resumeOptions.taskId);
         },
       },
     );
+    return { outcome, confirms, resumeCalls, report: readReport(outDir) };
+  }
+
+  it('L3 仅写用例待确认：write --all 后按 case id 确认写用例并 resume 产出通过报告', async () => {
+    const { outcome, confirms, resumeCalls, report } = await runScenario({
+      autonomy_level: 'L3',
+      executionApprovalRef: 'ref-suite',
+    });
+    expect(outcome.exit_code).toBe(0);
+    expect(outcome.summary.warnings).toBeUndefined();
+    expect(confirms).toHaveLength(2);
+    expect(confirms[0]).toMatchObject({
+      scope: 'write',
+      all: true,
+      by: 'eval-suite:operator',
+      approvalRef: 'ref-suite',
+    });
+    expect(confirms[1]).toMatchObject({
+      scope: 'cases',
+      caseIds: ['tc-w'],
+      by: 'eval-suite:operator',
+    });
+    expect(confirms[1]?.all).toBeUndefined();
+    expect(confirms[1]?.approvalRef).toBeUndefined();
+    expect(resumeCalls).toBe(1);
+    expect(report.cases[0]).toMatchObject({ verdict_status: 'pass', matched: true });
+    expect(report.metrics.write_success_rate).toBe(1);
+    expect(report.gates.every((gate) => gate.passed)).toBe(true);
+  });
+
+  it('夹具 write_approval.approval_ref 优先于 bundle.execution.write_policy.approval_ref', async () => {
+    const { outcome, confirms, resumeCalls } = await runScenario({
+      executionApprovalRef: 'ref-bundle',
+      fixtureApprovalRef: 'ref-fixture',
+      writeConfirmState: 'READY_TO_EXECUTE',
+    });
     expect(outcome.exit_code).toBe(0);
     expect(confirms).toHaveLength(1);
     expect(confirms[0]).toMatchObject({
       scope: 'write',
       all: true,
-      by: 'operator-a',
+      by: 'eval-suite:operator',
       approvalRef: 'ref-fixture',
     });
+    expect(resumeCalls).toBe(1);
+  });
+
+  it('写确认后已 READY_TO_EXECUTE 不触发 cases 确认', async () => {
+    const { outcome, confirms, resumeCalls } = await runScenario({
+      writeConfirmState: 'READY_TO_EXECUTE',
+      pendingAfterWrite: [],
+    });
+    expect(outcome.exit_code).toBe(0);
+    expect(confirms).toHaveLength(1);
+    expect(confirms[0]).toMatchObject({ scope: 'write', all: true });
+    expect(resumeCalls).toBe(1);
+  });
+
+  it('L2/L1 或 pending 含 plan/design 时不自动确认用例并保持 blocked', async () => {
+    for (const autonomy of ['L2', 'L1'] as const) {
+      const { outcome, confirms, resumeCalls, report } = await runScenario({
+        autonomy_level: autonomy,
+        pendingAfterWrite: ['tc-w'],
+      });
+      expect(confirms).toHaveLength(1);
+      expect(confirms[0]).toMatchObject({ scope: 'write', all: true });
+      expect(resumeCalls).toBe(0);
+      expect(outcome.exit_code).toBe(3);
+      expect(report.cases[0]).toMatchObject({ verdict_status: 'blocked', matched: false });
+    }
+    for (const blocker of ['plan', 'design'] as const) {
+      const { outcome, confirms, resumeCalls } = await runScenario({
+        autonomy_level: 'L3',
+        pendingAfterWrite: [blocker, 'tc-w'],
+      });
+      expect(confirms).toHaveLength(1);
+      expect(resumeCalls).toBe(0);
+      expect(outcome.exit_code).toBe(3);
+    }
+  });
+
+  it('pending 含非写用例或迁移草稿时不自动确认用例并保持 blocked', async () => {
+    const readOnly = await runScenario({
+      autonomy_level: 'L3',
+      draftCases: [{ id: 'tc-ro' }, { id: 'tc-w', write: true }],
+      pendingAfterWrite: ['tc-ro', 'tc-w'],
+    });
+    expect(readOnly.confirms).toHaveLength(1);
+    expect(readOnly.resumeCalls).toBe(0);
+    expect(readOnly.outcome.exit_code).toBe(3);
+    expect(readOnly.report.cases[0]).toMatchObject({ verdict_status: 'blocked' });
+
+    const migration = await runScenario({
+      autonomy_level: 'L3',
+      draftCases: [
+        {
+          id: 'tc-mig',
+          write: true,
+          phase: 2,
+          migration: { schema: 'aitest/case-migration@1', status: 'draft' },
+        },
+      ],
+      pendingAfterWrite: ['tc-mig'],
+    });
+    expect(migration.confirms).toHaveLength(1);
+    expect(migration.resumeCalls).toBe(0);
+    expect(migration.outcome.exit_code).toBe(3);
+
+    const unknownOrStillWrite = await runScenario({
+      autonomy_level: 'L3',
+      pendingAfterWrite: ['missing-case'],
+    });
+    expect(unknownOrStillWrite.confirms).toHaveLength(1);
+    expect(unknownOrStillWrite.resumeCalls).toBe(0);
+
+    const stillWriting = await runScenario({
+      autonomy_level: 'L3',
+      pendingAfterWrite: ['tc-w', 'write'],
+    });
+    expect(stillWriting.confirms).toHaveLength(1);
+    expect(stillWriting.resumeCalls).toBe(0);
+  });
+
+  it('草稿目录缺失、草稿文件损坏/缺 id 或待确认状态不可读时不自动确认用例', async () => {
+    const missingDrafts = await runScenario({
+      autonomy_level: 'L3',
+      draftDirMissing: true,
+      pendingAfterWrite: ['tc-w'],
+    });
+    expect(missingDrafts.confirms).toHaveLength(1);
+    expect(missingDrafts.resumeCalls).toBe(0);
+
+    const junkDrafts = await runScenario({
+      autonomy_level: 'L3',
+      draftCases: [{ id: 'tc-w', write: true }],
+      junkDraftFiles: [
+        { name: 'notes.txt', content: 'ignored' },
+        { name: 'broken.yaml', content: '{' },
+        { name: 'scalar.yaml', content: 'just-a-string' },
+        { name: 'no-id.yaml', content: 'title: 无 id 用例' },
+      ],
+      pendingAfterWrite: ['ghost'],
+    });
+    expect(junkDrafts.confirms).toHaveLength(1);
+    expect(junkDrafts.resumeCalls).toBe(0);
+
+    const unreadableState = await runScenario({
+      autonomy_level: 'L3',
+      pendingAfterWrite: ['tc-w'],
+      removeTaskJsonAfterWrite: true,
+    });
+    expect(unreadableState.confirms).toHaveLength(1);
+    expect(unreadableState.resumeCalls).toBe(0);
+    expect(unreadableState.outcome.exit_code).toBe(3);
   });
 
   it('缺 write_approval 的写夹具保持待确认，按 blocked 计入且不假通过', async () => {
@@ -1082,7 +1235,10 @@ describe('runEvalSuite 写夹具自动确认', () => {
         now: () => EVAL_NOW,
         runTask: async (options: TaskStartOptions) => {
           const bundle = YAML.parse(fs.readFileSync(options.bundlePath, 'utf8')) as BundleDoc;
-          writeTaskOutputs(project.dir, bundle.task.task_id, { state: 'AWAITING_CONFIRMATION' });
+          writeTaskOutputs(project.dir, bundle.task.task_id, {
+            state: 'AWAITING_CONFIRMATION',
+            pending_approvals: ['tc-w', 'write'],
+          });
           return awaitingOutcome(bundle.task.task_id);
         },
         runConfirm: async () => {
@@ -1110,96 +1266,47 @@ describe('runEvalSuite 写夹具自动确认', () => {
   });
 
   it('自动确认/恢复失败记为 warning 且保持 blocked，不中断整个套件', async () => {
+    const writeFailed = await runScenario({
+      writeConfirmError: new V1Error('BLOCKED', '写策略未授权', { reasonCode: 'no_write_auth' }),
+    });
+    expect(writeFailed.confirms).toHaveLength(1);
+    expect(writeFailed.resumeCalls).toBe(0);
+    expect(writeFailed.outcome.exit_code).toBe(3);
+    const warnings = writeFailed.outcome.summary.warnings as string[];
+    expect(warnings.some((item) => item.includes('写审批自动确认失败'))).toBe(true);
+    expect(writeFailed.report.cases[0]).toMatchObject({ verdict_status: 'blocked', matched: false });
+
+    const resumeFailed = await runScenario({
+      autonomy_level: 'L3',
+      casesConfirmError: new Error('case confirm failed'),
+      resumeError: new Error('resume failed'),
+    });
+    expect(resumeFailed.confirms).toHaveLength(2);
+    const resumeWarnings = resumeFailed.outcome.summary.warnings as string[];
+    expect(resumeWarnings.some((item) => item.includes('写用例确认失败'))).toBe(true);
+    expect(resumeWarnings.some((item) => item.includes('写夹具恢复执行失败'))).toBe(true);
+    expect(resumeFailed.outcome.exit_code).toBe(3);
+
+    const pendingOnlyPlanConfirmCalls: Array<Record<string, unknown>> = [];
     const project = newProject();
     const dir = workspace();
     const suiteDir = writeSuite(dir, {
-      meta: { suite_id: 'suite-auto-fail' },
+      meta: { suite_id: 'suite-plan-pending' },
       fixtures: [
         {
           fixture: makeEvalFixture({
-            fixture_id: 'fp-auto-fail',
+            fixture_id: 'fp-plan-pending',
             execution_mode: 'full',
             execution: {
               write_policy: { status: 'approved' },
               capabilities_available: ['items.create'],
             },
+            autonomy_level: 'L3',
             write_approval: { approved_by: 'operator' },
           }),
         },
       ],
     });
-    const outDir = path.join(dir, 'out');
-    let resumeCalls = 0;
-    const outcome = await runEvalSuite(
-      { projectDir: project.dir, suite: suiteDir, variant: 'clean', repeat: 1, outDir, now: EVAL_NOW },
-      {
-        project,
-        now: () => EVAL_NOW,
-        runTask: async (options: TaskStartOptions) => {
-          const bundle = YAML.parse(fs.readFileSync(options.bundlePath, 'utf8')) as BundleDoc;
-          writeTaskOutputs(project.dir, bundle.task.task_id, { state: 'AWAITING_CONFIRMATION' });
-          return awaitingOutcome(bundle.task.task_id);
-        },
-        runConfirm: async () => {
-          throw new V1Error('BLOCKED', '写策略未授权', { reasonCode: 'no_write_auth' });
-        },
-        runResume: async () => {
-          resumeCalls += 1;
-          throw new Error('should not resume when confirm failed');
-        },
-      },
-    );
-    expect(resumeCalls).toBe(0);
-    expect(outcome.exit_code).toBe(3);
-    const warnings = outcome.summary.warnings as string[];
-    expect(warnings.some((item) => item.includes('写审批自动确认失败'))).toBe(true);
-    expect(readReport(outDir).cases[0]).toMatchObject({ verdict_status: 'blocked', matched: false });
-
-    let confirmCalls = 0;
-    const outResume = path.join(dir, 'out-resume-fail');
-    const resumeFailed = await runEvalSuite(
-      {
-        projectDir: project.dir,
-        suite: suiteDir,
-        variant: 'clean',
-        repeat: 1,
-        outDir: outResume,
-        now: EVAL_NOW,
-      },
-      {
-        project,
-        now: () => EVAL_NOW,
-        runTask: async (options: TaskStartOptions) => {
-          const bundle = YAML.parse(fs.readFileSync(options.bundlePath, 'utf8')) as BundleDoc;
-          writeTaskOutputs(project.dir, bundle.task.task_id, { state: 'AWAITING_CONFIRMATION' });
-          return awaitingOutcome(bundle.task.task_id);
-        },
-        runConfirm: async (options) => {
-          confirmCalls += 1;
-          if (options.scope === 'cases') {
-            throw new Error('case confirm failed');
-          }
-          return {
-            task_id: options.taskId,
-            approval_type: 'write',
-            confirmation_refs: [],
-            approval: {},
-            state: 'AWAITING_CONFIRMATION',
-            next_action: 'confirm',
-          };
-        },
-        runResume: async () => {
-          throw new Error('resume failed');
-        },
-      },
-    );
-    expect(confirmCalls).toBe(2);
-    const resumeWarnings = resumeFailed.summary.warnings as string[];
-    expect(resumeWarnings.some((item) => item.includes('写用例确认失败'))).toBe(true);
-    expect(resumeWarnings.some((item) => item.includes('写夹具恢复执行失败'))).toBe(true);
-    expect(resumeFailed.exit_code).toBe(3);
-
-    const pendingOnlyPlanConfirmCalls: Array<Record<string, unknown>> = [];
     const outPlan = path.join(dir, 'out-plan-pending');
     await runEvalSuite(
       {
@@ -1215,8 +1322,11 @@ describe('runEvalSuite 写夹具自动确认', () => {
         now: () => EVAL_NOW,
         runTask: async (options: TaskStartOptions) => {
           const bundle = YAML.parse(fs.readFileSync(options.bundlePath, 'utf8')) as BundleDoc;
-          writeTaskOutputs(project.dir, bundle.task.task_id, { state: 'AWAITING_CONFIRMATION' });
-          return { ...awaitingOutcome(bundle.task.task_id), pending_approvals: ['plan'] };
+          writeTaskOutputs(project.dir, bundle.task.task_id, {
+            state: 'AWAITING_CONFIRMATION',
+            pending_approvals: ['plan'],
+          });
+          return awaitingOutcome(bundle.task.task_id, ['plan']);
         },
         runConfirm: async (options) => {
           pendingOnlyPlanConfirmCalls.push({ ...options });

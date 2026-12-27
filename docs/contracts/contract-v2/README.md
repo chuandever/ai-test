@@ -1,10 +1,10 @@
-# aitest contract-v2 草案 · 索引、变更清单与实现任务卡（rev 4）
+# aitest contract-v2 · 索引、变更清单与实现任务卡（rev 5）
 
 | 项 | 值 |
 |---|---|
 | 任务 | RE-1001-21（AE-1936）P2 契约与架构设计：任务级写用例编译与写阶段清理/恢复口径（Q25/Q26） |
-| 依据 | 根 AE-1877 / RE-1001 baseline-v2（D-062、D-063）；`contract-v1`（`api-contract.md` rev 7，D-012 冻结） |
-| 契约版本 | `contract-v2` 增量草案 rev 4（G1 收尾复审 Q22–Q25 已修订；待 G1 复审；通过并归档后生效；未通过前 `contract-v1` 仍为现行权威源） |
+| 依据 | 根 AE-1877 / RE-1001 baseline-v2（D-062、D-063）+ baseline-v3（D-079，2026-12-27）；`contract-v1`（`api-contract.md` rev 7，D-012 冻结） |
+| 契约版本 | `contract-v2` rev 5（2026-12-26 G1 通过并冻结，D-066；2026-12-27 baseline-v3 / D-079 修订，见 §2.3） |
 | 源码基线 | `github.com/chuandever/ai-test` `agent/feature/ae-1921` @ `4a2831a182ed4190935e8d8f02d302f7aa2a02cf`（PR #16，D-063；合并后取根分支最新 SHA） |
 | 适配卡 / 手册 | 适配卡 v2（doc `9e51696d-374a-49c5-92b5-ea2829d82e10` rev 4）；手册 `chuan-squad-knowledge/references/projects/aitest/README.md`（manifest 一致） |
 | 日期 | 2026-12-26 |
@@ -68,6 +68,16 @@
 | **Q23【阻塞】** §2.3/§15.8 残留旧「默认取消残留仍 CANCELLED」表述 | 已修订 | api §2.3 TaskState `CANCELLED` 行与响应状态表 `CANCELLED`/`BLOCKED` 行统一；design §15.8 状态图改为 `mode=cancel && residue==0 → CANCELLED` / `residue>0（默认或 resumable）→ BLOCKED+blocked_irreversible`；全文 grep 无默认取消残留仍判 CANCELLED 的旧表述残留 |
 | **Q24【建议】** 零条目成功的清理回读未要求非空 | 已修订 | 零条目成功要求 `readback.post_cleanup_total >= 1` 且 `post_cleanup_passed === post_cleanup_total`（skip 不计、空集合不得判成功）；api §6.10、design §15.10、P2-3/P2-5 单测点 |
 | **Q25【建议】** 收尾文档同步 | 已修订 | README §2 Q5 历史行标注由 Q19 写闭环健康口径取代；README §9 标题更新为 rev 4；api §6.5 与 design §15.8 明确**所有取消路径（idle/活动执行器）均写 `task.json.cancellation`**（idle `requested_at=resolved_at=调用时刻`，`mode=cancel|resumable`，`outcome=cancelled|resumable_stop|residue`）；无取消不出现该字段 |
+
+## 2.3 冻结后修订索引（rev 5 / baseline-v3，2026-12-27，D-079）
+
+| 修订 | 位置 | 内容 |
+|---|---|---|
+| Q1（AE-1974 评审） | `api-contract.md` §6.10、`design.md` §15.10 | 夹具 `write_approval` 除 `task confirm --scope write --all` 外，仅在 L3、无 `plan`/`design` 待确认、且剩余待确认项均为写用例（非迁移草稿）时，以同一 `approved_by` 仅对剩余写用例执行 `task confirm --scope cases --case <id...>`（不得 `--all`）后再 `task resume`；不满足条件则保持 `AWAITING_CONFIRMATION` 按 `blocked` 计（不假通过） |
+| Q2（AE-1974 评审） | `design.md` §15.10 B1 行 | B1 修订为 `rw-b1-blank-title` / 类别「非法输入仍保存」/ 提交空白标题 `" "`（与冻结验证底座 `B1-validation-missing` 一致；clean 基线无最大长度规则） |
+| Q7（AE-1974 评审，D-072 范围确认） | `api-contract.md` §6.10、`design.md` §8.2 | 多 repeat 下 `acceptance_criteria_coverage`、`test_point_coverage`、`expected_source_coverage`、`evidence_completeness` 按每轮分别判定取最差轮，不跨轮求和；其余计数/比率指标沿用原聚合口径 |
+| Q3/Q4（验证底座对齐，不改契约语义） | 验证底座 `B4-delete-still-visible` / `B5-validation-hint-missing` 补丁 | B4 改为「DELETE 204、详情 GET 404、列表仍展示（含 articlesCount）」；B5 改为「4xx 但响应体不含 `title` 提示文本」；由拆解员另立底座对齐小单处理（见台账 D-080） |
+| Q5（Q45/Q48/Q49） | 另立独立小单（stage 8，依赖 P2-5 完成） | 后端研发工程师承接 Q45 工具构建 SHA 绑定、Q48 校验边界（含登录自包含误拦）、Q49 汇总项；不并入 P2-5 本单（见台账 D-081） |
 
 ## 3. contract-v2 变更记录（相对 contract-v1 rev 7）
 

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import YAML from 'yaml';
@@ -7,7 +8,7 @@ import { validateWithSchema } from '../contracts/loader.js';
 import { errorMessage } from '../core/errors.js';
 import { exists, readTextFile, writeJsonFile, writeTextFile } from '../core/fsx.js';
 import { loadProject } from '../core/project.js';
-import { runTaskConfirm, runTaskResume, runTaskStart } from '../orchestrator/engine.js';
+import { readTaskStatus, runTaskConfirm, runTaskResume, runTaskStart } from '../orchestrator/engine.js';
 import type {
   OrchestratorDeps,
   TaskConfirmOptions,
@@ -18,7 +19,7 @@ import type {
 } from '../orchestrator/engine.js';
 import type { InputBundle } from '../contracts/types.js';
 import type { LoadedProject } from '../types.js';
-import { generateTaskId } from '../orchestrator/taskStore.js';
+import { generateTaskId, taskPaths } from '../orchestrator/taskStore.js';
 import { buildRowDetail, collectTaskSnapshot } from './collect.js';
 import { buildFixtureInputBundle, loadEvaluationSuite, selectEvaluationFixtures } from './fixtures.js';
 import { computeEvaluationMetrics, evaluateGates } from './metrics.js';
@@ -68,10 +69,65 @@ interface AutoConfirmParams {
   warnings: string[];
 }
 
+interface DraftCaseFlags {
+  write: boolean;
+  migration: boolean;
+}
+
+/** 读取任务草稿用例的写用例与迁移草稿标记，用于判断剩余待确认项能否自动确认。 */
+function readDraftCaseFlags(projectDir: string, taskId: string): Map<string, DraftCaseFlags> {
+  const flags = new Map<string, DraftCaseFlags>();
+  const draftDir = taskPaths(projectDir, taskId).casesDraft;
+  if (!exists(draftDir)) {
+    return flags;
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(draftDir, { withFileTypes: true });
+  } catch {
+    return flags;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.ya?ml$/i.test(entry.name)) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = YAML.parse(readTextFile(path.join(draftDir, entry.name)));
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed)) {
+      continue;
+    }
+    const id = asNonEmptyString(parsed.id);
+    if (id === undefined) {
+      continue;
+    }
+    flags.set(id, {
+      write: parsed.write === true || parsed.phase === 2 || parsed.read_only === false,
+      migration: parsed.migration !== undefined,
+    });
+  }
+  return flags;
+}
+
+function pendingApprovalsOf(projectDir: string, taskId: string): string[] {
+  try {
+    const pending = readTaskStatus(projectDir, taskId).data.pending_approvals;
+    return Array.isArray(pending)
+      ? pending.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 写夹具自动确认：仅当任务停在 AWAITING_CONFIRMATION 且待确认项含 write、夹具声明 write_approval 时，
- * 以 approved_by 执行 task confirm --scope write --all 并恢复执行。写用例同时需要用例确认，
- * 确认写审批后仍待确认时以同一 approved_by 确认用例再 resume；未声明 write_approval 的写夹具保持待确认。
+ * 以 approved_by 执行 task confirm --scope write --all。确认后仍待确认时，仅在夹具自主级别为 L3、
+ * 待确认项不含 plan/design、且剩余待确认项均为非迁移草稿写用例时，仅对这些写用例执行用例确认，
+ * 再 resume；任一守卫不满足则保持待确认，由报告按 blocked 计入。
  */
 async function autoConfirmWriteFixture(params: AutoConfirmParams): Promise<TaskRunOutcome> {
   const { fixture, project, taskId, bundle, outcome, orchestratorDeps, runConfirm, runResume, warnings } = params;
@@ -88,9 +144,19 @@ async function autoConfirmWriteFixture(params: AutoConfirmParams): Promise<TaskR
     return outcome;
   }
   const approvalRef = fixtureApprovalRef(fixture, bundle);
-  let confirmedWrite = false;
+  const resume = async (): Promise<TaskRunOutcome> => {
+    try {
+      return await runResume({ project, taskId }, orchestratorDeps);
+    } catch (error) {
+      warnings.push(
+        `任务 ${taskId}（夹具 ${fixture.fixture_id}）写夹具恢复执行失败：${errorMessage(error)}`,
+      );
+      return outcome;
+    }
+  };
+  let confirmed: TaskConfirmOutcome;
   try {
-    const confirmed = await runConfirm(
+    confirmed = await runConfirm(
       {
         project,
         taskId,
@@ -101,35 +167,46 @@ async function autoConfirmWriteFixture(params: AutoConfirmParams): Promise<TaskR
       },
       orchestratorDeps,
     );
-    confirmedWrite = true;
-    if (confirmed.state === 'AWAITING_CONFIRMATION') {
-      try {
-        await runConfirm(
-          { project, taskId, scope: 'cases', all: true, by: approvedBy },
-          orchestratorDeps,
-        );
-      } catch (error) {
-        warnings.push(
-          `任务 ${taskId}（夹具 ${fixture.fixture_id}）写用例确认失败：${errorMessage(error)}`,
-        );
-      }
-    }
   } catch (error) {
     warnings.push(
       `任务 ${taskId}（夹具 ${fixture.fixture_id}）写审批自动确认失败：${errorMessage(error)}`,
     );
+    return outcome;
   }
-  if (!confirmedWrite) {
+  if (confirmed.state !== 'AWAITING_CONFIRMATION') {
+    return resume();
+  }
+  const pendingAfter = pendingApprovalsOf(project.dir, taskId);
+  const draftFlags = readDraftCaseFlags(project.dir, taskId);
+  const hasPlanOrDesign = pendingAfter.includes('plan') || pendingAfter.includes('design');
+  const remainingWriteCaseIds = pendingAfter.every((item) => {
+    if (item === 'plan' || item === 'design' || item === 'write') {
+      return false;
+    }
+    const flags = draftFlags.get(item);
+    return flags !== undefined && flags.write && !flags.migration;
+  })
+    ? pendingAfter
+    : [];
+  const guardSatisfied =
+    bundle.task?.autonomy_level === 'L3' &&
+    !hasPlanOrDesign &&
+    pendingAfter.length > 0 &&
+    remainingWriteCaseIds.length === pendingAfter.length;
+  if (!guardSatisfied) {
     return outcome;
   }
   try {
-    return await runResume({ project, taskId }, orchestratorDeps);
+    await runConfirm(
+      { project, taskId, scope: 'cases', caseIds: remainingWriteCaseIds, by: approvedBy },
+      orchestratorDeps,
+    );
   } catch (error) {
     warnings.push(
-      `任务 ${taskId}（夹具 ${fixture.fixture_id}）写夹具恢复执行失败：${errorMessage(error)}`,
+      `任务 ${taskId}（夹具 ${fixture.fixture_id}）写用例确认失败：${errorMessage(error)}`,
     );
-    return outcome;
   }
+  return resume();
 }
 
 function validateParams(params: EvalRunParams): void {
