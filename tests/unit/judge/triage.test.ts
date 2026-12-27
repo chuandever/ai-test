@@ -252,6 +252,77 @@ describe('triage 触发条件', () => {
     expect(applyTriage(blockedVerdict, blockedOutcome).triage_source).toBe('brain');
   });
 
+  it('failed_steps 上下文包含 error、assertions 与脱敏后的 readback（含 expect_rejection 与响应体预览）', async () => {
+    const caseDef = failureCase();
+    const rawPreview = '{"errors":{},"token":"raw-secret"}';
+    const run = makeRunResult({
+      status: 'failed',
+      steps: [
+        makeStepResult({
+          id: 'check',
+          action: 'seed',
+          status: 'failed',
+          error: {
+            code: 'EXPECTED_REJECTION_NOT_MET',
+            message: `写请求未按预期被拒绝：HTTP 状态符合期望（HTTP 422）、响应体未包含 \`title\`（响应体预览：${rawPreview}）`,
+          },
+          assertions: [
+            makeAssertion({
+              kind: 'expect_rejection',
+              expected: 'HTTP 400/422 且响应体包含 title',
+              actual: `HTTP 状态符合期望（HTTP 422）、响应体未包含 \`title\`（响应体预览：${rawPreview}）`,
+              passed: false,
+            }),
+          ],
+          readback: {
+            request: { method: 'POST', url: '/api/articles', status: 422 },
+            body_preview: rawPreview,
+            expect_rejection: {
+              status: 422,
+              expected_status: [400, 422],
+              body_contains: 'title',
+              matched: false,
+            },
+            authorization: 'Bearer raw-token',
+            token: 'raw-token-2',
+          },
+        }),
+      ],
+    });
+    const adapter = new MockBrainAdapter({
+      handler: (request) => ({ response: validResponse(request, [validAttribution()]) }),
+    });
+    const verdict = judgeCase({ taskId: 'task-1', caseDefinition: caseDef, run });
+    const outcome = await runTriage({
+      taskId: 'task-1',
+      caseDefinition: caseDef,
+      run,
+      verdict,
+      adapter,
+    });
+    const failedSteps = outcome.request?.context.failed_steps as Array<Record<string, unknown>>;
+    expect(failedSteps).toHaveLength(1);
+    const step = failedSteps[0]!;
+    expect((step.error as Record<string, unknown>).message).toContain(
+      'HTTP 状态符合期望（HTTP 422）、响应体未包含 `title`',
+    );
+    const assertions = step.assertions as Array<Record<string, unknown>>;
+    expect(assertions[0]).toMatchObject({ kind: 'expect_rejection', passed: false });
+    expect(String(assertions[0]?.actual)).toContain('响应体未包含 `title`');
+    expect(step.readback).toMatchObject({
+      request: { method: 'POST', url: '/api/articles', status: 422 },
+      body_preview: '{"errors":{},"token":"***"}',
+      expect_rejection: {
+        status: 422,
+        expected_status: [400, 422],
+        body_contains: 'title',
+        matched: false,
+      },
+    });
+    expect(JSON.stringify(step)).not.toContain('raw-secret');
+    expect(JSON.stringify(step)).not.toContain('raw-token');
+  });
+
   it('judgeCaseWithTriage 在 fail 时自动触发并应用归因', async () => {
     const caseDef = failureCase();
     const run = failureRun();

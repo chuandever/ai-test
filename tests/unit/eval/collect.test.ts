@@ -886,7 +886,21 @@ describe('buildRowDetail', () => {
     expect(pendingEntry.writeClosuresSucceeded).toBe(0);
   });
 
-  it('零账本条目：要求 completed=true、expect_rejection 与非空且全部通过的清理回读', () => {
+  it('零账本条目：要求 completed=true、expect_rejection 与有有效观测的清理回读，回读断言失败仍计闭环成功', () => {
+    const observedReadback = (result: 'passed' | 'failed') => ({
+      step_id: 'q1',
+      capability: 'items.list',
+      result,
+      readback: { status: 200, body_preview: '{"articlesCount":0}' },
+      assertions: [
+        {
+          kind: 'readback',
+          expected: 'articlesCount=0',
+          actual: result === 'passed' ? 'articlesCount=0' : 'articlesCount=1',
+          passed: result === 'passed',
+        },
+      ],
+    });
     const baseClosure = (overrides: Record<string, unknown>) => ({
       schema: 'aitest/write-closure@1',
       task_id: 'task-1',
@@ -899,7 +913,7 @@ describe('buildRowDetail', () => {
           completed: true,
           ledger_totals: { writes: 0, cleaned: 0, restored: 0, applied: 0, aborted: 0, residue: 0 },
           entries: [],
-          post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+          post_cleanup_readback: [observedReadback('passed')],
           ...overrides,
         },
       ],
@@ -936,9 +950,9 @@ describe('buildRowDetail', () => {
     const failedReadback = build({
       verdicts: [{ case_id: 'tc-z', status: 'pass' }],
       cases: [rejectionCase],
-      writeClosure: baseClosure({ post_cleanup_readback: [{ step_id: 'q1', result: 'failed' }] }),
+      writeClosure: baseClosure({ post_cleanup_readback: [observedReadback('failed')] }),
     });
-    expect(failedReadback.writeClosuresSucceeded).toBe(0);
+    expect(failedReadback.writeClosuresSucceeded).toBe(1);
 
     const incomplete = build({
       verdicts: [{ case_id: 'tc-z', status: 'blocked' }],
@@ -961,7 +975,141 @@ describe('buildRowDetail', () => {
     expect(noClosure.writeClosuresSucceeded).toBe(0);
   });
 
+  it('零账本条目按有效观测判定：B4 失败回读成功，blocked/skip/无观测/占位/writes>0 与 0 条仍失败', () => {
+    const rejectionCase = {
+      id: 'tc-z',
+      write: true,
+      steps: [
+        {
+          id: 's1',
+          action: 'seed_data',
+          capability: 'items.create',
+          expect_rejection: { status: [400, 422], body_contains: 'title' },
+        },
+      ],
+    };
+    const closureWith = (
+      readbacks: Array<Record<string, unknown>>,
+      overrides: Partial<Record<'writes' | 'post_cleanup_total', number>> = {},
+    ) => ({
+      schema: 'aitest/write-closure@1',
+      task_id: 'task-1',
+      generated_at: 't',
+      cases: [
+        {
+          case_id: 'tc-z',
+          run_id: 'run-1',
+          status: 'failed',
+          completed: true,
+          ledger_totals: {
+            writes: overrides.writes ?? 0,
+            cleaned: 0,
+            restored: 0,
+            applied: 0,
+            aborted: 0,
+            residue: 0,
+          },
+          entries: [],
+          post_cleanup_readback: readbacks,
+        },
+      ],
+      cleanup: { attempted: 0, ok: 0, residue: 0, pending: 0 },
+      readback: {
+        entries_total: 0,
+        entries_passed: 0,
+        post_cleanup_total: overrides.post_cleanup_total ?? readbacks.length,
+        post_cleanup_passed: 0,
+      },
+      residue: [],
+    });
+    const failedObservation = {
+      step_id: 'q1',
+      capability: 'items.list',
+      result: 'failed',
+      readback: { status: 200, body_preview: '{"articlesCount":1}' },
+      assertions: [
+        { kind: 'readback', expected: 'articlesCount=0', actual: 'articlesCount=1', passed: false },
+      ],
+    };
+    const succeeded = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail', attribution_category: 'product_defect' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([failedObservation]),
+    });
+    expect(succeeded.writeClosuresSucceeded).toBe(1);
+
+    const assertionsOnly = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([
+        {
+          step_id: 'q1',
+          result: 'failed',
+          assertions: [{ kind: 'readback', actual: 'articlesCount=1', passed: false }],
+        },
+      ]),
+    });
+    expect(assertionsOnly.writeClosuresSucceeded).toBe(1);
+
+    const blockedResult = build({
+      verdicts: [{ case_id: 'tc-z', status: 'blocked' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([{ ...failedObservation, result: 'blocked' }]),
+    });
+    expect(blockedResult.writeClosuresSucceeded).toBe(0);
+
+    const skippedResult = build({
+      verdicts: [{ case_id: 'tc-z', status: 'blocked' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([
+        { ...failedObservation, readback: { skipped: true, reason: 'handle_not_registered' } },
+      ]),
+    });
+    expect(skippedResult.writeClosuresSucceeded).toBe(0);
+
+    const noObservation = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([{ step_id: 'q1', result: 'failed' }]),
+    });
+    expect(noObservation.writeClosuresSucceeded).toBe(0);
+
+    const placeholderObservation = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([
+        {
+          step_id: 'q1',
+          result: 'failed',
+          readback: { body_preview: '***' },
+          assertions: [{ kind: 'readback', actual: '***', passed: false }],
+        },
+      ]),
+    });
+    expect(placeholderObservation.writeClosuresSucceeded).toBe(0);
+
+    const writesNonZero = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([failedObservation], { writes: 1 }),
+    });
+    expect(writesNonZero.writeClosuresSucceeded).toBe(0);
+
+    const zeroTotal = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail' }],
+      cases: [rejectionCase],
+      writeClosure: closureWith([failedObservation], { post_cleanup_total: 0 }),
+    });
+    expect(zeroTotal.writeClosuresSucceeded).toBe(0);
+  });
+
   it('零账本条目：全 skip 回读不成功；意外 2xx 与 seeded 预期拒绝失败仍按写闭环计成功', () => {
+    const observation = {
+      readback: { status: 200, body_preview: '{"articlesCount":0}' },
+      assertions: [
+        { kind: 'readback', expected: 'articlesCount=0', actual: 'articlesCount=0', passed: true },
+      ],
+    };
     const closureBase = (overrides: Record<string, unknown> = {}) => ({
       schema: 'aitest/write-closure@1',
       task_id: 'task-1',
@@ -974,7 +1122,7 @@ describe('buildRowDetail', () => {
           completed: true,
           ledger_totals: { writes: 0, cleaned: 0, restored: 0, applied: 0, aborted: 0, residue: 0 },
           entries: [],
-          post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+          post_cleanup_readback: [{ step_id: 'q1', result: 'passed', ...observation }],
         },
       ],
       cleanup: { attempted: 0, ok: 0, residue: 0, pending: 0 },
@@ -1070,7 +1218,7 @@ describe('buildRowDetail', () => {
             completed: true,
             ledger_totals: { writes: 1, cleaned: 1, restored: 0, applied: 0, aborted: 0, residue: 0 },
             entries: [],
-            post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+            post_cleanup_readback: [{ step_id: 'q1', result: 'passed', ...observation }],
           },
         ],
         cleanup: { attempted: 1, ok: 1, residue: 0, pending: 0 },
