@@ -6,6 +6,7 @@ import { shortHash8, validateWithSchema } from '../contracts/loader.js';
 import { CONTRACT_VERSION } from '../contracts/constants.js';
 import type { ConfigV1, CleanupSummary, TaskCancellation } from '../contracts/types.js';
 import { TOOL_VERSION } from '../core/version.js';
+import { toolBuildInfo } from '../core/buildInfo.js';
 import {
   ensureDir,
   exists,
@@ -15,7 +16,7 @@ import {
   relativePosix,
   writeJsonFile,
 } from '../core/fsx.js';
-import type { Blocker } from '../types.js';
+import type { Blocker, ToolBuildInfo } from '../types.js';
 import type { TaskBudgetSnapshot } from '../execute/budget.js';
 import { initialBudgets, initialRetries, type RetriesSnapshot } from './budgets.js';
 import {
@@ -141,6 +142,7 @@ export interface TaskDocument {
     prompt_version: string;
     model: string | null;
     backend: 'multica-agent' | 'http' | 'mock';
+    tool_build?: ToolBuildInfo;
   };
 }
 
@@ -320,6 +322,7 @@ export function createTaskDocument(params: CreateTaskDocumentParams): TaskDocume
       prompt_version: params.config.brain.prompt_version,
       model: params.model,
       backend: params.config.brain.backend,
+      tool_build: toolBuildInfo(),
     },
   };
 }

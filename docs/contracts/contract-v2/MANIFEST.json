@@ -92,8 +92,8 @@
     },
     {
       "path": "schemas/v1/evaluation-report.schema.json",
-      "sha256": "524f26a366badadf6c8c30ea9e2f3b6e69966c3c1b503d1ba8e290d9e2da8c34",
-      "bytes": 3519
+      "sha256": "0109556631eee997b0d8050eafc7020bb09fec7b99a1c52d7582179e296c5d7c",
+      "bytes": 3912
     },
     {
       "path": "schemas/v1/input-bundle.schema.json",
@@ -142,8 +142,8 @@
     },
     {
       "path": "schemas/v1/task-state.schema.json",
-      "sha256": "6f23c91f6b6b8b5c203ddb622fd96df69e8ff372d0d539371e67f7493766523e",
-      "bytes": 8186
+      "sha256": "9549d435e72590b594377a1f477a574f624d760fab23ee13e086114e31208143",
+      "bytes": 8579
     },
     {
       "path": "schemas/v1/test-case-v1.schema.json",
@@ -367,8 +367,8 @@
     },
     {
       "path": "examples/evaluation-report.example.json",
-      "sha256": "20709816bad87884de7bb7927614a76dc7e5c70f6d9dcbb9edcad3ea11ad195e",
-      "bytes": 2609
+      "sha256": "3742296df9a3479d410efc1d4c32adf559ae8f3adb893ce17a79df67ad7f3b0b",
+      "bytes": 2758
     },
     {
       "path": "examples/input-bundle.example.yaml",
@@ -637,8 +637,8 @@
     },
     {
       "path": "examples/task-state.example.json",
-      "sha256": "13a6b03768b740fc1c9159efb248c2d7ddd81b114242a574ae22ce1d608d1689",
-      "bytes": 4232
+      "sha256": "5a44715f3d4916e93b4ac2eb9b3b2032cfb3ab39edc93824038598a7679b5b13",
+      "bytes": 4381
     },
     {
       "path": "examples/test-case.example.yaml",

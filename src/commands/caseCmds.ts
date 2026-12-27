@@ -25,6 +25,10 @@ import { requireEnvironment } from '../core/project.js';
 import { requireRequirement } from '../core/requirements.js';
 import { writeRunArtifacts } from '../core/report.js';
 import type { LoadedProject } from '../types.js';
+import {
+  captureStorageStateBaseline,
+  restoreStorageStateBaseline,
+} from '../orchestrator/storageIsolation.js';
 import { emit, exitCodeForRunStatus, jsonMode, projectOf, type CliContext } from './context.js';
 import { optionalEnum, optionalPositiveNumber } from './options.js';
 
@@ -319,6 +323,7 @@ export function registerCaseCommands(program: Command, context: CliContext): voi
       const capture = effectiveCaseCapture(project, definition);
       const { runDir, evidenceDir } = createRunDirectory(project, isoMonth(new Date(startedAt)), runId);
       const audit = new AuditLog(project, runId, runDir);
+      const storageBaseline = captureStorageStateBaseline(project, environment.base_url);
       const session = await openSession(project, {
         headed: options.headed === true,
         runId,
@@ -456,6 +461,7 @@ export function registerCaseCommands(program: Command, context: CliContext): voi
         context.exitCode = exitCodeForRunStatus(result.status);
       } finally {
         await session.close();
+        restoreStorageStateBaseline(storageBaseline);
       }
     });
 }

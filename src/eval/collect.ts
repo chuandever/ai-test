@@ -6,6 +6,7 @@ import YAML from 'yaml';
 import type { TestCaseV1, TestPlan, Verdict, WriteClosure, WriteClosureCase } from '../contracts/types.js';
 import type { CleanupLedgerEntry, CleanupLedgerSnapshot } from '../execute/cleanupLedger.js';
 import { taskPaths } from '../orchestrator/taskStore.js';
+import { matchOutOfScopeCriteria } from '../plan/outOfScope.js';
 import {
   aggregateRunStatus,
   aggregateVerdictStatus,
@@ -241,36 +242,10 @@ function outOfScopeCriteria(
   fixture: EvaluationFixture,
   snapshot: TaskOutputSnapshot,
 ): Set<string> {
-  const entries: unknown[] = snapshot.plan?.scope?.out_of_scope ?? [];
-  const texts: string[] = [];
-  for (const entry of entries) {
-    if (isRecord(entry)) {
-      if (typeof entry.item === 'string' && entry.item.trim() !== '') {
-        texts.push(entry.item);
-      }
-      if (typeof entry.reason === 'string' && entry.reason.trim() !== '') {
-        texts.push(entry.reason);
-      }
-    } else if (typeof entry === 'string' && entry.trim() !== '') {
-      texts.push(entry);
-    }
-  }
-  const excluded = new Set<string>();
-  if (texts.length === 0) {
-    return excluded;
-  }
-  for (const criterion of fixture.acceptance_criteria) {
-    const text = typeof criterion.text === 'string' ? criterion.text : '';
-    if (
-      texts.some(
-        (entry) =>
-          entry.includes(criterion.id) || (text.length > 0 && entry.includes(text)),
-      )
-    ) {
-      excluded.add(criterion.id);
-    }
-  }
-  return excluded;
+  return matchOutOfScopeCriteria(
+    snapshot.plan?.scope?.out_of_scope ?? [],
+    fixture.acceptance_criteria.map((criterion) => ({ id: criterion.id, text: criterion.text })),
+  );
 }
 
 function computeAcceptanceCriteriaCoverage(

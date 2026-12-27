@@ -680,6 +680,27 @@ describe('planValidator validateTestPlan', () => {
       }).errors.some((error) => error.code === 'plan_uncovered_acceptance_criterion'),
     ).toBe(false);
 
+    const boundary = structuredClone(base());
+    boundary.scope.out_of_scope = [
+      { item: 'AC-1', reason: '理由提到 AC-10 仍待覆盖' },
+    ];
+    boundary.test_points[0]!.acceptance_criterion_ids = ['AC-1'];
+    const boundaryErrors = validateTestPlan(boundary, {
+      bundle: context().bundle,
+      acceptanceCriteria: ['AC-1', 'AC-10'],
+      model,
+    }).errors;
+    expect(
+      boundaryErrors.some(
+        (error) =>
+          error.code === 'plan_uncovered_acceptance_criterion' &&
+          error.message.includes('AC-10'),
+      ),
+    ).toBe(true);
+    expect(
+      boundaryErrors.some((error) => error.message.includes('未覆盖验收标准：AC-1')),
+    ).toBe(false);
+
     const noOracle = structuredClone(base());
     noOracle.test_points[0]!.oracle.source_refs = [];
     expect(codes(noOracle)).toContain('plan_missing_oracle');

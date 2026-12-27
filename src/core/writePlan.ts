@@ -4,6 +4,7 @@ import YAML from 'yaml';
 
 import { configError } from './errors.js';
 import { parseCheckSpec } from './checkSpec.js';
+import { containsSecretReference } from './template.js';
 import type { WriteActionName, WritePlan, WritePlanStep } from '../types.js';
 
 export const WRITE_ACTIONS: WriteActionName[] = [
@@ -147,6 +148,15 @@ export function parseWritePlan(raw: unknown): { plan?: WritePlan; errors: string
     if (inputRaw !== undefined && (typeof inputRaw !== 'object' || Array.isArray(inputRaw) || inputRaw === null)) {
       errors.push(`步骤 ${stepId} 的 input 必须是对象`);
     }
+    if (inputRaw !== undefined && containsSecretReference(inputRaw)) {
+      errors.push(`步骤 ${stepId} 的 input 不得包含 \${secret:...} 凭据引用`);
+    }
+    if (stepRecord.expect !== undefined && containsSecretReference(stepRecord.expect)) {
+      errors.push(`步骤 ${stepId} 的 expect 不得包含 \${secret:...} 凭据引用`);
+    }
+    if (stepRecord.idempotency_key !== undefined && containsSecretReference(stepRecord.idempotency_key)) {
+      errors.push(`步骤 ${stepId} 的 idempotency_key 不得包含 \${secret:...} 凭据引用`);
+    }
     const expectRejection = parseExpectRejection(
       stepRecord.expect_rejection,
       errors,
@@ -229,6 +239,18 @@ export function parseWritePlan(raw: unknown): { plan?: WritePlan; errors: string
           (typeof inputRaw !== 'object' || Array.isArray(inputRaw) || inputRaw === null)
         ) {
           errors.push(`清理步骤 ${stepId} 的 input 必须是对象`);
+        }
+        if (inputRaw !== undefined && containsSecretReference(inputRaw)) {
+          errors.push(`清理步骤 ${stepId} 的 input 不得包含 \${secret:...} 凭据引用`);
+        }
+        if (stepRecord.expect !== undefined && containsSecretReference(stepRecord.expect)) {
+          errors.push(`清理步骤 ${stepId} 的 expect 不得包含 \${secret:...} 凭据引用`);
+        }
+        if (
+          stepRecord.idempotency_key !== undefined &&
+          containsSecretReference(stepRecord.idempotency_key)
+        ) {
+          errors.push(`清理步骤 ${stepId} 的 idempotency_key 不得包含 \${secret:...} 凭据引用`);
         }
         cleanupSteps?.push({
           id: stepId,

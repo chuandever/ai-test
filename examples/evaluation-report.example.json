@@ -64,6 +64,11 @@
   "environment": {
     "base_url": "http://127.0.0.1:3000",
     "commit": "abc1234",
-    "reset_ref": "scripts/reset.sh"
+    "reset_ref": "scripts/reset.sh",
+    "tool_build": {
+      "git_commit": "0123456789abcdef0123456789abcdef01234567",
+      "artifact_sha256": "unknown",
+      "source": "git"
+    }
   }
 }

@@ -1,5 +1,6 @@
 import { sha256Text } from './fsx.js';
 import { listSourceRecords } from './sources.js';
+import { toolBuildInfo } from './buildInfo.js';
 import { TOOL_VERSION } from './version.js';
 import type { LoadedProject, ResourceHashInfo, RunVersionInfo } from '../types.js';
 
@@ -53,6 +54,7 @@ export function versionMeta(project: LoadedProject): RunVersionInfo {
     tool: TOOL_VERSION,
     sources,
     environment: project.data.environments[0]?.base_url ?? null,
+    tool_build: toolBuildInfo(),
   };
 }
 

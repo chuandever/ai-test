@@ -5,6 +5,7 @@ import type { ConfigV1, InputBundle, SystemModel, TestPlan } from '../contracts/
 import { capabilityAvailability, registeredCapabilityNames, type CapabilityTableEntry } from './capability.js';
 import { isExcludedTestPoint } from './coverage.js';
 import { executionModeAllowsWrite } from './risk.js';
+import { matchOutOfScopeCriteria } from './outOfScope.js';
 
 export type PlanErrorCode =
   | 'plan_uncovered_acceptance_criterion'
@@ -166,21 +167,14 @@ export function validateTestPlan(
   for (const criterion of options.bundle?.task?.acceptance_criteria ?? []) {
     acTexts.set(criterion.id, criterion.text ?? '');
   }
-  const outOfScopeTexts: string[] = [];
-  for (const entry of plan.scope?.out_of_scope ?? []) {
-    if (isRecord(entry)) {
-      if (typeof entry.item === 'string') outOfScopeTexts.push(entry.item);
-      if (typeof entry.reason === 'string') outOfScopeTexts.push(entry.reason);
-    } else if (typeof entry === 'string') {
-      outOfScopeTexts.push(entry);
-    }
-  }
-  const isExcused = (criterionId: string): boolean => {
-    const text = acTexts.get(criterionId) ?? '';
-    return outOfScopeTexts.some(
-      (entry) => entry.includes(criterionId) || (text.length > 0 && entry.includes(text)),
-    );
-  };
+  const excusedCriteria = matchOutOfScopeCriteria(
+    plan.scope?.out_of_scope ?? [],
+    acceptanceCriteria.map((criterionId) => ({
+      id: criterionId,
+      text: acTexts.get(criterionId) ?? '',
+    })),
+  );
+  const isExcused = (criterionId: string): boolean => excusedCriteria.has(criterionId);
 
   const phaseEntries = Array.isArray(plan.strategy?.phases) ? plan.strategy.phases : [];
   const writePointIds = new Set<string>();

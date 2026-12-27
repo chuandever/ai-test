@@ -532,10 +532,19 @@ export interface RunStateInfo {
   evidence?: string;
 }
 
+export type ToolBuildSource = 'env' | 'build-info' | 'git' | 'artifact' | 'none';
+
+export interface ToolBuildInfo {
+  git_commit: string;
+  artifact_sha256: string;
+  source: ToolBuildSource;
+}
+
 export interface RunVersionInfo {
   tool: string;
   sources: Array<{ name: string; commit: string | null }>;
   environment?: string | null;
+  tool_build?: ToolBuildInfo;
 }
 
 export interface ResourceHashInfo {

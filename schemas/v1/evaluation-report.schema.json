@@ -81,7 +81,17 @@
       "properties": {
         "base_url": { "type": "string" },
         "commit": { "type": "string" },
-        "reset_ref": { "type": "string" }
+        "reset_ref": { "type": "string" },
+        "tool_build": {
+          "type": "object",
+          "required": ["git_commit", "artifact_sha256", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "git_commit": { "type": "string" },
+            "artifact_sha256": { "type": "string" },
+            "source": { "enum": ["env", "build-info", "git", "artifact", "none"] }
+          }
+        }
       }
     },
     "baseline_ref": { "type": "string" }

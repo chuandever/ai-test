@@ -7,7 +7,7 @@ import type {
   TaskRunOutcome,
   TaskStartOptions,
 } from '../orchestrator/engine.js';
-import type { LoadedProject } from '../types.js';
+import type { LoadedProject, ToolBuildInfo } from '../types.js';
 
 /** 评估门禁阈值（按评估指标口径固定，不可由夹具覆盖）。 */
 export const EVAL_THRESHOLDS = {
@@ -177,7 +177,7 @@ export interface EvaluationReport {
   cases: EvaluationReportCase[];
   metrics: EvaluationMetrics;
   gates: EvaluationGate[];
-  environment: { base_url: string; commit?: string; reset_ref?: string };
+  environment: { base_url: string; commit?: string; reset_ref?: string; tool_build?: ToolBuildInfo };
   baseline_ref?: string;
 }
 

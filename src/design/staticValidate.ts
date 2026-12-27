@@ -311,6 +311,115 @@ function matchesDeclaredCaptureInterface(
   return false;
 }
 
+/** 只读用例里点击登出/退出类动作会被只读守卫拒绝，生成用例应在 G4 提前拦截。 */
+const LOGOUT_ACTION_TEXT_PATTERN = /登出|退出登录|退出|注销|logout|log\s*out|sign\s*out|signout/i;
+
+const NEGATED_LOGIN_STATE_PATTERN =
+  /无已登录|未登录|无登录态|没有已登录|没有登录态|非登录态|匿名(?:existing)?会话|匿名状态|未认证|登录前|logged[- ]?out|anonymous/i;
+const LOGGED_IN_STATE_PATTERN = /已登录|登录后|登录成功|登录态|logged[- ]?in/i;
+const LOGIN_RECOVERY_PATTERN = /登录后重试|重新登录|重新认证|再登录|登录后再次/;
+const CONDITIONAL_MARKER_PATTERN = /若|如果|如|当/;
+const CONDITIONAL_RECOVERY_HINT_PATTERN = /重试|重新|401|403|未认证|失效/;
+
+/**
+ * 判断用例文本是否假设执行前已处于登录态。
+ * 否定/对照表述（如同一句里同时出现未登录与已登录）以及条件恢复语句
+ * （如“若运行时返回 401 需登录后重试”）不代表用例依赖预置登录会话，不触发拦截。
+ */
+function assumesPresetLoginState(texts: readonly string[]): boolean {
+  for (const text of texts) {
+    if (!text) {
+      continue;
+    }
+    if (NEGATED_LOGIN_STATE_PATTERN.test(text)) {
+      continue;
+    }
+    for (const segment of text.split(/[。！？!?\n]+/)) {
+      if (LOGIN_RECOVERY_PATTERN.test(segment)) {
+        continue;
+      }
+      if (CONDITIONAL_MARKER_PATTERN.test(segment) && CONDITIONAL_RECOVERY_HINT_PATTERN.test(segment)) {
+        continue;
+      }
+      if (LOGGED_IN_STATE_PATTERN.test(segment)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function responseMatcherMethod(step: Record<string, unknown>): string | undefined {
+  return isNonEmptyString(step.method) ? step.method.trim().toUpperCase() : undefined;
+}
+
+function inlineResponseMatchersOverlap(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+): boolean {
+  const leftMethod = responseMatcherMethod(left);
+  const rightMethod = responseMatcherMethod(right);
+  if (leftMethod && rightMethod && leftMethod !== rightMethod) {
+    return false;
+  }
+  const leftEquals = isNonEmptyString(left.url_equals) ? left.url_equals.trim() : undefined;
+  const rightEquals = isNonEmptyString(right.url_equals) ? right.url_equals.trim() : undefined;
+  const leftContains = isNonEmptyString(left.url_contains) ? left.url_contains.trim() : undefined;
+  const rightContains = isNonEmptyString(right.url_contains) ? right.url_contains.trim() : undefined;
+  const leftRegex = isNonEmptyString(left.url_regex) ? left.url_regex.trim() : undefined;
+  const rightRegex = isNonEmptyString(right.url_regex) ? right.url_regex.trim() : undefined;
+  if (leftEquals && rightEquals) {
+    return leftEquals === rightEquals;
+  }
+  if (leftEquals && rightContains) {
+    return leftEquals.includes(rightContains);
+  }
+  if (rightEquals && leftContains) {
+    return rightEquals.includes(leftContains);
+  }
+  if (leftContains && rightContains) {
+    return leftContains.includes(rightContains) || rightContains.includes(leftContains);
+  }
+  if (leftRegex || rightRegex) {
+    if (leftRegex && rightRegex) {
+      return leftRegex === rightRegex;
+    }
+    const sample = leftEquals ?? rightEquals ?? leftContains ?? rightContains;
+    if (!sample) {
+      return false;
+    }
+    try {
+      return new RegExp((leftRegex ?? rightRegex) as string).test(sample);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断两个 expect_response 是否指向同一响应来源：相同 interface、声明接口与内联地址重叠、
+ * 或内联地址匹配条件互相覆盖。用于跨步骤拦截同一响应的重复消费。
+ */
+function responseConsumptionOverlaps(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  captureInterfaces: readonly Record<string, unknown>[],
+): boolean {
+  const leftInterface = isNonEmptyString(left.interface) ? left.interface.trim() : undefined;
+  const rightInterface = isNonEmptyString(right.interface) ? right.interface.trim() : undefined;
+  if (leftInterface && rightInterface) {
+    return leftInterface === rightInterface;
+  }
+  if (leftInterface || rightInterface) {
+    const interfaceId = (leftInterface ?? rightInterface) as string;
+    const inlineStep = leftInterface ? right : left;
+    const declared = captureInterfaces.find((item) => item.id === interfaceId);
+    return declared ? matchesDeclaredCaptureInterface(declared, inlineStep) : false;
+  }
+  return inlineResponseMatchersOverlap(left, right);
+}
+
 /**
  * G4 用例静态校验：契约 Schema、动作白名单、预期来源与追溯、预期覆盖与空断言、
  * 证据计划绑定、能力声明与写操作阶段限制。仅校验已规范化的 v1 用例。
@@ -464,7 +573,7 @@ export function validateCasesStatic(
     const seenStepIds = new Set<string>();
     const stepById = new Map<string, CaseStepV1>();
     const observedActions = new Set<string>();
-    let expectResponseStreak = 0;
+    const consumedExpectResponses: Array<{ stepId: string; step: Record<string, unknown> }> = [];
     cleanupSteps.forEach((step, cleanupIndex) => {
       const stepPath = `${basePath}.cleanup.steps[${cleanupIndex}]`;
       const stepId = typeof step.id === 'string' ? step.id : '';
@@ -547,13 +656,13 @@ export function validateCasesStatic(
         }
         if (generatedCase) {
           const selector = stepRecord.selector;
+          const trimmedSelector = typeof selector === 'string' ? selector.trim() : '';
           const looksLikeJsonPath =
             typeof selector !== 'string' ||
-            selector.trim().length === 0 ||
-            selector.trim().startsWith('$') ||
-            selector.includes('[]') ||
-            /\]\.[A-Za-z_]/.test(selector) ||
-            /\[\d+\]/.test(selector);
+            trimmedSelector.length === 0 ||
+            trimmedSelector.startsWith('$') ||
+            trimmedSelector.includes('[]') ||
+            /\[\d+\]/.test(trimmedSelector);
           if (looksLikeJsonPath) {
             push(
               errors,
@@ -587,18 +696,38 @@ export function validateCasesStatic(
           `步骤 ${stepId} 为交互动作且其后没有观测断言（或紧跟另一交互动作）；需要登录态的用例请改用 action: login，或在每个交互步骤后紧跟 expect_* 观测断言`,
         );
       }
+      if (
+        generatedCase &&
+        !writeCase &&
+        (action === 'click' || action === 'click_link') &&
+        isNonEmptyString((step as unknown as Record<string, unknown>).text) &&
+        LOGOUT_ACTION_TEXT_PATTERN.test(
+          String((step as unknown as Record<string, unknown>).text),
+        )
+      ) {
+        push(
+          errors,
+          stepPath,
+          'case_static_invalid',
+          `步骤 ${stepId} 在只读用例中点击登出/退出动作：${String((step as unknown as Record<string, unknown>).text)}（只读守卫会拒绝；登出流程属已登记限制）`,
+        );
+      }
       if (action === 'expect_response') {
-        expectResponseStreak += 1;
-        if (generatedCase && expectResponseStreak > 1) {
-          push(
-            errors,
-            stepPath,
-            'case_static_invalid',
-            `步骤 ${stepId} 连续使用 expect_response：同一捕获响应只能被一个 expect_response 断言消费（consume:true），多字段断言请拆分为独立用例并重新请求，或改用 http_get 分别回读`,
+        if (generatedCase) {
+          const stepRecord = step as unknown as Record<string, unknown>;
+          const duplicate = consumedExpectResponses.find((item) =>
+            responseConsumptionOverlaps(item.step, stepRecord, capture.interfaces),
           );
+          if (duplicate) {
+            push(
+              errors,
+              stepPath,
+              'case_static_invalid',
+              `步骤 ${stepId} 与步骤 ${duplicate.stepId} 重复消费同一捕获响应：同一捕获响应只能被一个 expect_response 断言消费（consume:true），多字段断言请拆分为独立用例并重新请求，或改用 http_get 分别回读`,
+            );
+          }
+          consumedExpectResponses.push({ stepId, step: stepRecord });
         }
-      } else {
-        expectResponseStreak = 0;
       }
       if (action === 'wait_for_response' || action === 'expect_response') {
         const stepRecord = step as unknown as Record<string, unknown>;
@@ -891,14 +1020,8 @@ export function validateCasesStatic(
             const record = step as unknown as Record<string, unknown>;
             return typeof record.description === 'string' ? record.description : '';
           }),
-        ]
-          .filter((text): text is string => typeof text === 'string' && text.length > 0)
-          .join('\n');
-        const sanitizedTexts = texts.replace(
-          /无已登录|未登录|无登录态|没有已登录|没有登录态|非登录态|匿名(existing)?会话|匿名状态|未认证/g,
-          '',
-        );
-        if (/已登录|登录后|登录成功|登录态|logged[- ]?in/i.test(sanitizedTexts)) {
+        ].filter((text): text is string => typeof text === 'string' && text.length > 0);
+        if (assumesPresetLoginState(texts)) {
           push(
             errors,
             `${basePath}.steps`,
