@@ -1601,7 +1601,14 @@ describe('design/staticValidate G4 只读动作字段归属与必填字段', () 
     const writeCase = writeCaseV2((item) => {
       const step = item.steps[0] as unknown as Record<string, unknown>;
       step.idempotency_key = 'idem-${run.short}';
-      step.expect_rejection = { status: [409] };
+      item.steps.push({
+        id: 's-reject',
+        action: 'seed_data',
+        capability: 'items.create',
+        handle: 'rejected',
+        input: { name: 'bad' },
+        expect_rejection: { status: [409] },
+      } as never);
     });
     expect(validateCasesStatic([writeCase], writePlan, writeOptions).errors).toEqual([]);
   });

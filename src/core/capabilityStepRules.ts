@@ -43,6 +43,17 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export function capabilityStepTemplateRoots(value: unknown): Set<string> {
+  const roots = new Set<string>();
+  for (const expression of templateExpressions(value)) {
+    const root = (expression.split('.')[0] ?? '').trim();
+    if (root.length > 0) {
+      roots.add(root);
+    }
+  }
+  return roots;
+}
+
 function templateExpressions(value: unknown, out: string[] = []): string[] {
   if (typeof value === 'string') {
     for (const match of value.matchAll(TEMPLATE_PATTERN)) {

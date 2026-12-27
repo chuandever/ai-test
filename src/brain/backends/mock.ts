@@ -291,6 +291,34 @@ function pickWriteCapability(context: Record<string, unknown>, point: MockPoint)
   return typeof first?.capability === 'string' ? first.capability : undefined;
 }
 
+function pickReadCapability(context: Record<string, unknown>): Record<string, unknown> | undefined {
+  const table = Array.isArray(context.capability_table) ? context.capability_table : [];
+  return table
+    .filter(isRecord)
+    .find((entry) => entry.available === true && entry.effect === 'read');
+}
+
+function mockReadbackInput(entry: Record<string, unknown> | undefined): Record<string, unknown> {
+  const inputs = entry && isRecord(entry.inputs) ? entry.inputs : {};
+  const input: Record<string, unknown> = {};
+  for (const [name, spec] of Object.entries(inputs)) {
+    if (!isRecord(spec) || spec.required !== true || spec.default !== undefined) {
+      continue;
+    }
+    input[name] =
+      spec.type === 'number'
+        ? 0
+        : spec.type === 'boolean'
+          ? true
+          : spec.type === 'array'
+            ? []
+            : spec.type === 'object'
+              ? {}
+              : 'mock-${run.short}';
+  }
+  return input;
+}
+
 function buildMockWriteCase(
   request: BrainRequest,
   point: MockPoint,
@@ -300,6 +328,7 @@ function buildMockWriteCase(
   now: Date,
   model: string,
 ): Record<string, unknown> {
+  const readCapability = pickReadCapability(request.context);
   return {
     schema: 'aitest/case@1',
     id: caseId,
@@ -356,7 +385,20 @@ function buildMockWriteCase(
       },
     ],
     cleanup: {
-      steps: [{ id: 'cleanup-1', action: 'cleanup_data', handle: 'record' }],
+      steps: [
+        { id: 'cleanup-1', action: 'cleanup_data', handle: 'record' },
+        ...(typeof readCapability?.capability === 'string'
+          ? [
+              {
+                id: 'cleanup-readback-1',
+                action: 'seed_data',
+                capability: readCapability.capability,
+                input: mockReadbackInput(readCapability),
+                expect: { status: 200 },
+              },
+            ]
+          : []),
+      ],
       always_run: true,
     },
     metadata: { created_at: now.toISOString(), tags: [], version: 1 },

@@ -332,6 +332,13 @@ describe('写用例编译器', () => {
     (definition.cleanup as { steps: unknown[] }).steps = [
       { id: 'c1', action: 'cleanup_data', handle: 'item' },
       { id: 'c2', action: 'cleanup_data', handle: 'gone' },
+      {
+        id: 'qc1',
+        action: 'seed_data',
+        capability: 'items.list',
+        input: { tag: '${run.short}' },
+        expect: { json_path: 'count', equals: 0 },
+      },
     ];
     const result = compile(definition, project);
     expect(result.ok).toBe(true);
@@ -998,5 +1005,207 @@ describe('writeCaseCompiler 写用例证据类型预检', () => {
       };
       expect(compile(definition).ok).toBe(true);
     }
+  });
+});
+
+describe('写用例编译器 rev 8 写用例证据放置与清理回读校验', () => {
+  function definitionWithEvidence(
+    items: Array<Record<string, unknown>>,
+    mutate?: (definition: WriteCaseDefinitionInput) => void,
+  ): WriteCaseDefinitionInput {
+    const definition = baseDefinition();
+    definition.evidence_plan = { items };
+    mutate?.(definition);
+    return definition;
+  }
+
+  it('证据项绑定 expect_rejection 之后的主步骤时报 case_static_invalid（required=true/false）', () => {
+    for (const required of [true, false]) {
+      const definition = definitionWithEvidence(
+        [
+          {
+            evidence_id: 'ev-after',
+            type: 'data',
+            step_id: 's4',
+            expected_item_ids: ['ei-1'],
+            purpose: '绑定 expect_rejection 之后主步骤',
+            required,
+          },
+        ],
+        (item) => {
+          item.steps.push({
+            id: 's4',
+            action: 'seed_data',
+            capability: 'items.get',
+            input: { id: '${item.result.id}' },
+            expect: { json_path: 'name', exists: true },
+          });
+        },
+      );
+      const result = compile(definition);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(
+          result.errors.some(
+            (error) =>
+              error.path === 'evidence_plan.items[0].step_id' &&
+              error.code === 'case_static_invalid' &&
+              error.message.includes('expect_rejection 步骤之后'),
+          ),
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('允许绑定 expect_rejection 步骤自身、之前主步骤与 cleanup.steps 步骤；无 expect_rejection 不受影响', () => {
+    const boundToRejection = definitionWithEvidence([
+      {
+        evidence_id: 'ev-reject',
+        type: 'api',
+        step_id: 's3',
+        expected_item_ids: ['ei-1'],
+        purpose: '预期拒绝响应',
+        required: true,
+      },
+    ]);
+    expect(compile(boundToRejection).ok).toBe(true);
+
+    const boundToCleanup = definitionWithEvidence([
+      {
+        evidence_id: 'ev-cleanup',
+        type: 'data',
+        step_id: 'qc1',
+        expected_item_ids: ['ei-1'],
+        purpose: '清理回读',
+        required: true,
+      },
+    ]);
+    expect(compile(boundToCleanup).ok).toBe(true);
+
+    const noRejection = definitionWithEvidence(
+      [
+        {
+          evidence_id: 'ev-read',
+          type: 'data',
+          step_id: 's2',
+          expected_item_ids: ['ei-1'],
+          purpose: '只读回读',
+          required: true,
+        },
+      ],
+      (item) => {
+        item.steps = item.steps.filter((step) => step.id !== 's3');
+        (item.cleanup as { steps: unknown[] }).steps = (item.cleanup as { steps: unknown[] }).steps.filter(
+          (step) => (step as Record<string, unknown>).id !== 'c2',
+        );
+      },
+    );
+    expect(compile(noRejection).ok).toBe(true);
+  });
+
+  it('多个 expect_rejection：绑定后续 expect_rejection 步骤被拒绝，绑定首个 expect_rejection 步骤允许', () => {
+    const definition = definitionWithEvidence(
+      [
+        {
+          evidence_id: 'ev-first',
+          type: 'api',
+          step_id: 's3',
+          expected_item_ids: ['ei-1'],
+          purpose: '首个预期拒绝',
+          required: true,
+        },
+        {
+          evidence_id: 'ev-second',
+          type: 'api',
+          step_id: 's4',
+          expected_item_ids: ['ei-1'],
+          purpose: '第二个预期拒绝',
+          required: false,
+        },
+      ],
+      (item) => {
+        item.steps.push({
+          id: 's4',
+          action: 'seed_data',
+          capability: 'items.create',
+          handle: 'rejected2',
+          input: { name: 'bad-2' },
+          expect_rejection: { status: [400] },
+        });
+        (item.cleanup as { steps: unknown[] }).steps.push({
+          id: 'c3',
+          action: 'cleanup_data',
+          handle: 'rejected2',
+          capability: 'items.create',
+        });
+      },
+    );
+    const result = compile(definition);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some((error) => error.path === 'evidence_plan.items[0].step_id')).toBe(false);
+      expect(
+        result.errors.some(
+          (error) =>
+            error.path === 'evidence_plan.items[1].step_id' &&
+            error.code === 'case_static_invalid' &&
+            error.message.includes('expect_rejection 步骤之后'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('cleanup.steps 缺少只读能力回读、或仅依赖 expect_rejection 条件句柄时报 case_static_invalid', () => {
+    const onlyCleanup = baseDefinition();
+    (onlyCleanup.cleanup as { steps: unknown[] }).steps = [
+      { id: 'c1', action: 'cleanup_data', handle: 'item' },
+      { id: 'c2', action: 'cleanup_data', handle: 'rejected', capability: 'items.create' },
+    ];
+    const missing = compile(onlyCleanup);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(
+        missing.errors.some(
+          (error) =>
+            error.path === 'cleanup.steps' &&
+            error.code === 'case_static_invalid' &&
+            error.message.includes('只读能力回读'),
+        ),
+      ).toBe(true);
+    }
+
+    const conditionalOnly = baseDefinition();
+    (conditionalOnly.cleanup as { steps: unknown[] }).steps = [
+      { id: 'c1', action: 'cleanup_data', handle: 'item' },
+      { id: 'c2', action: 'cleanup_data', handle: 'rejected', capability: 'items.create' },
+      {
+        id: 'qc-cond',
+        action: 'seed_data',
+        capability: 'items.get',
+        input: { id: '${rejected.result.id}' },
+        expect: { status: 404 },
+      },
+    ];
+    const conditional = compile(conditionalOnly);
+    expect(conditional.ok).toBe(false);
+    if (!conditional.ok) {
+      expect(
+        conditional.errors.some(
+          (error) =>
+            error.path === 'cleanup.steps' &&
+            error.code === 'case_static_invalid' &&
+            error.message.includes('只读能力回读'),
+        ),
+      ).toBe(true);
+    }
+
+    (conditionalOnly.cleanup as { steps: unknown[] }).steps.push({
+      id: 'qc2',
+      action: 'seed_data',
+      capability: 'items.list',
+      input: { tag: '${run.short}' },
+      expect: { json_path: 'count', equals: 0 },
+    });
+    expect(compile(conditionalOnly).ok).toBe(true);
   });
 });

@@ -2112,6 +2112,7 @@ async function runJudgeStage(context: RunContext): Promise<void> {
         language: context.bundle.task.delivery.language,
         timeoutMs: context.config.brain.timeout_ms,
         promptVersion: context.config.brain.prompt_version,
+        projectDir: context.projectDir,
       });
       judged = result.verdict;
     } catch (error) {

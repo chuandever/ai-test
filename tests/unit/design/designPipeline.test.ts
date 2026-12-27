@@ -313,8 +313,20 @@ describe('design/runDesign', () => {
                 cleanup: { declared: true, readback: false },
                 restore: { declared: false, readback: false },
               },
+              {
+                capability: 'mock.list',
+                available: true,
+                summary: 'mock 读能力',
+                effect: 'read',
+                reversible: 'none',
+                scope: 'data',
+                inputs: {},
+                readback: { declared: true },
+                cleanup: { declared: false, readback: false },
+                restore: { declared: false, readback: false },
+              },
             ],
-            names: ['mock.create'],
+            names: ['mock.create', 'mock.list'],
           },
         },
       }),
@@ -859,6 +871,24 @@ cleanup:
   path: /api/items/\${result.id}
 `;
 
+  const LIST_CAPABILITY_YAML = `id: items.list
+title: 列表查询
+effect: read
+operation: data.query
+scope: data
+inputs:
+  tag:
+    type: string
+request:
+  method: GET
+  path: /api/items
+  query:
+    tag: "\${input.tag}"
+readback:
+  json_path: count
+  exists: true
+`;
+
   function writeCaseOutput(plan: TestPlan, capability = 'items.create'): Record<string, unknown> {
     const caseId = 'tc-write-1';
     return {
@@ -911,7 +941,16 @@ cleanup:
             },
           ],
           cleanup: {
-            steps: [{ id: 'c1', action: 'cleanup_data', handle: 'record' }],
+            steps: [
+              { id: 'c1', action: 'cleanup_data', handle: 'record' },
+              {
+                id: 'q1',
+                action: 'seed_data',
+                capability: 'items.list',
+                input: { tag: '${run.short}' },
+                expect: { json_path: 'count', equals: 0 },
+              },
+            ],
             always_run: true,
           },
         },
@@ -927,6 +966,7 @@ cleanup:
     const capDir = path.join(project.dir, 'capabilities');
     fs.mkdirSync(capDir, { recursive: true });
     fs.writeFileSync(path.join(capDir, 'items-create.yaml'), WRITE_CAPABILITY_YAML, 'utf8');
+    fs.writeFileSync(path.join(capDir, 'items-list.yaml'), LIST_CAPABILITY_YAML, 'utf8');
     try {
       const plan = singlePointPlan(1);
       plan.test_points[0]!.needs_write = true;
@@ -1013,6 +1053,7 @@ cleanup:
       const guidance = context.capability_guidance as {
         unavailable_capabilities: string[];
         rule: string;
+        evidence_plan_rule: string;
       };
       expect(guidance.unavailable_capabilities).not.toContain('data_prepare_cleanup');
       expect(guidance.rule).toContain('write_sandbox');
@@ -1020,10 +1061,16 @@ cleanup:
       expect(guidance.rule).toContain('status/path/request/json_path/equals/exists/contains/ui/same_as');
       expect(guidance.rule).toContain('${<handle>.result.<JSON 字段路径>}');
       expect(guidance.rule).toContain('写能力步骤不得声明 expect');
+      expect(guidance.rule).toContain('expect_rejection 步骤之后的主步骤');
+      expect(guidance.rule).toContain('只读能力回读');
+      expect(guidance.evidence_plan_rule).toContain('expect_rejection 步骤之后的主步骤');
+      expect(guidance.evidence_plan_rule).toContain('只读能力回读');
       const constraintRule = (context.constraints as { rule: string }).rule;
       expect(constraintRule).toContain('needs_write=true');
       expect(constraintRule).toContain('coverage_map');
       expect(constraintRule).toContain('${<handle>.result.<JSON 字段路径>}');
+      expect(constraintRule).toContain('expect_rejection 步骤之后的主步骤');
+      expect(constraintRule).toContain('只读能力回读');
       const caseStepProps = (
         context.case_schema as {
           $defs: { step: { properties: { input: { description: string }; expect: { description: string } } } };

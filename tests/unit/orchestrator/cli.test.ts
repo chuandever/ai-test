@@ -17,6 +17,7 @@ import {
   writeBundleFile,
   writeCaseDef,
   writePlan,
+  ITEMS_VERIFY_CAPABILITY,
 } from './helpers.js';
 
 const dirs: string[] = [];
@@ -571,6 +572,7 @@ cleanup:
 `,
       'utf8',
     );
+    fs.writeFileSync(path.join(capDir, 'items-verify.yaml'), ITEMS_VERIFY_CAPABILITY, 'utf8');
     const file = writeBundleFile(
       h.projectDir,
       bundle({}, { task_id: 'task-cli-write', autonomy_level: 'L3', execution_mode: 'readonly_then_write' }),

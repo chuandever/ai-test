@@ -577,3 +577,52 @@ describe('MockBrainAdapter invokeSingleAttempt', () => {
     expect(invalidCalls).toBe(1);
   });
 });
+
+describe('MockBrainAdapter 写批次清理回读', () => {
+  it('从能力表选择只读能力并按必填输入生成清理回读步骤', () => {
+    const request = makeRequest('design', {
+      test_plan: {
+        plan_id: 'plan-1',
+        test_points: [
+          {
+            test_point_id: 'tp-1',
+            title: '写测试点',
+            needs_write: true,
+            acceptance_criterion_ids: ['AC-1'],
+            capability_requirements: ['items.create'],
+          },
+        ],
+      },
+      selected_test_points: ['tp-1'],
+      constraints: { phase: 'write_sandbox', read_only: false },
+      capability_table: [
+        { capability: 'items.create', available: true, effect: 'write', inputs: {} },
+        {
+          capability: 'items.read',
+          available: true,
+          effect: 'read',
+          inputs: {
+            s: { type: 'string', required: true },
+            n: { type: 'number', required: true },
+            b: { type: 'boolean', required: true },
+            a: { type: 'array', required: true },
+            o: { type: 'object', required: true },
+            d: { type: 'string', required: true, default: 'x' },
+            opt: { type: 'string', required: false },
+          },
+        },
+      ],
+    });
+    const response = buildMockBrainResponse(request);
+    const cases = response.output?.cases as Array<Record<string, unknown>>;
+    expect(cases).toHaveLength(1);
+    const cleanup = cases[0]?.cleanup as { steps: Array<Record<string, unknown>> };
+    const readback = cleanup.steps.find((step) => step.id === 'cleanup-readback-1');
+    expect(readback).toMatchObject({
+      action: 'seed_data',
+      capability: 'items.read',
+      input: { s: 'mock-${run.short}', n: 0, b: true, a: [], o: {} },
+    });
+    expect(readback).toHaveProperty('expect', { status: 200 });
+  });
+});
