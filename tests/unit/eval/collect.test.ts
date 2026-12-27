@@ -471,6 +471,60 @@ describe('buildRowDetail', () => {
     expect(noCriteria.acceptanceCriteriaTotal).toBe(0);
   });
 
+  it('验收标准覆盖：计划级显式 out_of_scope 的验收标准从分母剔除', () => {
+    const detail = build(
+      {
+        verdicts: [
+          {
+            case_id: 'tc-1',
+            status: 'pass',
+            expected_items: [{ id: 'ei-1', status: 'verified' }],
+          },
+        ],
+        plan: {
+          scope: {
+            in_scope: ['AC-1'],
+            out_of_scope: [
+              { item: 'AC-2', reason: '只读任务不含写能力' },
+              'AC-3 不在本轮范围',
+            ],
+          },
+          test_points: [{ test_point_id: 'tp-1', acceptance_criterion_ids: ['AC-1'] }],
+        },
+        cases: [
+          {
+            id: 'tc-1',
+            test_point_ids: ['tp-1'],
+            expected_items: [{ id: 'ei-1', acceptance_criterion_ids: ['AC-1'] }],
+          },
+        ],
+      },
+      {
+        acceptance_criteria: [
+          { id: 'AC-1', text: '首页可见' },
+          { id: 'AC-2', text: '写操作经授权' },
+          { id: 'AC-3', text: '登录页提示' },
+        ],
+      },
+    );
+    expect(detail.acceptanceCriteriaTotal).toBe(1);
+    expect(detail.acceptanceCriteriaCovered).toBe(1);
+
+    const allExcused = build(
+      {
+        verdicts: [{ case_id: 'tc-1', status: 'pass' }],
+        plan: {
+          scope: { in_scope: [], out_of_scope: [{ item: 'AC-1', reason: '不适用' }] },
+          test_points: [],
+        },
+        cases: [{ id: 'tc-1' }],
+      },
+      { acceptance_criteria: [{ id: 'AC-1', text: '页面可见' }] },
+    );
+    expect(allExcused.acceptanceCriteriaTotal).toBe(0);
+    expect(allExcused.acceptanceCriteriaCovered).toBe(0);
+  });
+
   it('测试点覆盖：排除 out_of_scope 且仅统计已有判定的用例', () => {
     const detail = build({
       verdicts: [{ case_id: 'tc-1', status: 'pass' }],
@@ -821,7 +875,7 @@ describe('buildRowDetail', () => {
           id: 's1',
           action: 'seed_data',
           capability: 'items.create',
-          expect_rejection: { status: [400] },
+          expect_rejection: { status: [400, 422], body_contains: 'title' },
         },
       ],
     };
@@ -865,6 +919,126 @@ describe('buildRowDetail', () => {
       cases: [rejectionCase],
     });
     expect(noClosure.writeClosuresSucceeded).toBe(0);
+  });
+
+  it('零账本条目：全 skip 回读不成功；意外 2xx 与 seeded 预期拒绝失败仍按写闭环计成功', () => {
+    const closureBase = (overrides: Record<string, unknown> = {}) => ({
+      schema: 'aitest/write-closure@1',
+      task_id: 'task-1',
+      generated_at: 't',
+      cases: [
+        {
+          case_id: 'tc-z',
+          run_id: 'run-1',
+          status: 'passed',
+          completed: true,
+          ledger_totals: { writes: 0, cleaned: 0, restored: 0, applied: 0, aborted: 0, residue: 0 },
+          entries: [],
+          post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+        },
+      ],
+      cleanup: { attempted: 0, ok: 0, residue: 0, pending: 0 },
+      readback: { entries_total: 0, entries_passed: 0, post_cleanup_total: 1, post_cleanup_passed: 1 },
+      residue: [],
+      ...overrides,
+    });
+    const rejectionCase = {
+      id: 'tc-z',
+      write: true,
+      steps: [
+        {
+          id: 's1',
+          action: 'seed_data',
+          capability: 'items.create',
+          expect_rejection: { status: [400, 422], body_contains: 'title' },
+        },
+      ],
+    };
+    const allSkippedReadback = build({
+      verdicts: [{ case_id: 'tc-z', status: 'blocked' }],
+      cases: [rejectionCase],
+      writeClosure: closureBase({
+        cases: [
+          {
+            case_id: 'tc-z',
+            run_id: 'run-1',
+            status: 'blocked',
+            completed: true,
+            ledger_totals: { writes: 0, cleaned: 0, restored: 0, applied: 0, aborted: 0, residue: 0 },
+            entries: [],
+            post_cleanup_readback: [
+              { step_id: 'q1', result: 'passed', readback: { skipped: true } },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(allSkippedReadback.writeClosuresSucceeded).toBe(0);
+
+    const seededNoHintFail = build({
+      verdicts: [{ case_id: 'tc-z', status: 'fail', attribution_category: 'product_defect' }],
+      cases: [rejectionCase],
+      writeClosure: closureBase({}),
+    });
+    expect(seededNoHintFail.writeClosuresSucceeded).toBe(1);
+
+    const unexpected2xxLedger = build({
+      verdicts: [{ case_id: 'tc-invalid', status: 'fail', attribution_category: 'product_defect' }],
+      cases: [
+        {
+          id: 'tc-invalid',
+          write: true,
+          steps: [
+            {
+              id: 's1',
+              action: 'seed_data',
+              capability: 'items.create',
+              handle: 'article-invalid',
+              expect_rejection: { status: [400, 422], body_contains: 'title' },
+            },
+          ],
+        },
+      ],
+      ledger: {
+        entries: [
+          {
+            ledger_id: 'a',
+            case_id: 'tc-invalid',
+            operation: 'articles.create',
+            status: 'cleaned',
+            readback: { passed: false },
+            cleanup: {
+              attempted: true,
+              ok: true,
+              kind: 'cleanup',
+              readback: { passed: true },
+            },
+            residue: false,
+            at: 't',
+          },
+        ],
+      },
+      writeClosure: {
+        schema: 'aitest/write-closure@1',
+        task_id: 'task-1',
+        generated_at: 't',
+        cases: [
+          {
+            case_id: 'tc-invalid',
+            run_id: 'run-1',
+            status: 'failed',
+            completed: true,
+            ledger_totals: { writes: 1, cleaned: 1, restored: 0, applied: 0, aborted: 0, residue: 0 },
+            entries: [],
+            post_cleanup_readback: [{ step_id: 'q1', result: 'passed' }],
+          },
+        ],
+        cleanup: { attempted: 1, ok: 1, residue: 0, pending: 0 },
+        readback: { entries_total: 1, entries_passed: 1, post_cleanup_total: 1, post_cleanup_passed: 1 },
+        residue: [],
+      },
+    });
+    expect(unexpected2xxLedger.writeClosuresSucceeded).toBe(1);
   });
 
   it('有账本条目时以完成的运行计成功，未完成运行不计入', () => {

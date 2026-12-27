@@ -25,6 +25,7 @@ export interface CaseDefSpec {
   write?: boolean;
   phase?: 1 | 2;
   read_only?: boolean;
+  migration?: unknown;
   expected_items?: Array<{
     id: string;
     source?: unknown;
@@ -34,6 +35,10 @@ export interface CaseDefSpec {
 }
 
 export interface PlanSpec {
+  scope?: {
+    in_scope?: string[];
+    out_of_scope?: Array<{ item: string; reason: string } | string>;
+  };
   test_points: Array<{
     test_point_id: string;
     acceptance_criterion_ids?: string[];
@@ -44,6 +49,7 @@ export interface PlanSpec {
 
 export interface TaskOutputSpec {
   state?: string;
+  pending_approvals?: string[];
   verdicts?: VerdictSpec[];
   plan?: PlanSpec;
   cases?: CaseDefSpec[];
@@ -68,6 +74,9 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
     schema: 'aitest/task@1',
     task_id: taskId,
     state: spec.state ?? 'COMPLETED',
+    ...(spec.pending_approvals !== undefined
+      ? { pending_approvals: [...spec.pending_approvals] }
+      : {}),
     created_at: spec.created_at ?? EVAL_NOW_ISO,
     updated_at: spec.updated_at ?? EVAL_NOW_ISO,
     budgets: spec.budgets ?? {
@@ -164,6 +173,7 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
         schema: 'aitest/test-plan@1',
         plan_id: 'plan-1',
         task_id: taskId,
+        ...(spec.plan.scope !== undefined ? { scope: spec.plan.scope } : {}),
         test_points: spec.plan.test_points,
       }),
       'utf8',
@@ -179,6 +189,7 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
         read_only: caseDef.read_only ?? caseDef.write !== true,
         ...(caseDef.write === true ? { write: true } : {}),
         ...(caseDef.phase !== undefined ? { phase: caseDef.phase } : {}),
+        ...(caseDef.migration !== undefined ? { migration: caseDef.migration } : {}),
         plan_id: 'plan-1',
         test_point_ids: caseDef.test_point_ids ?? ['tp-1'],
         source: { kind: 'generated' },

@@ -236,11 +236,53 @@ function hasResolvableSource(source: unknown): boolean {
   return true;
 }
 
+/** 计划级显式标记 out_of_scope 的验收标准（带原因）不计入覆盖分母。 */
+function outOfScopeCriteria(
+  fixture: EvaluationFixture,
+  snapshot: TaskOutputSnapshot,
+): Set<string> {
+  const entries: unknown[] = snapshot.plan?.scope?.out_of_scope ?? [];
+  const texts: string[] = [];
+  for (const entry of entries) {
+    if (isRecord(entry)) {
+      if (typeof entry.item === 'string' && entry.item.trim() !== '') {
+        texts.push(entry.item);
+      }
+      if (typeof entry.reason === 'string' && entry.reason.trim() !== '') {
+        texts.push(entry.reason);
+      }
+    } else if (typeof entry === 'string' && entry.trim() !== '') {
+      texts.push(entry);
+    }
+  }
+  const excluded = new Set<string>();
+  if (texts.length === 0) {
+    return excluded;
+  }
+  for (const criterion of fixture.acceptance_criteria) {
+    const text = typeof criterion.text === 'string' ? criterion.text : '';
+    if (
+      texts.some(
+        (entry) =>
+          entry.includes(criterion.id) || (text.length > 0 && entry.includes(text)),
+      )
+    ) {
+      excluded.add(criterion.id);
+    }
+  }
+  return excluded;
+}
+
 function computeAcceptanceCriteriaCoverage(
   fixture: EvaluationFixture,
   snapshot: TaskOutputSnapshot,
 ): { total: number; covered: number } {
-  const universe = new Set(fixture.acceptance_criteria.map((item) => item.id));
+  const excluded = outOfScopeCriteria(fixture, snapshot);
+  const universe = new Set(
+    fixture.acceptance_criteria
+      .map((item) => item.id)
+      .filter((id) => !excluded.has(id)),
+  );
   if (universe.size === 0) {
     return { total: 0, covered: 0 };
   }
@@ -402,9 +444,17 @@ function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; suc
     if (!closure) {
       continue;
     }
-    const readbacks = completedRuns.flatMap((item) =>
-      Array.isArray(item.post_cleanup_readback) ? item.post_cleanup_readback : [],
-    );
+    const readbacks = completedRuns
+      .flatMap((item) =>
+        Array.isArray(item.post_cleanup_readback) ? item.post_cleanup_readback : [],
+      )
+      .filter(
+        (item) =>
+          !(
+            isRecord(item.readback) &&
+            item.readback.skipped === true
+          ),
+      );
     if (readbacks.length === 0) {
       continue;
     }

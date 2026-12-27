@@ -164,6 +164,39 @@ export function humanDetectsDefect(humanVerdict: string | undefined): boolean {
   return humanVerdict === 'fail' || humanVerdict === 'blocked';
 }
 
+/** 每轮（每次夹具运行）单独求比率并取最差轮；全部轮分母为 0 时回退为 0。 */
+function worstRoundRatio(
+  details: readonly EvaluationRowDetail[],
+  pick: (detail: EvaluationRowDetail) => { covered: number; total: number },
+): number {
+  const ratios: number[] = [];
+  for (const detail of details) {
+    const { covered, total } = pick(detail);
+    if (total <= 0) {
+      continue;
+    }
+    ratios.push(round(covered / total, 6));
+  }
+  return ratios.length === 0 ? 0 : Math.min(...ratios);
+}
+
+function worstRoundEvidenceCompleteness(details: readonly EvaluationRowDetail[]): number {
+  if (details.length === 0) {
+    return 0;
+  }
+  let worst = 1;
+  for (const detail of details) {
+    const value =
+      detail.evidenceRequired === 0
+        ? detail.verdictCount === 0
+          ? 0
+          : 1
+        : round(detail.evidencePresent / detail.evidenceRequired, 6);
+    worst = Math.min(worst, value);
+  }
+  return worst;
+}
+
 export function computeEvaluationMetrics(details: readonly EvaluationRowDetail[]): EvaluationMetrics {
   const falsePassCount = details.filter((detail) => detail.falsePass).length;
   const expectedDefectCount = details.filter(
@@ -172,15 +205,20 @@ export function computeEvaluationMetrics(details: readonly EvaluationRowDetail[]
   const sum = (pick: (detail: EvaluationRowDetail) => number): number =>
     details.reduce((total, detail) => total + pick(detail), 0);
 
-  const acceptanceTotal = sum((detail) => detail.acceptanceCriteriaTotal);
-  const acceptanceCovered = sum((detail) => detail.acceptanceCriteriaCovered);
-  const testPointTotal = sum((detail) => detail.testPointsTotal);
-  const testPointCovered = sum((detail) => detail.testPointsCovered);
-  const expectedItemsTotal = sum((detail) => detail.expectedItemsTotal);
-  const expectedItemsWithSource = sum((detail) => detail.expectedItemsWithSource);
-  const evidenceRequired = sum((detail) => detail.evidenceRequired);
-  const evidencePresent = sum((detail) => detail.evidencePresent);
-  const verdictCount = sum((detail) => detail.verdictCount);
+  // 覆盖/完整率四类门禁按每轮分别计算取最差轮，避免跨轮求和稀释单轮缺口。
+  const acceptanceCoverage = worstRoundRatio(details, (detail) => ({
+    covered: detail.acceptanceCriteriaCovered,
+    total: detail.acceptanceCriteriaTotal,
+  }));
+  const testPointCoverage = worstRoundRatio(details, (detail) => ({
+    covered: detail.testPointsCovered,
+    total: detail.testPointsTotal,
+  }));
+  const expectedSourceCoverage = worstRoundRatio(details, (detail) => ({
+    covered: detail.expectedItemsWithSource,
+    total: detail.expectedItemsTotal,
+  }));
+  const evidenceCompleteness = worstRoundEvidenceCompleteness(details);
 
   const reviewed = details.filter((detail) => detail.humanVerdict !== undefined);
   const agreed = reviewed.filter(
@@ -228,11 +266,10 @@ export function computeEvaluationMetrics(details: readonly EvaluationRowDetail[]
   return {
     false_pass_count: falsePassCount,
     false_pass_rate: ratio(falsePassCount, expectedDefectCount),
-    acceptance_criteria_coverage: ratio(acceptanceCovered, acceptanceTotal),
-    test_point_coverage: ratio(testPointCovered, testPointTotal),
-    expected_source_coverage: ratio(expectedItemsWithSource, expectedItemsTotal),
-    evidence_completeness:
-      evidenceRequired === 0 ? (verdictCount === 0 ? 0 : 1) : ratio(evidencePresent, evidenceRequired),
+    acceptance_criteria_coverage: acceptanceCoverage,
+    test_point_coverage: testPointCoverage,
+    expected_source_coverage: expectedSourceCoverage,
+    evidence_completeness: evidenceCompleteness,
     human_agreement_rate: ratio(agreed, reviewed.length),
     flaky_rate: ratio(flakyFixtures, repeatedFixtures),
     write_success_rate: ratio(writeSucceeded, writeTotal),

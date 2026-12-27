@@ -335,10 +335,11 @@ describe('eval metrics aggregation helpers', () => {
     expect(metrics.false_pass_count).toBe(0);
     expect(metrics.false_pass_rate).toBe(0);
     expect(metrics.false_pass_expected_count).toBe(2);
-    expect(metrics.acceptance_criteria_coverage).toBe(0.5);
-    expect(metrics.test_point_coverage).toBe(0.5);
+    // 覆盖/完整率四类门禁按每轮取最差轮，不再跨轮求和（fp-2 第 2 轮为最差轮）。
+    expect(metrics.acceptance_criteria_coverage).toBe(0);
+    expect(metrics.test_point_coverage).toBe(0);
     expect(metrics.expected_source_coverage).toBe(1);
-    expect(metrics.evidence_completeness).toBe(0.714286);
+    expect(metrics.evidence_completeness).toBe(0);
     expect(metrics.human_agreement_rate).toBe(0.75);
     expect(metrics.human_review_samples).toBe(4);
     expect(metrics.flaky_rate).toBe(0.5);
@@ -495,6 +496,106 @@ describe('eval gates', () => {
       'evidence_completeness',
       'residue_count',
     ]);
+  });
+
+  it('多 repeat 四类覆盖/完整率指标按每轮分别判定并取最差轮，不再跨轮求和', () => {
+    const oneHighOneLow = computeEvaluationMetrics([
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 1 }),
+        acceptanceCriteriaTotal: 5,
+        acceptanceCriteriaCovered: 4,
+        testPointsTotal: 10,
+        testPointsCovered: 8,
+        expectedItemsTotal: 10,
+        expectedItemsWithSource: 9,
+        evidenceRequired: 25,
+        evidencePresent: 23,
+      }),
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 2 }),
+        acceptanceCriteriaTotal: 5,
+        acceptanceCriteriaCovered: 5,
+        testPointsTotal: 10,
+        testPointsCovered: 10,
+        expectedItemsTotal: 10,
+        expectedItemsWithSource: 10,
+        evidenceRequired: 10,
+        evidencePresent: 10,
+      }),
+    ]);
+    expect(oneHighOneLow.acceptance_criteria_coverage).toBe(0.8);
+    expect(oneHighOneLow.test_point_coverage).toBe(0.8);
+    expect(oneHighOneLow.expected_source_coverage).toBe(0.9);
+    expect(oneHighOneLow.evidence_completeness).toBe(0.92);
+    const failedGates = evaluateGates(oneHighOneLow, { humanReviewRequired: false });
+    expect(
+      failedGates.find((item) => item.metric === 'acceptance_criteria_coverage'),
+    ).toMatchObject({ threshold: 0.9, actual: 0.8, passed: false });
+    expect(
+      failedGates.find((item) => item.metric === 'test_point_coverage'),
+    ).toMatchObject({ threshold: 0.9, actual: 0.8, passed: false });
+    expect(
+      failedGates.find((item) => item.metric === 'expected_source_coverage'),
+    ).toMatchObject({ threshold: 1, actual: 0.9, passed: false });
+    expect(
+      failedGates.find((item) => item.metric === 'evidence_completeness'),
+    ).toMatchObject({ threshold: 0.95, actual: 0.92, passed: false });
+
+    const allAbove = computeEvaluationMetrics([
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 1 }),
+        acceptanceCriteriaTotal: 10,
+        acceptanceCriteriaCovered: 9,
+        testPointsTotal: 10,
+        testPointsCovered: 9,
+        expectedItemsTotal: 10,
+        expectedItemsWithSource: 10,
+        evidenceRequired: 25,
+        evidencePresent: 24,
+      }),
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 2 }),
+        acceptanceCriteriaTotal: 10,
+        acceptanceCriteriaCovered: 10,
+        testPointsTotal: 10,
+        testPointsCovered: 10,
+        expectedItemsTotal: 10,
+        expectedItemsWithSource: 10,
+        evidenceRequired: 10,
+        evidencePresent: 10,
+      }),
+    ]);
+    expect(allAbove.acceptance_criteria_coverage).toBe(0.9);
+    expect(allAbove.test_point_coverage).toBe(0.9);
+    expect(allAbove.expected_source_coverage).toBe(1);
+    expect(allAbove.evidence_completeness).toBe(0.96);
+    const passedGates = evaluateGates(allAbove, { humanReviewRequired: false });
+    for (const metric of [
+      'acceptance_criteria_coverage',
+      'test_point_coverage',
+      'expected_source_coverage',
+      'evidence_completeness',
+    ]) {
+      expect(passedGates.find((item) => item.metric === metric)?.passed, metric).toBe(true);
+    }
+
+    const singleRound = computeEvaluationMetrics([
+      makeDetail({
+        acceptanceCriteriaTotal: 4,
+        acceptanceCriteriaCovered: 3,
+        testPointsTotal: 4,
+        testPointsCovered: 3,
+        expectedItemsTotal: 4,
+        expectedItemsWithSource: 3,
+        evidenceRequired: 4,
+        evidencePresent: 3,
+        verdictCount: 1,
+      }),
+    ]);
+    expect(singleRound.acceptance_criteria_coverage).toBe(0.75);
+    expect(singleRound.test_point_coverage).toBe(0.75);
+    expect(singleRound.expected_source_coverage).toBe(0.75);
+    expect(singleRound.evidence_completeness).toBe(0.75);
   });
 
   it('阈值常量与指标口径一致', () => {

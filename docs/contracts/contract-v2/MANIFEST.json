@@ -1,8 +1,8 @@
 {
   "contract": "contract-v2",
-  "contract_revision": "增量草案 rev 4（已冻结）",
+  "contract_revision": "增量草案 rev 5（baseline-v3，D-079，已冻结）",
   "archive_path": "docs/contracts/contract-v2",
-  "generated_at": "2026-12-26T17:58:21.300Z",
+  "generated_at": "2026-12-27T01:00:00.000Z",
   "single_source": {
     "schemas": "schemas/v1",
     "examples": "examples",
@@ -11,15 +11,15 @@
   "source_documents": [
     {
       "file": "api-contract.md",
-      "document_revision": "rev 4",
-      "doc_revision": 6,
-      "sha256": "a8e78729ca8d7a3b37b6fa362aa12aa478d97fd13024c63867c100f19233ce74"
+      "document_revision": "rev 5",
+      "doc_revision": 10,
+      "sha256": "dc331324ea797a0e76e55b2d063839a05d990f48bd0e45d3ea7e41da5bca3f18"
     },
     {
       "file": "design.md",
-      "document_revision": "rev 4",
-      "doc_revision": 7,
-      "sha256": "e15cca4d8b964f22c120fd798f2ebf1eb2548eb0e5f00a033771422cbb3b03c8"
+      "document_revision": "rev 5",
+      "doc_revision": 12,
+      "sha256": "0f7bb95e29d3c9847edb785cd0ca0120c23c63c7734e7183c2aaf3d3d7063c6c"
     },
     {
       "file": "db-change.md",
@@ -29,21 +29,21 @@
     },
     {
       "file": "README.md",
-      "document_revision": "rev 4",
-      "doc_revision": 6,
-      "sha256": "527c2c3b81ff1455adee70b1f4eddb11fb693f266a629e6f1347161dd6de0d5e"
+      "document_revision": "rev 5",
+      "doc_revision": 10,
+      "sha256": "c4f2fd73a054f21a0d7fa280fcd2eedff591300caa411461fa5d09d1de530e5a"
     }
   ],
   "files": [
     {
       "path": "docs/contracts/contract-v2/api-contract.md",
-      "sha256": "a8e78729ca8d7a3b37b6fa362aa12aa478d97fd13024c63867c100f19233ce74",
-      "bytes": 141727
+      "sha256": "dc331324ea797a0e76e55b2d063839a05d990f48bd0e45d3ea7e41da5bca3f18",
+      "bytes": 143167
     },
     {
       "path": "docs/contracts/contract-v2/design.md",
-      "sha256": "e15cca4d8b964f22c120fd798f2ebf1eb2548eb0e5f00a033771422cbb3b03c8",
-      "bytes": 158451
+      "sha256": "0f7bb95e29d3c9847edb785cd0ca0120c23c63c7734e7183c2aaf3d3d7063c6c",
+      "bytes": 160236
     },
     {
       "path": "docs/contracts/contract-v2/db-change.md",
@@ -52,8 +52,8 @@
     },
     {
       "path": "docs/contracts/contract-v2/README.md",
-      "sha256": "527c2c3b81ff1455adee70b1f4eddb11fb693f266a629e6f1347161dd6de0d5e",
-      "bytes": 32341
+      "sha256": "c4f2fd73a054f21a0d7fa280fcd2eedff591300caa411461fa5d09d1de530e5a",
+      "bytes": 34079
     },
     {
       "path": "schemas/v1/brain-request.schema.json",
