@@ -1133,7 +1133,7 @@ describe('写能力步骤证据存在判定（seed/query/cleanup）', () => {
     expect(emptyReadback.result.gaps).toEqual(['missing:ev-data:data']);
   });
 
-  it('seed 步骤失败（未 passed）时 data 缺失，已执行且含状态码的 api 仍 present', () => {
+  it('seed 步骤失败但含有效观测时 data 与 api 均 present', () => {
     const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
     const gate = evaluateEvidenceGate({
       caseDefinition: caseDef,
@@ -1150,8 +1150,166 @@ describe('写能力步骤证据存在判定（seed/query/cleanup）', () => {
         ],
       }),
     });
-    expect(gate.present_ids).toEqual(['ev-api']);
-    expect(gate.missing_ids).toEqual(['ev-data']);
+    expect(gate.present_ids).toEqual(['ev-api', 'ev-data']);
+    expect(gate.missing_ids).toEqual([]);
+    expect(gate.result.present).toBe(2);
+  });
+
+  it('失败 cleanup 回读步骤（删除后列表仍有残留）的 data 证据 present', () => {
+    const caseDef = writeCaseDefinition([apiItem('c1'), dataItem('c1')], 'c1');
+    const gate = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 'c1',
+            action: 'cleanup',
+            status: 'failed',
+            assertions: [
+              makeAssertion({
+                kind: 'readback',
+                expected: 'articlesCount=0',
+                actual: 'articlesCount=1',
+                passed: false,
+              }),
+            ],
+            readback: {
+              status: 200,
+              body_preview: '{"articlesCount":1,"articles":[]}',
+              readback: { passed: false },
+            },
+          }),
+        ],
+      }),
+    });
+    expect(gate.present_ids).toEqual(['ev-api', 'ev-data']);
+    expect(gate.missing_ids).toEqual([]);
+  });
+
+  it('失败 expect_rejection 步骤（状态命中但 body_contains 未命中）的 data/api 证据 present', () => {
+    const caseDef = writeCaseDefinition([apiItem(), dataItem()]);
+    const gate = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'failed',
+            assertions: [
+              makeAssertion({
+                kind: 'expect_rejection',
+                expected: 'HTTP 400/422 且响应体包含 title',
+                actual: 'HTTP 状态符合期望（HTTP 422）、响应体未包含 `title`（响应体预览：{"errors":{}}）',
+                passed: false,
+              }),
+            ],
+            readback: {
+              request: { method: 'POST', url: '/api/items', status: 422 },
+              body_preview: '{"errors":{}}',
+              expect_rejection: {
+                status: 422,
+                expected_status: [400, 422],
+                body_contains: 'title',
+                matched: false,
+              },
+            },
+          }),
+        ],
+      }),
+    });
+    expect(gate.present_ids).toEqual(['ev-api', 'ev-data']);
+    expect(gate.missing_ids).toEqual([]);
+  });
+
+  it('未执行的下游步骤与跳过/空观测/占位观测的失败步骤 data 仍缺失', () => {
+    const caseDef = writeCaseDefinition([dataItem()]);
+    const unexecuted = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'passed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok' })],
+          }),
+        ],
+      }),
+    });
+    expect(unexecuted.present_ids).toEqual(['ev-data']);
+    const downstreamCase = writeCaseDefinition([dataItem('s2')], 's2');
+    const downstream = evaluateEvidenceGate({
+      caseDefinition: downstreamCase,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'failed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok', passed: false })],
+          }),
+        ],
+      }),
+    });
+    expect(downstream.present_ids).toEqual([]);
+    expect(downstream.missing_ids).toEqual(['ev-data']);
+
+    const emptyObservation = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'failed',
+            assertions: [],
+            readback: {},
+          }),
+        ],
+      }),
+    });
+    expect(emptyObservation.present_ids).toEqual([]);
+    expect(emptyObservation.result.gaps).toEqual(['missing:ev-data:data']);
+
+    const placeholderObservation = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'failed',
+            assertions: [makeAssertion({ kind: 'readback', actual: '***', passed: false })],
+            readback: { body_preview: '***' },
+          }),
+        ],
+      }),
+    });
+    expect(placeholderObservation.present_ids).toEqual([]);
+
+    const skippedOnFailure = evaluateEvidenceGate({
+      caseDefinition: caseDef,
+      run: makeRunResult({
+        status: 'failed',
+        steps: [
+          makeStepResult({
+            id: 's1',
+            action: 'seed',
+            status: 'failed',
+            assertions: [makeAssertion({ kind: 'readback', actual: 'ok', passed: false })],
+            readback: { skipped: true, reason: 'handle_not_registered' },
+          }),
+        ],
+      }),
+    });
+    expect(skippedOnFailure.present_ids).toEqual([]);
   });
 
   it('未执行/被阻塞/跳过（readback.skipped=true）的步骤均不计 present', () => {

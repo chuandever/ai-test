@@ -637,19 +637,32 @@ export class ApplyRunner {
     });
     const response = await this.options.driver.request(request, token);
     const expectedRejection = step.expect_rejection;
+    const expectationLabel = expectedRejection
+      ? `HTTP ${expectedRejection.status.join('/')}${
+          expectedRejection.body_contains !== undefined
+            ? ` 且响应体包含 ${expectedRejection.body_contains}`
+            : ''
+        }`
+      : '';
+    const acceptedRejectionMessage = (status: number): string =>
+      `写请求未被拒绝：HTTP ${status} 为 2xx 接受响应，期望 ${expectationLabel}`;
+    const acceptedRejectionAssertion = (status: number): AssertionResult => ({
+      kind: 'expect_rejection',
+      expected: expectationLabel,
+      actual: `HTTP ${status}（2xx 接受响应，不在期望拒绝状态 ${
+        expectedRejection?.status.join('/') ?? ''
+      } 内）`,
+      passed: false,
+    });
     let unexpectedSuccess: { status: number } | undefined;
+    let rejectionSummary: Record<string, unknown> | undefined;
     if (expectedRejection) {
       const rawBody = typeof response.raw === 'string' ? response.raw : String(response.raw ?? '');
       const statusMatched = expectedRejection.status.includes(response.status);
       const bodyMatched =
         expectedRejection.body_contains === undefined || rawBody.includes(expectedRejection.body_contains);
       const matched = statusMatched && bodyMatched;
-      const expectationLabel = `HTTP ${expectedRejection.status.join('/')}${
-        expectedRejection.body_contains !== undefined
-          ? ` 且响应体包含 ${expectedRejection.body_contains}`
-          : ''
-      }`;
-      const rejectionSummary = {
+      rejectionSummary = {
         status: response.status,
         expected_status: [...expectedRejection.status],
         ...(expectedRejection.body_contains !== undefined
@@ -691,6 +704,12 @@ export class ApplyRunner {
       if (isSuccessStatus(response.status)) {
         unexpectedSuccess = { status: response.status };
       } else {
+        const bodyPreview = previewSafe(response.raw);
+        const failureDetail =
+          statusMatched && !bodyMatched
+            ? `HTTP 状态符合期望（HTTP ${response.status}）、响应体未包含 \`${expectedRejection.body_contains}\`（响应体预览：${bodyPreview}）`
+            : `HTTP 状态不符合期望（期望 ${expectationLabel}，实际 HTTP ${response.status}；响应体预览：${bodyPreview}）`;
+        const failureMessage = `写请求未按预期被拒绝：${failureDetail}`;
         this.options.audit.record({
           kind: 'apply',
           action: 'write.expected_rejection',
@@ -704,23 +723,23 @@ export class ApplyRunner {
           method: request.method,
           url: redactUrl(request.url),
           status: response.status,
-          reason: `写请求未按预期被拒绝：HTTP ${response.status}`,
+          reason: failureMessage,
         });
         return this.finishStep(step, index, started, 'failed', {
           error: {
             code: 'EXPECTED_REJECTION_NOT_MET',
-            message: `写请求未按预期被拒绝：期望 ${expectationLabel}，实际 HTTP ${response.status}`,
+            message: failureMessage,
           },
           readback: {
             request: { method: request.method, url: redactUrl(request.url), status: response.status },
-            body_preview: previewSafe(response.raw),
+            body_preview: bodyPreview,
             expect_rejection: rejectionSummary,
           },
           assertions: [
             {
               kind: 'expect_rejection',
               expected: expectationLabel,
-              actual: `HTTP ${response.status}`,
+              actual: failureDetail,
               passed: false,
             },
           ],
@@ -763,16 +782,20 @@ export class ApplyRunner {
         error: unexpectedSuccess
           ? {
               code: 'EXPECTED_REJECTION_NOT_MET',
-              message: `写请求返回 ${unexpectedSuccess.status}，未按预期被拒绝`,
+              message: acceptedRejectionMessage(unexpectedSuccess.status),
             }
           : {
               code: 'APPLY_FAILED',
               message: applied.message ?? `生效确认失败（${capability.apply.mode}）`,
               hint: '按生效模型轮询到终态；失败或超时立即停止，已打开的句柄会在结束时清理。',
             },
+        ...(unexpectedSuccess
+          ? { assertions: [acceptedRejectionAssertion(unexpectedSuccess.status)] }
+          : {}),
         readback: {
           request: { method: request.method, url: redactUrl(request.url), status: response.status },
           apply: applied.values,
+          ...(rejectionSummary ? { expect_rejection: rejectionSummary } : {}),
         },
       });
     }
@@ -893,7 +916,7 @@ export class ApplyRunner {
         error: unexpectedSuccess
           ? {
               code: 'EXPECTED_REJECTION_NOT_MET',
-              message: `写请求返回 ${unexpectedSuccess.status}，未按预期被拒绝`,
+              message: acceptedRejectionMessage(unexpectedSuccess.status),
             }
           : {
               code: 'READBACK_MISMATCH',
@@ -905,7 +928,9 @@ export class ApplyRunner {
               hint: '写入是否生效只以回读为准，不以页面提示或接口返回文案为准。',
             },
         readback: readbackValues,
-        assertions,
+        assertions: unexpectedSuccess
+          ? [...assertions, acceptedRejectionAssertion(unexpectedSuccess.status)]
+          : assertions,
         evidence,
       });
     }
@@ -913,10 +938,10 @@ export class ApplyRunner {
       return this.finishStep(step, index, started, 'failed', {
         error: {
           code: 'EXPECTED_REJECTION_NOT_MET',
-          message: `写请求返回 ${unexpectedSuccess.status}，未按预期被拒绝`,
+          message: acceptedRejectionMessage(unexpectedSuccess.status),
         },
         readback: readbackValues,
-        assertions,
+        assertions: [...assertions, acceptedRejectionAssertion(unexpectedSuccess.status)],
         evidence,
       });
     }

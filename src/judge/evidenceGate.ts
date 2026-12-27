@@ -334,7 +334,7 @@ function writeCapabilityEvidencePresent(
       return false;
     }
     case 'data':
-      if (step.status !== 'passed') {
+      if (step.status !== 'passed' && step.status !== 'failed') {
         return false;
       }
       return hasMeaningfulReadback(step.readback) || hasMeaningfulAssertion(step.assertions);

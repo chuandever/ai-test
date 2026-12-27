@@ -421,6 +421,177 @@ describe('写计划独立清理阶段', () => {
     expect(result.write?.post_cleanup_readback).toEqual([]);
   });
 
+  it('expect_rejection 状态命中但 body_contains 未命中：error 与 assertion actual 写明状态符合期望、未包含与响应体预览', async () => {
+    const driver = new FakeWriteDriver((request) => {
+      if (request.method === 'POST') {
+        return { status: 422, body: { errors: {} } };
+      }
+      return { status: 200, body: { count: 0 } };
+    });
+    const result = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.create',
+            handle: 'rejected',
+            input: { name: 'bad' },
+            expect_rejection: { status: [400, 422], body_contains: 'title' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'rejected' }] },
+      ),
+      driver,
+    );
+    expect(result.status).toBe('failed');
+    const step = result.steps[0]!;
+    expect(step.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+    expect(step.error?.message).toContain(
+      'HTTP 状态符合期望（HTTP 422）、响应体未包含 `title`',
+    );
+    expect(step.error?.message).toContain('{"errors":{}}');
+    const assertion = step.assertions[0]!;
+    expect(assertion.kind).toBe('expect_rejection');
+    expect(assertion.passed).toBe(false);
+    expect(assertion.expected).toBe('HTTP 400/422 且响应体包含 title');
+    expect(assertion.actual).toContain('HTTP 状态符合期望（HTTP 422）、响应体未包含 `title`');
+    expect(assertion.actual).toContain('{"errors":{}}');
+    expect(step.readback?.body_preview).toBe('{"errors":{}}');
+    expect(step.readback?.expect_rejection).toMatchObject({
+      status: 422,
+      expected_status: [400, 422],
+      body_contains: 'title',
+      matched: false,
+    });
+  });
+
+  it('expect_rejection 状态不在期望集合（4xx/5xx）：error 与 assertion actual 写明状态不符合期望并区分于 body 未命中', async () => {
+    const driver = new FakeWriteDriver((request) => {
+      if (request.method === 'POST') {
+        return { status: 500, body: { error: 'boom' } };
+      }
+      return { status: 200, body: { count: 0 } };
+    });
+    const result = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.create',
+            handle: 'rejected',
+            input: { name: 'bad' },
+            expect_rejection: { status: [400, 422], body_contains: 'title' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'rejected' }] },
+      ),
+      driver,
+    );
+    const step = result.steps[0]!;
+    expect(step.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+    expect(step.error?.message).toContain('HTTP 状态不符合期望');
+    expect(step.error?.message).not.toContain('HTTP 状态符合期望');
+    expect(step.error?.message).toContain('实际 HTTP 500');
+    expect(step.assertions[0]?.actual).toContain('HTTP 状态不符合期望');
+    expect(step.readback?.expect_rejection).toMatchObject({ status: 500, matched: false });
+  });
+
+  it('expect_rejection 意外 2xx 且回读不一致：写明实际状态与 2xx 接受，仍归 EXPECTED_REJECTION_NOT_MET', async () => {
+    let created = false;
+    const driver = new FakeWriteDriver((request) => {
+      if (request.method === 'POST') {
+        created = true;
+        return { status: 201, body: { id: 1, name: 'accepted' } };
+      }
+      if (request.method === 'GET') {
+        return { status: 200, body: { id: 1, name: created ? 'mismatched' : 'accepted' } };
+      }
+      return { status: 204, body: '' };
+    });
+    const result = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.create',
+            handle: 'accepted',
+            input: { name: 'accepted' },
+            expect_rejection: { status: [400], body_contains: 'title' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'accepted' }] },
+      ),
+      driver,
+    );
+    const step = result.steps[0]!;
+    expect(step.status).toBe('failed');
+    expect(step.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+    expect(step.error?.message).toContain('HTTP 201');
+    expect(step.error?.message).toContain('2xx 接受响应');
+    const rejectionAssertion = step.assertions.find(
+      (assertion) => assertion.kind === 'expect_rejection',
+    );
+    expect(rejectionAssertion).toMatchObject({ passed: false });
+    expect(rejectionAssertion?.actual).toContain('HTTP 201');
+    expect(rejectionAssertion?.actual).toContain('2xx 接受响应');
+    expect(step.readback?.expect_rejection).toMatchObject({ status: 201, matched: false });
+  });
+
+  it('expect_rejection 意外 2xx 且生效确认失败：保留 expect_rejection 判定并以 EXPECTED_REJECTION_NOT_MET 失败', async () => {
+    const twoPhaseCap = cap({
+      id: 'items.two_phase',
+      title: '两阶段创建',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/two-phase-items', body: { name: '${input.name}' } },
+      apply: {
+        mode: 'two_phase',
+        confirm: { method: 'POST', path: '/api/two-phase-confirm' },
+      },
+      readback: { path: '/api/two-phase-items/1', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: { method: 'DELETE', path: '/api/two-phase-items/1' },
+    });
+    const driver = new FakeWriteDriver((request) => {
+      const url = new URL(request.url, 'http://demo.test');
+      if (url.pathname === '/api/two-phase-items' && request.method === 'POST') {
+        return { status: 201, body: { id: 1, name: 'accepted' } };
+      }
+      if (url.pathname === '/api/two-phase-confirm') {
+        return { status: 500, body: { error: 'confirm_failed' } };
+      }
+      return { status: 204, body: '' };
+    });
+    const result = await run(
+      plan(
+        [
+          {
+            id: 's1',
+            action: 'seed',
+            capability: 'items.two_phase',
+            handle: 'accepted',
+            input: { name: 'accepted' },
+            expect_rejection: { status: [400], body_contains: 'title' },
+          },
+        ],
+        { cleanup_steps: [{ id: 'c1', action: 'cleanup', handle: 'accepted' }] },
+      ),
+      driver,
+      { capabilities: [twoPhaseCap] },
+    );
+    const step = result.steps[0]!;
+    expect(step.status).toBe('failed');
+    expect(step.error?.code).toBe('EXPECTED_REJECTION_NOT_MET');
+    expect(step.error?.message).toContain('HTTP 201');
+    expect(step.assertions[0]).toMatchObject({ kind: 'expect_rejection', passed: false });
+    expect(step.readback?.expect_rejection).toMatchObject({ status: 201, matched: false });
+  });
+
   it('主步骤失败后清理阶段按声明顺序完整执行，清理/回读失败不中断后续步骤', async () => {
     const { handler, items } = memoryHandler({ deleteWillKeep: new Set([1]) });
     const driver = new FakeWriteDriver(handler);

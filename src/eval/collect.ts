@@ -5,6 +5,7 @@ import YAML from 'yaml';
 
 import type { TestCaseV1, TestPlan, Verdict, WriteClosure, WriteClosureCase } from '../contracts/types.js';
 import type { CleanupLedgerEntry, CleanupLedgerSnapshot } from '../execute/cleanupLedger.js';
+import { isPlaceholderValue } from '../judge/evidenceGate.js';
 import { taskPaths } from '../orchestrator/taskStore.js';
 import { matchOutOfScopeCriteria } from '../plan/outOfScope.js';
 import {
@@ -367,13 +368,24 @@ function caseHasExpectRejection(caseDef: TestCaseV1 | undefined): boolean {
   return steps.some((step) => isRecord(step) && isRecord(step.expect_rejection));
 }
 
+function hasEffectivePostCleanupObservation(item: Record<string, unknown>): boolean {
+  const readback = isRecord(item.readback) ? item.readback : undefined;
+  if (readback && !isPlaceholderValue(readback)) {
+    return true;
+  }
+  const assertions = Array.isArray(item.assertions) ? item.assertions : [];
+  return assertions.some((assertion) => isRecord(assertion) && !isPlaceholderValue(assertion.actual));
+}
+
 /**
  * 写闭环健康口径（按写用例单一粒度）：
  * - 有账本条目：全部条目 residue=false，每条为 applied（无需清理）或 cleanup.attempted&&ok，
  *   存在 cleanup.readback 时必须 passed=true，且该用例 pending=0；写阶段 readback.passed 不参与；
  *   若存在 write-closure 还要求该用例至少有一项 completed=true 的运行。
- * - 零账本条目：需 write-closure 中该用例存在 completed=true 项、用例声明了 expect_rejection，
- *   且该运行清理回读非空且全部 passed（全 skip/空回读不得成功），与 verdict 无关。
+ * - 零账本条目：需 write-closure 中该用例存在 completed=true 项、用例声明了 expect_rejection、
+ *   完成运行 ledger_totals.writes===0、post_cleanup_total>=1，且全部清理回读条目已执行并有有效观测
+ *   （result 为 passed/failed、未 skipped、readback/assertions 非空非占位）；回读断言通过与否不单独决定成功，
+ *   与 verdict 无关。
  */
 function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; succeeded: number } {
   const entries = (snapshot.ledger?.entries ?? []).filter((entry) => entry.status !== 'aborted');
@@ -419,6 +431,16 @@ function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; suc
     if (!closure) {
       continue;
     }
+    const caseDef = snapshot.cases.find((item) => item.id === caseId);
+    if (!caseHasExpectRejection(caseDef)) {
+      continue;
+    }
+    if (!completedRuns.every((item) => item.ledger_totals?.writes === 0)) {
+      continue;
+    }
+    if (!(closure.readback && closure.readback.post_cleanup_total >= 1)) {
+      continue;
+    }
     const readbacks = completedRuns
       .flatMap((item) =>
         Array.isArray(item.post_cleanup_readback) ? item.post_cleanup_readback : [],
@@ -433,11 +455,13 @@ function computeWriteMetrics(snapshot: TaskOutputSnapshot): { total: number; suc
     if (readbacks.length === 0) {
       continue;
     }
-    if (!readbacks.every((item) => item.result === 'passed')) {
-      continue;
-    }
-    const caseDef = snapshot.cases.find((item) => item.id === caseId);
-    if (!caseHasExpectRejection(caseDef)) {
+    if (
+      !readbacks.every(
+        (item) =>
+          (item.result === 'passed' || item.result === 'failed') &&
+          hasEffectivePostCleanupObservation(item as unknown as Record<string, unknown>),
+      )
+    ) {
       continue;
     }
     succeeded += 1;
