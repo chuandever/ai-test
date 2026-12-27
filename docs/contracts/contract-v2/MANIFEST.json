@@ -1,8 +1,8 @@
 {
   "contract": "contract-v2",
-  "contract_revision": "增量草案 rev 5（baseline-v3，D-079，已冻结）",
+  "contract_revision": "增量草案 rev 6（baseline-v4，D-092，已冻结）",
   "archive_path": "docs/contracts/contract-v2",
-  "generated_at": "2026-12-27T01:00:00.000Z",
+  "generated_at": "2026-12-27T05:40:00.000Z",
   "single_source": {
     "schemas": "schemas/v1",
     "examples": "examples",
@@ -11,15 +11,15 @@
   "source_documents": [
     {
       "file": "api-contract.md",
-      "document_revision": "rev 5",
-      "doc_revision": 10,
-      "sha256": "dc331324ea797a0e76e55b2d063839a05d990f48bd0e45d3ea7e41da5bca3f18"
+      "document_revision": "rev 6",
+      "doc_revision": 12,
+      "sha256": "8ff5de2cff58770f681350839ac911566b9d0b809ff6ffdf6851f0695f39f389"
     },
     {
       "file": "design.md",
-      "document_revision": "rev 5",
-      "doc_revision": 12,
-      "sha256": "0f7bb95e29d3c9847edb785cd0ca0120c23c63c7734e7183c2aaf3d3d7063c6c"
+      "document_revision": "rev 6",
+      "doc_revision": 14,
+      "sha256": "c8ea2c217a7aaa1fd095f8994c2c3aade57ae4d0428b84aa76b249bbcabf4c73"
     },
     {
       "file": "db-change.md",
@@ -29,21 +29,21 @@
     },
     {
       "file": "README.md",
-      "document_revision": "rev 5",
-      "doc_revision": 10,
-      "sha256": "c4f2fd73a054f21a0d7fa280fcd2eedff591300caa411461fa5d09d1de530e5a"
+      "document_revision": "rev 6",
+      "doc_revision": 12,
+      "sha256": "b2d3e4d3d3aa41d1b22396370ab1abb12fb938e057eb402d5557f4abbe31d581"
     }
   ],
   "files": [
     {
       "path": "docs/contracts/contract-v2/api-contract.md",
-      "sha256": "dc331324ea797a0e76e55b2d063839a05d990f48bd0e45d3ea7e41da5bca3f18",
-      "bytes": 143167
+      "sha256": "8ff5de2cff58770f681350839ac911566b9d0b809ff6ffdf6851f0695f39f389",
+      "bytes": 157964
     },
     {
       "path": "docs/contracts/contract-v2/design.md",
-      "sha256": "0f7bb95e29d3c9847edb785cd0ca0120c23c63c7734e7183c2aaf3d3d7063c6c",
-      "bytes": 160236
+      "sha256": "c8ea2c217a7aaa1fd095f8994c2c3aade57ae4d0428b84aa76b249bbcabf4c73",
+      "bytes": 178286
     },
     {
       "path": "docs/contracts/contract-v2/db-change.md",
@@ -52,8 +52,8 @@
     },
     {
       "path": "docs/contracts/contract-v2/README.md",
-      "sha256": "c4f2fd73a054f21a0d7fa280fcd2eedff591300caa411461fa5d09d1de530e5a",
-      "bytes": 34079
+      "sha256": "b2d3e4d3d3aa41d1b22396370ab1abb12fb938e057eb402d5557f4abbe31d581",
+      "bytes": 49556
     },
     {
       "path": "schemas/v1/brain-request.schema.json",
@@ -662,8 +662,8 @@
     },
     {
       "path": "examples/write-case.example.yaml",
-      "sha256": "fdc490b663d619be43b54dc6fdc00d8c6a6cfffd5f7b9c923b69eca3cbda7b21",
-      "bytes": 4299
+      "sha256": "80eec053bb398276c53e2eae0f04ca37534e4d85a95d0daa83557b823fe09f0c",
+      "bytes": 4344
     },
     {
       "path": "examples/write-closure.example.json",

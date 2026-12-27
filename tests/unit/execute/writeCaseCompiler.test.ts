@@ -217,7 +217,7 @@ function baseDefinition(): WriteCaseDefinitionInput {
         id: 's2',
         action: 'seed_data',
         capability: 'items.get',
-        input: { id: '${item.id}' },
+        input: { id: '${item.result.id}' },
         expect: { json_path: 'name', equals: 'e2e-${run.short}' },
       },
       {
@@ -287,7 +287,7 @@ describe('写用例编译器', () => {
     });
     expect(plan.steps[1]).toMatchObject({
       capability: 'items.get',
-      input: { id: '${item.id}' },
+      input: { id: '${item.result.id}' },
       expect: { json_path: 'name', equals: 'e2e-${run.short}' },
     });
     expect(plan.steps[1]?.handle).toBeUndefined();
@@ -414,7 +414,7 @@ describe('写用例编译器', () => {
     const validScopeFields = baseDefinition();
     validScopeFields.steps[1] = {
       ...validScopeFields.steps[1]!,
-      input: { id: '${env.base_url}/${project.id}/${project.name}/${run.id}/${item.id}' },
+      input: { id: '${env.base_url}/${project.id}/${project.name}/${run.id}/${item.result.id}' },
     };
     expect(compile(validScopeFields, project).ok).toBe(true);
 
@@ -830,5 +830,115 @@ describe('写用例编译器', () => {
         steps: [{ ...writeRaw.steps[0], idempotency_key: '' }],
       }).errors.join('\n'),
     ).toContain('idempotency_key 必须是非空字符串');
+  });
+});
+
+
+describe('写用例编译器能力步骤校验边界', () => {
+  it('只读 expect 拒绝 json 数组、assertions 数组与未知键，不再静默忽略', () => {
+    const project = makeProject();
+    for (const [expectValue, fragment] of [
+      [{ json: [{ json_path: 'title', equals: 'x' }] }, 'json 数组'],
+      [{ assertions: [{ status: 200 }] }, 'assertions 数组'],
+      [{ status: 200, articlesCount: 1 }, 'articlesCount'],
+    ] as const) {
+      const definition = baseDefinition();
+      definition.steps[1] = { ...definition.steps[1]!, expect: expectValue };
+      const result = compile(definition, project);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(
+          result.errors.some(
+            (error) => error.code === 'case_static_invalid' && error.message.includes(fragment),
+          ),
+        ).toBe(true);
+      }
+    }
+    const allowed = baseDefinition();
+    allowed.steps[1] = {
+      ...allowed.steps[1]!,
+      expect: { status: 200, json_path: 'name', equals: 'e2e-${run.short}' },
+    };
+    expect(compile(allowed, project).ok).toBe(true);
+  });
+
+  it('句柄模板拒绝 ${<handle>.<字段>} 简写与无字段路径写法', () => {
+    const project = makeProject();
+    const shorthand = baseDefinition();
+    shorthand.steps[1] = { ...shorthand.steps[1]!, input: { id: '${item.id}' } };
+    expect(errorText(compile(shorthand, project))).toContain('句柄模板唯一写法为');
+
+    const resultOnly = baseDefinition();
+    resultOnly.steps[1] = { ...resultOnly.steps[1]!, input: { id: '${item.result}' } };
+    expect(errorText(compile(resultOnly, project))).toContain('句柄模板唯一写法为');
+
+    const shorthandInExpect = baseDefinition();
+    shorthandInExpect.steps[1] = {
+      ...shorthandInExpect.steps[1]!,
+      expect: { json_path: 'name', equals: '${item.id}' },
+    };
+    expect(errorText(compile(shorthandInExpect, project))).toContain('句柄模板唯一写法为');
+
+    const shorthandInCleanup = baseDefinition();
+    (shorthandInCleanup.cleanup as { steps: unknown[] }).steps.push({
+      id: 'qc2',
+      action: 'seed_data',
+      capability: 'items.get',
+      input: { id: '${item.id}' },
+      expect: { status: 404 },
+    });
+    expect(errorText(compile(shorthandInCleanup, project))).toContain('句柄模板唯一写法为');
+  });
+
+  it('能力输入键与必填校验覆盖未声明输入与空值', () => {
+    const project = makeProject();
+    const extraRead = baseDefinition();
+    extraRead.steps[1] = {
+      ...extraRead.steps[1]!,
+      input: { id: '${item.result.id}', limit: 100 },
+    };
+    expect(errorText(compile(extraRead, project))).toContain('未声明输入：limit');
+
+    const extraWrite = baseDefinition();
+    extraWrite.steps[0] = {
+      ...extraWrite.steps[0]!,
+      input: { name: 'x', tagList: ['e2e'] },
+    };
+    expect(errorText(compile(extraWrite, project))).toContain('未声明输入：tagList');
+
+    const emptyRequired = baseDefinition();
+    emptyRequired.steps[0] = { ...emptyRequired.steps[0]!, input: { name: null } };
+    expect(errorText(compile(emptyRequired, project))).toContain('缺少必填输入：name');
+  });
+
+  it('编译错误条目包含 path/code/message', () => {
+    const project = makeProject();
+    const result = compile(
+      {
+        ...baseDefinition(),
+        steps: [
+          {
+            id: 's1',
+            action: 'seed_data',
+            capability: 'items.get',
+            input: { id: '${missing.result.id}' },
+            expect: { json: [] },
+          },
+        ],
+      },
+      project,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.length).toBeGreaterThan(0);
+      for (const error of result.errors) {
+        expect(typeof error.path).toBe('string');
+        expect(error.path.length).toBeGreaterThan(0);
+        expect(typeof error.code).toBe('string');
+        expect(error.code.length).toBeGreaterThan(0);
+        expect(typeof error.message).toBe('string');
+        expect(error.message.length).toBeGreaterThan(0);
+      }
+    }
   });
 });

@@ -108,7 +108,7 @@ steps:
     action: seed_data
     capability: article.get
     input:
-      slug: "${article.slug}"
+      slug: "${article.result.article.slug}"
     expect:
       json_path: title
       equals: "e2e-${run.short}"
@@ -118,7 +118,7 @@ steps:
     capability: article.update
     handle: article_edit
     input:
-      slug: "${article.slug}"
+      slug: "${article.result.article.slug}"
       title: "e2e-updated-${run.short}"
       body: "updated by aitest"
     covers: [ei-2]
@@ -126,7 +126,7 @@ steps:
     action: seed_data
     capability: article.get
     input:
-      slug: "${article.slug}"
+      slug: "${article.result.article.slug}"
     expect:
       json_path: title
       equals: "e2e-updated-${run.short}"

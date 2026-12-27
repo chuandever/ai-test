@@ -957,3 +957,114 @@ describe('runPlan', () => {
     ).rejects.toMatchObject({ code: 'BRAIN_TIMEOUT' });
   });
 });
+
+
+describe('planBuilder / planValidator 相位一致性', () => {
+  const readPoint = {
+    test_point_id: 'tp-read',
+    title: '只读回读',
+    description: '页面只读回读',
+    kind: 'functional',
+    method: 'scenario',
+    priority: 'P1',
+    risk_score: 8,
+    acceptance_criterion_ids: ['AC-1'],
+    oracle: { expected_summary: '可见', evidence_types: ['dom'], source_refs: ['src-req-1'] },
+    preconditions: [],
+    needs_write: false,
+    capability_requirements: [],
+  };
+  const writePoint = {
+    ...readPoint,
+    test_point_id: 'tp-write',
+    title: '写闭环',
+    description: '创建并清理',
+    priority: 'P0',
+    risk_score: 15,
+    needs_write: true,
+  };
+
+  function rawWith(phases: unknown[]): Record<string, unknown> {
+    return basePlanRaw({
+      test_points: [readPoint, writePoint],
+      strategy: {
+        risk_formula: RISK_FORMULA,
+        scale: '1-5',
+        high_risk_threshold: 12,
+        autonomy_level: 'L1',
+        phases,
+      },
+    });
+  }
+
+  it('写可执行模式：写测试点归入 write_sandbox，只读测试点误入 write_sandbox 移回 readonly', () => {
+    const bundle = bundleWith({ execution_mode: 'readonly_then_write' });
+    const plan = normalizeTestPlan(
+      rawWith([
+        { phase: 'readonly', test_point_ids: ['tp-read'] },
+        { phase: 'api_data', test_point_ids: ['tp-write'] },
+        { phase: 'write_sandbox', test_point_ids: ['tp-read'] },
+      ]),
+      { bundle, model: loadExampleModel(), taskId: 'task-1', config: defaultConfigV1(), now: NOW },
+    );
+    expect(plan.strategy.phases).toEqual([
+      { phase: 'readonly', test_point_ids: ['tp-read'] },
+      { phase: 'write_sandbox', test_point_ids: ['tp-write'] },
+    ]);
+    const validation = validateTestPlan(plan, {
+      taskId: 'task-1',
+      bundle,
+      model: loadExampleModel(),
+      config: defaultConfigV1(),
+    });
+    expect(validation.errors.some((error) => error.code === 'plan_write_out_of_phase')).toBe(false);
+  });
+
+  it('写可执行模式：非写阶段（visual_a11y 等）的 needs_write=true 均归一移入 write_sandbox', () => {
+    const bundle = bundleWith({ execution_mode: 'full' });
+    const plan = normalizeTestPlan(
+      rawWith([{ phase: 'visual_a11y', test_point_ids: ['tp-write'] }]),
+      { bundle, model: loadExampleModel(), taskId: 'task-1', config: defaultConfigV1(), now: NOW },
+    );
+    expect(plan.strategy.phases).toEqual([
+      { phase: 'write_sandbox', test_point_ids: ['tp-write'] },
+      { phase: 'readonly', test_point_ids: ['tp-read'] },
+    ]);
+  });
+
+  it('只读模式：needs_write=true 不移动并由 plan_write_out_of_phase 拒绝', () => {
+    const bundle = bundleWith({ execution_mode: 'readonly' });
+    const plan = normalizeTestPlan(
+      rawWith([
+        { phase: 'readonly', test_point_ids: ['tp-read', 'tp-write'] },
+      ]),
+      { bundle, model: loadExampleModel(), taskId: 'task-1', config: defaultConfigV1(), now: NOW },
+    );
+    expect(plan.strategy.phases).toEqual([
+      { phase: 'readonly', test_point_ids: ['tp-read', 'tp-write'] },
+    ]);
+    const errors = validateTestPlan(plan, {
+      taskId: 'task-1',
+      bundle,
+      model: loadExampleModel(),
+      config: defaultConfigV1(),
+    }).errors.filter((error) => error.code === 'plan_write_out_of_phase');
+    expect(errors.some((error) => error.message.includes('执行模式为只读'))).toBe(true);
+  });
+
+  it('planValidator 拒绝 needs_write=false 测试点出现在 write_sandbox', () => {
+    const bundle = bundleWith({ execution_mode: 'readonly_then_write' });
+    const plan = normalizeTestPlan(
+      rawWith([{ phase: 'readonly', test_point_ids: ['tp-read', 'tp-write'] }]),
+      { bundle, model: loadExampleModel(), taskId: 'task-1', config: defaultConfigV1(), now: NOW },
+    );
+    plan.strategy.phases = [{ phase: 'write_sandbox', test_point_ids: ['tp-read', 'tp-write'] }];
+    const errors = validateTestPlan(plan, {
+      taskId: 'task-1',
+      bundle,
+      model: loadExampleModel(),
+      config: defaultConfigV1(),
+    }).errors.filter((error) => error.code === 'plan_write_out_of_phase');
+    expect(errors.some((error) => error.message.includes('只读测试点只能出现在非写阶段'))).toBe(true);
+  });
+});

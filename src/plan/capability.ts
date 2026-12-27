@@ -1,7 +1,34 @@
 import { capabilityProblems, loadCapabilities } from '../core/capability.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
 import type { InputBundle } from '../contracts/types.js';
-import type { CapabilityEffect, LoadedProject } from '../types.js';
+import type {
+  CapabilityCheckSpec,
+  CapabilityCleanupSpec,
+  CapabilityEffect,
+  CapabilityInputSpec,
+  LoadedProject,
+} from '../types.js';
+
+export interface CapabilityInputEntry {
+  type: 'string' | 'number' | 'boolean' | 'object' | 'array';
+  required: boolean;
+  default?: unknown;
+  description?: string;
+}
+
+export interface CapabilityReadbackSummary {
+  declared: boolean;
+  path?: string;
+  status?: number;
+  json_path?: string;
+}
+
+export interface CapabilityActionSummary {
+  declared: boolean;
+  method?: string;
+  path?: string;
+  readback: boolean;
+}
 
 export interface CapabilityTableEntry {
   capability: string;
@@ -10,8 +37,14 @@ export interface CapabilityTableEntry {
   effect?: CapabilityEffect;
   reversible?: 'cleanup' | 'restore' | 'none';
   scope?: string;
-  /** 能力是否声明了可独立判定的 readback（只读能力步骤省略 expect 时依赖它产生断言）。 */
-  readback?: boolean;
+  /** 项目能力输入声明（字段名即允许输入键；无输入能力为 `{}`）。 */
+  inputs?: Record<string, CapabilityInputEntry>;
+  /** 回读摘要（是否声明以及路径/状态码/字段路径）。 */
+  readback?: CapabilityReadbackSummary;
+  /** 清理摘要（是否声明、请求方法/路径、是否带回读）。 */
+  cleanup?: CapabilityActionSummary;
+  /** 恢复摘要，形状同 cleanup。 */
+  restore?: CapabilityActionSummary;
 }
 
 export interface CapabilityTableView {
@@ -30,6 +63,48 @@ function bundleAvailableCapabilities(bundle: InputBundle | undefined): string[] 
 
 function projectCapabilitySummary(title: string, description: string | undefined): string {
   return description && description.trim().length > 0 ? `${title}：${description}` : title;
+}
+
+function summarizeInputs(
+  inputs: Readonly<Record<string, CapabilityInputSpec>>,
+): Record<string, CapabilityInputEntry> {
+  const result: Record<string, CapabilityInputEntry> = {};
+  for (const [name, spec] of Object.entries(inputs)) {
+    result[name] = {
+      type: spec.type ?? 'string',
+      required: spec.required === true,
+      ...(spec.default !== undefined ? { default: structuredClone(spec.default) } : {}),
+      ...(spec.description ? { description: spec.description } : {}),
+    };
+  }
+  return result;
+}
+
+function summarizeReadback(readback: CapabilityCheckSpec | undefined): CapabilityReadbackSummary {
+  if (!readback) {
+    return { declared: false };
+  }
+  const path = readback.request?.path ?? readback.path;
+  return {
+    declared: true,
+    ...(path ? { path } : {}),
+    ...(readback.status !== undefined ? { status: readback.status } : {}),
+    ...(readback.json_path ? { json_path: readback.json_path } : {}),
+  };
+}
+
+function summarizeAction(action: CapabilityCleanupSpec | undefined): CapabilityActionSummary {
+  if (!action) {
+    return { declared: false, readback: false };
+  }
+  const method = action.request?.method ?? action.method;
+  const path = action.request?.path ?? action.path;
+  return {
+    declared: true,
+    ...(method ? { method } : {}),
+    ...(path ? { path } : {}),
+    readback: action.readback !== undefined,
+  };
 }
 
 /**
@@ -53,7 +128,10 @@ export function loadProjectCapabilityEntries(project: LoadedProject): Capability
       effect: capability.effect,
       reversible: capability.reversible,
       scope: capability.scope,
-      readback: capability.readback !== undefined,
+      inputs: summarizeInputs(capability.inputs),
+      readback: summarizeReadback(capability.readback),
+      cleanup: summarizeAction(capability.cleanup),
+      restore: summarizeAction(capability.restore),
     });
   }
   return entries;

@@ -56,7 +56,10 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
-      readback: true,
+      inputs: { name: { type: 'string', required: true } },
+      readback: { declared: true, path: '/api/items/1', json_path: 'name' },
+      cleanup: { declared: true, method: 'DELETE', path: '/api/items/1', readback: true },
+      restore: { declared: false, readback: false },
     },
     {
       capability: 'items.restore',
@@ -65,7 +68,10 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'write',
       reversible: 'restore',
       scope: 'data',
-      readback: true,
+      inputs: {},
+      readback: { declared: true, path: '/api/items/1', json_path: 'name' },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: true, method: 'PUT', path: '/api/items/1', readback: true },
     },
     {
       capability: 'items.irreversible',
@@ -74,7 +80,10 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'destructive',
       reversible: 'none',
       scope: 'data',
-      readback: true,
+      inputs: {},
+      readback: { declared: true, path: '/api/items/1' },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: false, readback: false },
     },
     {
       capability: 'items.get',
@@ -83,7 +92,10 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'read',
       reversible: 'none',
       scope: 'data',
-      readback: true,
+      inputs: { id: { type: 'string', required: true } },
+      readback: { declared: true, json_path: 'name' },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: false, readback: false },
     },
     {
       capability: 'items.noreadback',
@@ -92,7 +104,10 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'read',
       reversible: 'none',
       scope: 'data',
-      readback: false,
+      inputs: { id: { type: 'string', required: true } },
+      readback: { declared: false },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: false, readback: false },
     },
     {
       capability: 'items.broken',
@@ -101,7 +116,10 @@ function capabilityEntries(): NonNullable<StaticValidateOptions['capabilityTable
       effect: 'write',
       reversible: 'cleanup',
       scope: 'data',
-      readback: false,
+      inputs: {},
+      readback: { declared: false },
+      cleanup: { declared: false, readback: false },
+      restore: { declared: false, readback: false },
     },
   ];
 }
@@ -198,7 +216,7 @@ function writeCase(mutate?: (candidate: TestCaseV1) => void): TestCaseV1 {
       id: 's-read',
       action: 'seed_data',
       capability: 'items.get',
-      input: { id: '${record.id}' },
+      input: { id: '${record.result.id}' },
       expect: { status: 200 },
       covers: ['ei-w1'],
     },
@@ -210,7 +228,7 @@ function writeCase(mutate?: (candidate: TestCaseV1) => void): TestCaseV1 {
         id: 'q-after-clean',
         action: 'seed_data',
         capability: 'items.get',
-        input: { id: '${record.id}' },
+        input: { id: '${record.result.id}' },
         expect: { status: 404 },
         covers: ['ei-w2'],
       },
@@ -756,5 +774,182 @@ describe('design/staticValidate G4 写用例（contract-v2）', () => {
     expect(readonlyActions).not.toContain('cleanup_data');
     expect(allowedDesignActions('write_sandbox')).toEqual(['seed_data', 'cleanup_data']);
     expect(allowedDesignActions('readonly')).toEqual(readonlyActions);
+  });
+});
+
+
+describe('design/staticValidate G4 写用例能力步骤边界', () => {
+  it('能力输入键白名单与必填输入：未声明输入 limit/tagList 被拒绝', () => {
+    const extraReadInput = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).input = {
+        id: '${record.result.id}',
+        limit: 100,
+      };
+    });
+    const readErrors = errorsOf([extraReadInput]);
+    expect(
+      readErrors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.path.includes('steps[1].input.limit') &&
+          error.message.includes('未声明输入：limit'),
+      ),
+    ).toBe(true);
+
+    const extraWriteInput = writeCase((item) => {
+      primaryStep(item).input = { name: 'x', tagList: ['e2e'] };
+    });
+    expect(
+      errorsOf([extraWriteInput]).some(
+        (error) => error.message.includes('未声明输入：tagList'),
+      ),
+    ).toBe(true);
+
+    const missingRequired = writeCase((item) => {
+      primaryStep(item).input = { name: '' };
+    });
+    expect(
+      errorsOf([missingRequired]).some((error) => error.message.includes('缺少必填输入：name')),
+    ).toBe(true);
+  });
+
+  it('只读能力步骤 expect 仅允许单个对象与允许键：json 数组/assertions/未知键一律拒绝', () => {
+    const jsonArray = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).expect = {
+        json: [{ json_path: 'title', equals: 'x' }],
+      };
+    });
+    expect(
+      errorsOf([jsonArray]).some(
+        (error) => error.code === 'case_static_invalid' && error.message.includes('json 数组'),
+      ),
+    ).toBe(true);
+
+    const assertionsArray = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).expect = {
+        assertions: [{ status: 200 }],
+      };
+    });
+    expect(
+      errorsOf([assertionsArray]).some(
+        (error) => error.code === 'case_static_invalid' && error.message.includes('assertions 数组'),
+      ),
+    ).toBe(true);
+
+    const unknownKey = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).expect = {
+        status: 200,
+        'article.title': 'x',
+      };
+    });
+    expect(
+      errorsOf([unknownKey]).some(
+        (error) => error.code === 'case_static_invalid' && error.message.includes('article.title'),
+      ),
+    ).toBe(true);
+
+    const validAllowed = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).expect = {
+        status: 200,
+        json_path: 'name',
+        equals: 'x',
+      };
+    });
+    expect(validateCasesStatic([validAllowed], writePlan(), options()).passed).toBe(true);
+  });
+
+  it('模板引用仅允许已声明句柄且必须是 ${<handle>.result.<路径>} 规范写法', () => {
+    const shorthand = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).input = { id: '${record.id}' };
+    });
+    const shorthandErrors = errorsOf([shorthand]);
+    expect(
+      shorthandErrors.some(
+        (error) =>
+          error.code === 'case_static_invalid' &&
+          error.message.includes('句柄模板唯一写法为') &&
+          error.message.includes('${<handle>.result.<JSON 字段路径>}'),
+      ),
+    ).toBe(true);
+
+    const shorthandInExpect = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).expect = {
+        json_path: 'name',
+        equals: '${record.id}',
+      };
+    });
+    expect(errorsOf([shorthandInExpect]).some((error) => error.message.includes('句柄模板唯一写法为'))).toBe(true);
+
+    const undeclared = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).input = { id: '${ghost.result.id}' };
+    });
+    expect(errorsOf([undeclared]).some((error) => error.message.includes('未声明句柄或未知作用域'))).toBe(true);
+
+    const secret = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).input = { id: '${secret:env:ITEMS_TOKEN}' };
+    });
+    expect(errorsOf([secret]).some((error) => error.message.includes('不得包含 ${secret:...}'))).toBe(true);
+
+    const resultOnly = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).input = { id: '${record.result}' };
+    });
+    expect(errorsOf([resultOnly]).some((error) => error.message.includes('句柄模板唯一写法为'))).toBe(true);
+  });
+
+  it('清理回读步骤同样校验输入键与 idempotency_key', () => {
+    const cleanupExtraInput = writeCase((item) => {
+      (item.cleanup!.steps[1] as unknown as Record<string, unknown>).input = {
+        id: '${record.result.id}',
+        limit: 1,
+      };
+    });
+    expect(
+      errorsOf([cleanupExtraInput]).some(
+        (error) =>
+          error.path.includes('cleanup.steps[1].input.limit') &&
+          error.message.includes('未声明输入：limit'),
+      ),
+    ).toBe(true);
+
+    const cleanupEmptyKey = writeCase((item) => {
+      (item.cleanup!.steps[1] as unknown as Record<string, unknown>).idempotency_key = '';
+    });
+    expect(
+      errorsOf([cleanupEmptyKey]).some((error) => error.message.includes('idempotency_key 必须是非空字符串')),
+    ).toBe(true);
+
+    const cleanupIdempotencyOnCleanup = writeCase((item) => {
+      cleanupStep(item, 0).idempotency_key = '${run.id}';
+    });
+    expect(
+      errorsOf([cleanupIdempotencyOnCleanup]).some((error) => error.message.includes('cleanup_data 步骤不得声明 idempotency_key')),
+    ).toBe(true);
+
+    const unknownCapabilityNonObjectInput = writeCase((item) => {
+      primaryStep(item).capability = 'items.unknown';
+      primaryStep(item).input = 'bad';
+    });
+    expect(
+      errorsOf([unknownCapabilityNonObjectInput]).some(
+        (error) => error.code === 'case_static_invalid' && error.message.includes('能力步骤 input 必须是对象'),
+      ),
+    ).toBe(true);
+  });
+
+  it('错误条目均含 path/code/message 定位', () => {
+    const bad = writeCase((item) => {
+      (item.steps[1] as unknown as Record<string, unknown>).input = { id: '${record.id}', limit: 1 };
+      (item.steps[1] as unknown as Record<string, unknown>).expect = { json: [] };
+    });
+    const errors = errorsOf([bad]);
+    expect(errors.length).toBeGreaterThan(0);
+    for (const error of errors) {
+      expect(typeof error.path).toBe('string');
+      expect(error.path.length).toBeGreaterThan(0);
+      expect(typeof error.code).toBe('string');
+      expect(error.code.length).toBeGreaterThan(0);
+      expect(typeof error.message).toBe('string');
+      expect(error.message.length).toBeGreaterThan(0);
+    }
   });
 });

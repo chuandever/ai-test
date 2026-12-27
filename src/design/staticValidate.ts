@@ -7,6 +7,12 @@ import type {
   TestPlan,
   TestPoint,
 } from '../contracts/types.js';
+import {
+  validateCapabilityStepExpect,
+  validateCapabilityStepInput,
+  validateCapabilityStepTemplates,
+  type CapabilityStepRuleIssue,
+} from '../core/capabilityStepRules.js';
 import { CASE_ACTIONS, stepWithoutEvidence } from '../core/caseRunner.js';
 import { CASE_CAPABILITIES } from '../core/caseCapabilities.js';
 import { CAPABILITY_TABLE_V1 } from '../execute/capabilityOutlet.js';
@@ -1362,6 +1368,25 @@ export function validateCasesStatic(
       const declaredHandles = new Set<string>();
       const handleCapability = new Map<string, string>();
       const requiredClaimCapabilities = new Set<string>();
+      const pushRuleIssues = (issues: CapabilityStepRuleIssue[]): void => {
+        for (const issue of issues) {
+          push(errors, issue.path, issue.code as CaseStaticIssueCode, issue.message);
+        }
+      };
+      const validateInputAgainstEntry = (
+        entry: CapabilityTableEntry | undefined,
+        capabilityId: string,
+        rawInput: unknown,
+        path: string,
+      ): void => {
+        if (!entry || entry.effect === undefined || entry.available !== true) {
+          if (rawInput !== undefined && !isRecord(rawInput)) {
+            push(errors, path, 'case_static_invalid', '能力步骤 input 必须是对象');
+          }
+          return;
+        }
+        pushRuleIssues(validateCapabilityStepInput(entry.inputs ?? {}, capabilityId, rawInput, path));
+      };
       const validateExpectRejection = (value: unknown, path: string): void => {
         if (!isRecord(value)) {
           push(errors, path, 'case_static_invalid', 'expect_rejection 必须是对象');
@@ -1417,9 +1442,32 @@ export function validateCasesStatic(
         }
         const effect = entry?.effect;
         const reversible = entry?.reversible;
+        validateInputAgainstEntry(entry, capabilityId, record.input, `${stepPath}.input`);
+        pushRuleIssues(
+          validateCapabilityStepTemplates(record.input, `${stepPath}.input`, declaredHandles),
+        );
+        pushRuleIssues(
+          validateCapabilityStepTemplates(record.expect, `${stepPath}.expect`, declaredHandles),
+        );
+        pushRuleIssues(
+          validateCapabilityStepTemplates(
+            record.idempotency_key,
+            `${stepPath}.idempotency_key`,
+            declaredHandles,
+          ),
+        );
+        if (record.idempotency_key !== undefined && !isNonEmptyString(record.idempotency_key)) {
+          push(
+            errors,
+            `${stepPath}.idempotency_key`,
+            'case_static_invalid',
+            'idempotency_key 必须是非空字符串',
+          );
+        }
         const rawHandle = record.handle;
+        const handle = isNonEmptyString(rawHandle) ? rawHandle.trim() : undefined;
         if (rawHandle !== undefined) {
-          if (!isNonEmptyString(rawHandle) || !HANDLE_PATTERN.test(rawHandle) || RESERVED_HANDLES.has(rawHandle)) {
+          if (!handle || !HANDLE_PATTERN.test(handle) || RESERVED_HANDLES.has(handle)) {
             push(
               errors,
               `${stepPath}.handle`,
@@ -1433,22 +1481,19 @@ export function validateCasesStatic(
               'case_static_invalid',
               `只读能力步骤禁止声明 handle：${String(step.id)}`,
             );
-          } else if (declaredHandles.has(rawHandle)) {
+          } else if (declaredHandles.has(handle)) {
             push(
               errors,
               `${stepPath}.handle`,
               'case_static_invalid',
-              `句柄重复声明：${rawHandle}`,
+              `句柄重复声明：${handle}`,
             );
           } else {
-            declaredHandles.add(rawHandle);
+            declaredHandles.add(handle);
             if (capabilityId) {
-              handleCapability.set(rawHandle, capabilityId);
+              handleCapability.set(handle, capabilityId);
             }
           }
-        }
-        if (record.input !== undefined && !isRecord(record.input)) {
-          push(errors, `${stepPath}.input`, 'case_static_invalid', '能力步骤 input 必须是对象');
         }
         const stepEvidence = isRecord(record.evidence) ? record.evidence : undefined;
         for (const type of asStringArray(stepEvidence?.types)) {
@@ -1470,9 +1515,9 @@ export function validateCasesStatic(
               `expect_rejection 仅写能力步骤可用：${String(step.id)}`,
             );
           }
-          if (record.expect !== undefined && !isRecord(record.expect)) {
-            push(errors, `${stepPath}.expect`, 'case_static_invalid', '只读能力步骤 expect 必须是对象');
-          } else if (record.expect === undefined && entry?.readback !== true) {
+          const expectValidation = validateCapabilityStepExpect(record.expect, `${stepPath}.expect`);
+          pushRuleIssues(expectValidation.issues);
+          if (record.expect === undefined && entry?.readback?.declared !== true) {
             push(
               errors,
               `${stepPath}.expect`,
@@ -1483,7 +1528,7 @@ export function validateCasesStatic(
           return;
         }
         if (effect === 'write' || effect === 'destructive') {
-          if (reversible !== 'none' && !isNonEmptyString(rawHandle)) {
+          if (reversible !== 'none' && !handle) {
             push(
               errors,
               `${stepPath}.handle`,
@@ -1535,12 +1580,26 @@ export function validateCasesStatic(
             `清理阶段步骤不得声明 expect_rejection：${String(step.id)}`,
           );
         }
+        pushRuleIssues(
+          validateCapabilityStepTemplates(record.input, `${stepPath}.input`, declaredHandles),
+        );
         if (action === 'cleanup_data') {
           if (record.capability !== undefined && !isNonEmptyString(record.capability)) {
             push(errors, `${stepPath}.capability`, 'case_static_invalid', 'cleanup_data 的 capability 必须是非空字符串');
           }
           if (record.expect !== undefined) {
             push(errors, `${stepPath}.expect`, 'case_static_invalid', `清理能力步骤不得声明 expect：${String(step.id)}`);
+          }
+          if (record.idempotency_key !== undefined) {
+            push(
+              errors,
+              `${stepPath}.idempotency_key`,
+              'case_static_invalid',
+              `cleanup_data 步骤不得声明 idempotency_key：${String(step.id)}`,
+            );
+          }
+          if (record.input !== undefined && !isRecord(record.input)) {
+            push(errors, `${stepPath}.input`, 'case_static_invalid', '能力步骤 input 必须是对象');
           }
           const rawHandle = record.handle;
           if (!isNonEmptyString(rawHandle)) {
@@ -1620,6 +1679,25 @@ export function validateCasesStatic(
             `cleanup 中不得发起写：seed_data 只允许 effect=read 能力：${capabilityId}`,
           );
         }
+        validateInputAgainstEntry(entry, capabilityId, record.input, `${stepPath}.input`);
+        pushRuleIssues(
+          validateCapabilityStepTemplates(record.expect, `${stepPath}.expect`, declaredHandles),
+        );
+        pushRuleIssues(
+          validateCapabilityStepTemplates(
+            record.idempotency_key,
+            `${stepPath}.idempotency_key`,
+            declaredHandles,
+          ),
+        );
+        if (record.idempotency_key !== undefined && !isNonEmptyString(record.idempotency_key)) {
+          push(
+            errors,
+            `${stepPath}.idempotency_key`,
+            'case_static_invalid',
+            'idempotency_key 必须是非空字符串',
+          );
+        }
         if (record.handle !== undefined) {
           push(
             errors,
@@ -1628,13 +1706,13 @@ export function validateCasesStatic(
             `只读能力步骤禁止声明 handle：${String(step.id)}`,
           );
         }
-        if (record.expect !== undefined && !isRecord(record.expect)) {
-          push(errors, `${stepPath}.expect`, 'case_static_invalid', '只读能力步骤 expect 必须是对象');
-        } else if (
+        const expectValidation = validateCapabilityStepExpect(record.expect, `${stepPath}.expect`);
+        pushRuleIssues(expectValidation.issues);
+        if (
           record.expect === undefined &&
           entry !== undefined &&
           entry.effect === 'read' &&
-          entry.readback !== true
+          entry.readback?.declared !== true
         ) {
           push(
             errors,

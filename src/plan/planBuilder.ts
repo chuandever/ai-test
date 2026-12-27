@@ -1,4 +1,5 @@
 import { buildBrainRequest, type BuildBrainRequestInput } from '../brain/contextBuilder.js';
+import { capabilityStepContractText } from '../core/capabilityStepRules.js';
 import { SCHEMA_IDS } from '../contracts/constants.js';
 import { canonicalJson, loadSchema, sha256Hex, shortHash8 } from '../contracts/loader.js';
 import type {
@@ -138,18 +139,19 @@ export function buildPlanContext(context: PlanBuildContext): Record<string, unkn
     execution_guidance: {
       execution_mode: context.bundle.task?.execution_mode ?? 'readonly',
       write_allowed: writeAllowed,
-      rule: 'execution_mode=readonly 时不得规划任何 needs_write=true 的测试点或 write_sandbox 阶段，也不得包含写操作探测（包括空输入保存、越权编辑、删除后回读等需要发起写请求的测试点）；写场景只能通过只读 GET / 页面展示观察。只有 execution_mode 为 readonly_then_write 或 full 时才允许 needs_write=true 且必须放入 write_sandbox 阶段。若某验收标准与 execution_mode 冲突或依赖不可用能力，不要提 blocking=true 的问题；改用 default 自行决断并把该测试点标记为 out_of_scope_reason 或写入非阻塞 gaps，只规划当前能力可执行的部分。blocking=true 的问题会阻塞任务且无法自动答复。',
+      rule: `execution_mode=readonly 时不得规划任何 needs_write=true 的测试点或 write_sandbox 阶段，也不得包含写操作探测（包括空输入保存、越权编辑、删除后回读等需要发起写请求的测试点）；写场景只能通过只读 GET / 页面展示观察。只有 execution_mode 为 readonly_then_write 或 full 时才允许 needs_write=true 且必须放入 write_sandbox 阶段。相位不变量：write_sandbox 阶段仅包含 needs_write=true 测试点；非写阶段（readonly/api_data/visual_a11y）仅包含 needs_write=false 测试点；needs_write=true 仅在 execution_mode 允许写时规划。若某验收标准与 execution_mode 冲突或依赖不可用能力，不要提 blocking=true 的问题；改用 default 自行决断并把该测试点标记为 out_of_scope_reason 或写入非阻塞 gaps，只规划当前能力可执行的部分。blocking=true 的问题会阻塞任务且无法自动答复。\n${capabilityStepContractText()}`,
     },
     output_guidance: {
       rule: '可选字段缺省时省略字段而不是写 null（如 gaps[].question_id）；test_points[].oracle.source_refs 只能引用 system_model.sources[].ref_id 或输入材料中 legacy_case 的引用，不要填写 AC-1 等验收标准 ID（验收标准关联请填 test_points[].acceptance_criterion_ids），也不要使用 ctx:* 等占位引用。',
     },
     capability_guidance: {
-      rule: writeAllowed
+      rule: `${writeAllowed
         ? 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。execution_mode=readonly_then_write 或 full 时可规划 needs_write=true 测试点与 write_sandbox 阶段；capability_requirements 可引用 capability_table 中 available=true 的项目写能力 ID（项目 capabilities/ 定义），不得引用 available=false 或未登记名称；write_sandbox 测试点应把该测试点写用例会使用的项目能力全部列入 capability_requirements。data_prepare_cleanup 仅作为写用例 seed_data/cleanup_data 动作门控，不写入 requires 或 capability_claims；requires 仅接受内置 6 项用例能力。'
-        : 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。execution_mode=readonly 时不得规划 needs_write=true 测试点或 write_sandbox 阶段，capability_requirements 不得引用写能力。data_prepare_cleanup 仅作为写用例 seed_data/cleanup_data 动作门控，不写入 requires。',
+        : 'capability_requirements 只能填写 capability_table 中列出的 capability 名称，不得编造能力名。普通浏览器只读操作与 GET 接口回读不需要声明任何能力：http_get 是既有只读动作（status/json_path/equals/contains/min_length），校验 GET /api/* 请使用 http_get，不要声明 api_data_assert（该能力只对应 http_request/assert_json/assert_data 扩展动作且当前不可用）。available=false 的能力不要作为测试点的能力需求（否则用例执行前会被判 blocked）。execution_mode=readonly 时不得规划 needs_write=true 测试点或 write_sandbox 阶段，capability_requirements 不得引用写能力。data_prepare_cleanup 仅作为写用例 seed_data/cleanup_data 动作门控，不写入 requires。'}\n${capabilityStepContractText()}\n相位规则：write_sandbox 阶段仅包含 needs_write=true 测试点；非写阶段（readonly/api_data/visual_a11y）仅包含 needs_write=false 测试点；needs_write=true 仅在 execution_mode 允许写时规划；write_sandbox 测试点的 capability_requirements 应列全该测试点写用例将使用的项目写能力。`,
       available_capabilities: capabilityTable.entries
         .filter((entry) => entry.available)
         .map((entry) => entry.capability),
+      capability_step_rule: capabilityStepContractText(),
     },
     coverage_targets: buildCoverageTargets(acceptanceCriteria),
     risk_scale: '1..5',
@@ -183,15 +185,26 @@ export function buildPlanRequest(input: NormalizePlanOptions, options: { promptV
 function normalizeStrategyPhases(
   raw: unknown,
   points: readonly TestPoint[],
+  writeAllowed: boolean,
 ): TestPlan['strategy']['phases'] {
   const order: StrategyPhase[] = [];
   const idsByPhase = new Map<StrategyPhase, string[]>();
   const seen = new Set<string>();
+  const pointById = new Map(points.map((point) => [point.test_point_id, point]));
   const excludedIds = new Set(
     points.filter((point) => isExcludedTestPoint(point)).map((point) => point.test_point_id),
   );
+  const targetPhaseFor = (point: TestPoint, rawPhase: StrategyPhase | undefined): StrategyPhase => {
+    if (point.needs_write === true) {
+      if (writeAllowed) {
+        return 'write_sandbox';
+      }
+      return rawPhase ?? 'write_sandbox';
+    }
+    return rawPhase === undefined || rawPhase === 'write_sandbox' ? 'readonly' : rawPhase;
+  };
   const add = (phase: StrategyPhase, pointId: string): void => {
-    if (seen.has(pointId) || excludedIds.has(pointId)) {
+    if (seen.has(pointId) || excludedIds.has(pointId) || !pointById.has(pointId)) {
       return;
     }
     if (!idsByPhase.has(phase)) {
@@ -210,28 +223,19 @@ function normalizeStrategyPhases(
         continue;
       }
       for (const pointId of asStringArray(entry.test_point_ids)) {
-        add(entry.phase as StrategyPhase, pointId);
+        const point = pointById.get(pointId);
+        if (!point) {
+          continue;
+        }
+        add(targetPhaseFor(point, entry.phase as StrategyPhase), pointId);
       }
     }
-  }
-  const pointIds = new Set(points.map((point) => point.test_point_id));
-  for (const phase of order) {
-    idsByPhase.set(
-      phase,
-      (idsByPhase.get(phase) ?? []).filter((pointId) => pointIds.has(pointId)),
-    );
   }
   for (const point of points) {
     if (seen.has(point.test_point_id) || isExcludedTestPoint(point)) {
       continue;
     }
-    const phase: StrategyPhase = point.needs_write === true ? 'write_sandbox' : 'readonly';
-    if (!idsByPhase.has(phase)) {
-      order.push(phase);
-      idsByPhase.set(phase, []);
-    }
-    idsByPhase.get(phase)!.push(point.test_point_id);
-    seen.add(point.test_point_id);
+    add(targetPhaseFor(point, undefined), point.test_point_id);
   }
   return order
     .map((phase) => ({ phase, test_point_ids: idsByPhase.get(phase) ?? [] }))
@@ -469,7 +473,11 @@ export function normalizeTestPlan(raw: unknown, options: NormalizePlanOptions): 
       scale: '1-5',
       high_risk_threshold: highRiskThreshold,
       autonomy_level: autonomy,
-      phases: normalizeStrategyPhases(rawStrategy.phases, testPoints),
+      phases: normalizeStrategyPhases(
+        rawStrategy.phases,
+        testPoints,
+        executionModeAllowsWrite(bundle),
+      ),
     },
     coverage_targets: mergeCoverageTargets(record.coverage_targets, acceptanceCriteria),
     test_points: testPoints,

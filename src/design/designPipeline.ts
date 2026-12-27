@@ -8,6 +8,7 @@ import { buildBrainRequest, nextAttemptRequest } from '../brain/contextBuilder.j
 import { computeRetryDelayMs, isRetryableBrainError, retryAfterMsOf } from '../brain/retry.js';
 import { SCHEMA_IDS } from '../contracts/constants.js';
 import { V1Error } from '../contracts/errors.js';
+import { capabilityStepContractText } from '../core/capabilityStepRules.js';
 import { loadProject } from '../core/project.js';
 import { loadSchema, sha256Hex, shortHash8 } from '../contracts/loader.js';
 import type {
@@ -157,10 +158,16 @@ export function planDesignBatches(
   const batches: DesignBatch[] = [];
   const seen = new Set<string>();
   const phases = plan.strategy?.phases ?? [];
+  const matchesPhase = (phase: StrategyPhase, point: { needs_write?: boolean }): boolean =>
+    phase === 'write_sandbox' ? point.needs_write === true : point.needs_write !== true;
   const addPhase = (phase: StrategyPhase, ids: string[]): void => {
     const fresh: string[] = [];
     for (const id of ids) {
       if (!points.has(id) || seen.has(id)) {
+        continue;
+      }
+      const point = points.get(id);
+      if (!point || !matchesPhase(phase, point)) {
         continue;
       }
       seen.add(id);
@@ -284,11 +291,11 @@ function caseSchemaForDesign(phase: StrategyPhase = 'readonly'): Record<string, 
       }),
       input: mergeStepProp('input', {
         type: 'object',
-        description: '能力输入；支持 ${handle.path}、${run.id}、${run.short}、${env.*}、${project.*} 模板，禁止包含 ${secret:...}',
+        description: '能力输入；键必须属于能力 inputs；句柄字段模板唯一写法 ${<handle>.result.<JSON 字段路径>}（不支持 ${<handle>.<字段>} 简写），另支持 ${run.id}、${run.short}、${env.id}、${env.base_url}、${project.id}、${project.name}；禁止包含 ${secret:...}',
       }),
       expect: mergeStepProp('expect', {
         type: 'object',
-        description: '只读能力步骤断言；写能力步骤禁止声明',
+        description: '只读能力步骤的单个断言对象；允许键 status/path/request/json_path/equals/exists/contains/ui/same_as（不支持 json 数组或 assertions 数组，未知键拒绝）；写能力步骤禁止声明 expect',
       }),
       expect_rejection: mergeStepProp('expect_rejection', {
         type: 'object',
@@ -366,15 +373,22 @@ export function buildDesignOutputSchema(
   };
 }
 
+function designPhaseRule(phase: StrategyPhase): string {
+  return phase === 'write_sandbox'
+    ? `写批次：phase=${phase} 的 selected_test_points 仅包含 needs_write=true 测试点，coverage_map 必须覆盖本批次 selected_test_points；只生成 write:true/phase:2/read_only:false 用例，steps[] 仅使用 seed_data 能力步骤，cleanup.steps[] 仅使用 cleanup_data 与只读能力（effect=read）的 seed_data 回读。`
+    : `非写批次：phase=${phase} 的 selected_test_points 仅包含 needs_write=false 测试点，coverage_map 必须覆盖本批次 selected_test_points；不得生成 write:true/phase:2/read_only:false 用例，只使用只读动作集。`;
+}
+
 function designConstraints(
   batch: DesignBatch,
   bundle: InputBundle,
-): { phase: StrategyPhase; read_only: boolean; write_allowed: boolean } {
+): { phase: StrategyPhase; read_only: boolean; write_allowed: boolean; rule: string } {
   const readOnly = batch.phase !== 'write_sandbox';
   return {
     phase: batch.phase,
     read_only: readOnly,
     write_allowed: !readOnly && executionModeAllowsWrite(bundle),
+    rule: `${designPhaseRule(batch.phase)}${capabilityStepContractText()}`,
   };
 }
 
@@ -397,6 +411,7 @@ function buildDesignContext(
     '普通动作（goto/login/click_link/click/fill/expect_*/http_get/screenshot 等）不需要在 case.requires 或 capability_claims 中声明任何能力；只有使用扩展动作（http_request/assert_json/assert_data/interact/expect_visual/expect_a11y）时才声明对应能力。available=false 的能力不得写入 requires，否则执行前会被判 blocked。requires 只接受内置 6 项用例能力；写用例通过项目写能力步骤表达写调用，不写 requires，capability_claims 声明实际调用的项目能力 ID（available_at_design_time 取 capability_table 真值，不声明 data_prepare_cleanup——它仅作 seed_data/cleanup_data 动作门控）。';
   const writeRule =
     ' 写用例只在 write_sandbox 批次生成且只能来自 needs_write=true 的测试点；steps[] 只允许 seed_data 能力步骤，cleanup.steps[] 只允许 cleanup_data 与只读能力（effect=read）的 seed_data 回读；写能力（effect=write/destructive）在 reversible!=none 时必须声明 handle，cleanup_data 必须引用 steps[] 已声明句柄（含 expect_rejection 条件句柄）；expect_rejection.status 每项为 400–499 整数、body_contains 非空；写用例至少包含 1 个 machine 预期项，evidence_plan 类型只允许 data/api/screenshot/manual（禁止 dom/file）。';
+  const stepContractRule = ` ${capabilityStepContractText()} ${designPhaseRule(batch.phase)}`;
   return {
     system_model: input.model,
     test_plan: input.plan,
@@ -407,7 +422,8 @@ function buildDesignContext(
     capability_guidance: {
       extension_action_capability: extensionActionCapabilityMap(),
       unavailable_capabilities: unavailable,
-      rule: writeBatch ? `${baseRule}${writeRule}` : baseRule,
+      rule: `${writeBatch ? `${baseRule}${writeRule}` : baseRule}${stepContractRule}`,
+      capability_step_rule: capabilityStepContractText(),
       observation_rule: '每条用例至少有 1 个观测动作步骤；每个 machine 预期项必须被至少一个观测动作步骤的 covers（或 step_ids）覆盖：expect_visible/expect_text/expect_value/expect_count/expect_url/assert_data_distinct/assert_series_order/assert_row_pattern/assert_rows_in_set/assert_row_set/expect_no_request/http_get/expect_response/expect_file/expect_document。断言“元素不显示/不存在/无分页”用 expect_count + equals: 0（selector 指向该元素），不要只用 screenshot。goto/login/fill/click/click_link/wait_for_response/screenshot 不算断言；用 wait_for_response + expect_response 时，expect_response 的 covers 要包含状态码与响应字段对应的全部 machine 预期项。',
       parser_rule: '用例必须同时通过 aitest/case@1 解析与 G4 静态校验：wait_for_response/expect_response 必须在步骤顶层提供 url_contains/url_equals/url_regex/interface 之一；引用 interface 必须在用例顶层 capture.interfaces 声明同 id 接口（含 url_contains/url_equals/url_regex 之一），内联 url 匹配在默认 capture.response=declared 下也需被 capture.interfaces 覆盖；data_preconditions 可省略，若声明则 min_distinct 必须是 >=2 的整数（凭据/环境前提写进 preconditions，不要写 min_distinct: 1）。',
       requirement_ids_rule: 'requirement_ids 与步骤 requirement_ids 只能填写 acceptance_criteria 中出现的 id（如 AC-1..AC-5），不得编造 r-001 等未出现的 ID；来源引用（req:... / 需求片段）只写在 expected_items[].source.ref 与 locator。不确定时省略 requirement_ids 字段。',
@@ -543,6 +559,7 @@ async function runBatch(
   let lastErrors: RetryValidationError[] = [];
   let lastWarnings: string[] = [];
   let attempts = 0;
+  let failureOrigin: 'brain' | 'case_static' = 'brain';
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     attempts = attempt;
@@ -597,6 +614,7 @@ async function runBatch(
     lastWarnings = (response.warnings ?? []).map((warning) => warning.message);
     const body = response.output;
     if (!isRecord(body) || !Array.isArray(body.cases) || !Array.isArray(body.coverage_map)) {
+      failureOrigin = 'brain';
       lastErrors = [
         {
           path: '$.output',
@@ -637,6 +655,7 @@ async function runBatch(
           attempts,
         };
       }
+      failureOrigin = 'case_static';
       lastErrors = validation.errors;
     }
     if (attempt < maxAttempts) {
@@ -648,12 +667,15 @@ async function runBatch(
     }
   }
 
+  const caseStaticFailure = failureOrigin === 'case_static';
   throw new V1Error(
     'BLOCKED',
     `用例设计在 ${attempts} 次尝试后仍未通过校验：${lastErrors[0]?.message ?? '未知错误'}`,
     {
-      reasonCode: 'brain_invalid_after_retries',
-      hint: '检查 Brain 输出或补齐测试点上下文后重试',
+      reasonCode: caseStaticFailure ? 'case_static_invalid' : 'brain_invalid_after_retries',
+      hint: caseStaticFailure
+        ? '按 validation_errors 修正用例生成后重试'
+        : '检查 Brain 输出或补齐测试点上下文后重试',
       details: {
         stage: 'design',
         batch: batch.testPointIds,
