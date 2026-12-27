@@ -172,8 +172,13 @@ export function computeEvaluationMetrics(details: readonly EvaluationRowDetail[]
   const sum = (pick: (detail: EvaluationRowDetail) => number): number =>
     details.reduce((total, detail) => total + pick(detail), 0);
 
-  const acceptanceTotal = sum((detail) => detail.acceptanceCriteriaTotal);
-  const acceptanceCovered = sum((detail) => detail.acceptanceCriteriaCovered);
+  const acceptanceRoundRatios = details
+    .filter((detail) => detail.acceptanceCriteriaTotal > 0)
+    .map((detail) =>
+      round(detail.acceptanceCriteriaCovered / detail.acceptanceCriteriaTotal, 6),
+    );
+  const acceptanceCoverage =
+    acceptanceRoundRatios.length === 0 ? 0 : Math.min(...acceptanceRoundRatios);
   const testPointTotal = sum((detail) => detail.testPointsTotal);
   const testPointCovered = sum((detail) => detail.testPointsCovered);
   const expectedItemsTotal = sum((detail) => detail.expectedItemsTotal);
@@ -228,7 +233,7 @@ export function computeEvaluationMetrics(details: readonly EvaluationRowDetail[]
   return {
     false_pass_count: falsePassCount,
     false_pass_rate: ratio(falsePassCount, expectedDefectCount),
-    acceptance_criteria_coverage: ratio(acceptanceCovered, acceptanceTotal),
+    acceptance_criteria_coverage: acceptanceCoverage,
     test_point_coverage: ratio(testPointCovered, testPointTotal),
     expected_source_coverage: ratio(expectedItemsWithSource, expectedItemsTotal),
     evidence_completeness:

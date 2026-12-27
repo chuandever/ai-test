@@ -1,5 +1,12 @@
 import type { Verdict } from '../contracts/types.js';
-import type { OrchestratorDeps, TaskRunOutcome, TaskStartOptions } from '../orchestrator/engine.js';
+import type {
+  OrchestratorDeps,
+  TaskConfirmOptions,
+  TaskConfirmOutcome,
+  TaskResumeOptions,
+  TaskRunOutcome,
+  TaskStartOptions,
+} from '../orchestrator/engine.js';
 import type { LoadedProject } from '../types.js';
 
 /** 评估门禁阈值（按评估指标口径固定，不可由夹具覆盖）。 */
@@ -53,6 +60,7 @@ export interface EvaluationFixture {
   autonomy_level?: 'L1' | 'L2' | 'L3';
   execution_mode?: 'readonly' | 'readonly_then_write' | 'full';
   execution?: Record<string, unknown>;
+  write_approval?: { approved_by: string; approval_ref?: string };
   [key: string]: unknown;
 }
 
@@ -187,6 +195,16 @@ export interface EvalRunParams {
 export interface EvalRunDeps {
   /** 注入任务执行器（默认走 orchestrator runTaskStart）。 */
   runTask?: (options: TaskStartOptions, deps: OrchestratorDeps) => Promise<TaskRunOutcome>;
+  /** 注入写夹具自动确认（默认走 orchestrator runTaskConfirm）。 */
+  runConfirm?: (
+    options: TaskConfirmOptions,
+    deps: OrchestratorDeps,
+  ) => Promise<TaskConfirmOutcome>;
+  /** 注入写夹具确认后的恢复执行（默认走 orchestrator runTaskResume）。 */
+  runResume?: (
+    options: TaskResumeOptions,
+    deps: OrchestratorDeps,
+  ) => Promise<TaskRunOutcome>;
   project?: LoadedProject;
   now?: () => Date;
   orchestrator?: OrchestratorDeps;

@@ -7,8 +7,17 @@ import { validateWithSchema } from '../contracts/loader.js';
 import { errorMessage } from '../core/errors.js';
 import { exists, readTextFile, writeJsonFile, writeTextFile } from '../core/fsx.js';
 import { loadProject } from '../core/project.js';
-import { runTaskStart } from '../orchestrator/engine.js';
-import type { OrchestratorDeps, TaskRunOutcome, TaskStartOptions } from '../orchestrator/engine.js';
+import { runTaskConfirm, runTaskResume, runTaskStart } from '../orchestrator/engine.js';
+import type {
+  OrchestratorDeps,
+  TaskConfirmOptions,
+  TaskConfirmOutcome,
+  TaskResumeOptions,
+  TaskRunOutcome,
+  TaskStartOptions,
+} from '../orchestrator/engine.js';
+import type { InputBundle } from '../contracts/types.js';
+import type { LoadedProject } from '../types.js';
 import { generateTaskId } from '../orchestrator/taskStore.js';
 import { buildRowDetail, collectTaskSnapshot } from './collect.js';
 import { buildFixtureInputBundle, loadEvaluationSuite, selectEvaluationFixtures } from './fixtures.js';
@@ -31,6 +40,96 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+/** 夹具写审批引用：优先夹具声明，缺省取 InputBundle.execution.write_policy.approval_ref。 */
+function fixtureApprovalRef(fixture: LoadedEvaluationFixture['fixture'], bundle: InputBundle): string | undefined {
+  const explicit = asNonEmptyString(fixture.write_approval?.approval_ref);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const execution = isRecord(bundle.execution) ? bundle.execution : {};
+  const policy = isRecord(execution.write_policy) ? execution.write_policy : {};
+  return asNonEmptyString(policy.approval_ref);
+}
+
+interface AutoConfirmParams {
+  fixture: LoadedEvaluationFixture['fixture'];
+  project: LoadedProject;
+  taskId: string;
+  bundle: InputBundle;
+  outcome: TaskRunOutcome;
+  orchestratorDeps: OrchestratorDeps;
+  runConfirm: (
+    options: TaskConfirmOptions,
+    deps: OrchestratorDeps,
+  ) => Promise<TaskConfirmOutcome>;
+  runResume: (options: TaskResumeOptions, deps: OrchestratorDeps) => Promise<TaskRunOutcome>;
+  warnings: string[];
+}
+
+/**
+ * 写夹具自动确认：仅当任务停在 AWAITING_CONFIRMATION 且待确认项含 write、夹具声明 write_approval 时，
+ * 以 approved_by 执行 task confirm --scope write --all 并恢复执行。写用例同时需要用例确认，
+ * 确认写审批后仍待确认时以同一 approved_by 确认用例再 resume；未声明 write_approval 的写夹具保持待确认。
+ */
+async function autoConfirmWriteFixture(params: AutoConfirmParams): Promise<TaskRunOutcome> {
+  const { fixture, project, taskId, bundle, outcome, orchestratorDeps, runConfirm, runResume, warnings } = params;
+  if (outcome.state !== 'AWAITING_CONFIRMATION') {
+    return outcome;
+  }
+  const pending = outcome.pending_approvals ?? [];
+  if (!pending.includes('write')) {
+    return outcome;
+  }
+  const approval = fixture.write_approval;
+  const approvedBy = asNonEmptyString(approval?.approved_by);
+  if (approvedBy === undefined) {
+    return outcome;
+  }
+  const approvalRef = fixtureApprovalRef(fixture, bundle);
+  let confirmedWrite = false;
+  try {
+    const confirmed = await runConfirm(
+      {
+        project,
+        taskId,
+        scope: 'write',
+        all: true,
+        by: approvedBy,
+        ...(approvalRef !== undefined ? { approvalRef } : {}),
+      },
+      orchestratorDeps,
+    );
+    confirmedWrite = true;
+    if (confirmed.state === 'AWAITING_CONFIRMATION') {
+      try {
+        await runConfirm(
+          { project, taskId, scope: 'cases', all: true, by: approvedBy },
+          orchestratorDeps,
+        );
+      } catch (error) {
+        warnings.push(
+          `任务 ${taskId}（夹具 ${fixture.fixture_id}）写用例确认失败：${errorMessage(error)}`,
+        );
+      }
+    }
+  } catch (error) {
+    warnings.push(
+      `任务 ${taskId}（夹具 ${fixture.fixture_id}）写审批自动确认失败：${errorMessage(error)}`,
+    );
+  }
+  if (!confirmedWrite) {
+    return outcome;
+  }
+  try {
+    return await runResume({ project, taskId }, orchestratorDeps);
+  } catch (error) {
+    warnings.push(
+      `任务 ${taskId}（夹具 ${fixture.fixture_id}）写夹具恢复执行失败：${errorMessage(error)}`,
+    );
+    return outcome;
+  }
 }
 
 function validateParams(params: EvalRunParams): void {
@@ -124,6 +223,8 @@ export async function runEvalSuite(params: EvalRunParams, deps: EvalRunDeps = {}
     deps.runTask ??
     ((options: TaskStartOptions, orchestratorDeps: OrchestratorDeps): Promise<TaskRunOutcome> =>
       runTaskStart(options, orchestratorDeps));
+  const runConfirm = deps.runConfirm ?? runTaskConfirm;
+  const runResume = deps.runResume ?? runTaskResume;
   const orchestratorDeps: OrchestratorDeps = {
     ...(deps.orchestrator ?? {}),
     now: deps.orchestrator?.now ?? deps.now ?? (() => new Date()),
@@ -166,6 +267,19 @@ export async function runEvalSuite(params: EvalRunParams, deps: EvalRunDeps = {}
         warnings.push(
           `任务 ${taskId}（夹具 ${fixture.fixture_id} 第 ${repeat} 次）未正常结束：${errorMessage(error)}`,
         );
+      }
+      if (outcome !== undefined) {
+        outcome = await autoConfirmWriteFixture({
+          fixture,
+          project,
+          taskId,
+          bundle,
+          outcome,
+          orchestratorDeps,
+          runConfirm,
+          runResume,
+          warnings,
+        });
       }
       const snapshot = collectTaskSnapshot(project.dir, taskId, {
         ...(outcome?.state !== undefined ? { state: outcome.state } : {}),

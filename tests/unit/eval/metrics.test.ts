@@ -335,7 +335,8 @@ describe('eval metrics aggregation helpers', () => {
     expect(metrics.false_pass_count).toBe(0);
     expect(metrics.false_pass_rate).toBe(0);
     expect(metrics.false_pass_expected_count).toBe(2);
-    expect(metrics.acceptance_criteria_coverage).toBe(0.5);
+    // 验收标准覆盖按每轮取最差轮，不再跨轮求和（fp-2 第 2 轮 0/1 为最差轮）。
+    expect(metrics.acceptance_criteria_coverage).toBe(0);
     expect(metrics.test_point_coverage).toBe(0.5);
     expect(metrics.expected_source_coverage).toBe(1);
     expect(metrics.evidence_completeness).toBe(0.714286);
@@ -495,6 +496,44 @@ describe('eval gates', () => {
       'evidence_completeness',
       'residue_count',
     ]);
+  });
+
+  it('多 repeat 验收标准覆盖按每轮分别判定并取最差轮，不再跨轮求和', () => {
+    const oneHighOneLow = computeEvaluationMetrics([
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 1 }),
+        acceptanceCriteriaTotal: 5,
+        acceptanceCriteriaCovered: 4,
+      }),
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 2 }),
+        acceptanceCriteriaTotal: 5,
+        acceptanceCriteriaCovered: 5,
+      }),
+    ]);
+    expect(oneHighOneLow.acceptance_criteria_coverage).toBe(0.8);
+    const failedGate = evaluateGates(oneHighOneLow, { humanReviewRequired: false }).find(
+      (item) => item.metric === 'acceptance_criteria_coverage',
+    );
+    expect(failedGate).toMatchObject({ threshold: 0.9, actual: 0.8, passed: false });
+
+    const allAbove = computeEvaluationMetrics([
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 1 }),
+        acceptanceCriteriaTotal: 10,
+        acceptanceCriteriaCovered: 9,
+      }),
+      makeDetail({
+        row: makeRow({ fixture_id: 'fp-multi', repeat: 2 }),
+        acceptanceCriteriaTotal: 10,
+        acceptanceCriteriaCovered: 10,
+      }),
+    ]);
+    expect(allAbove.acceptance_criteria_coverage).toBe(0.9);
+    const passedGate = evaluateGates(allAbove, { humanReviewRequired: false }).find(
+      (item) => item.metric === 'acceptance_criteria_coverage',
+    );
+    expect(passedGate?.passed).toBe(true);
   });
 
   it('阈值常量与指标口径一致', () => {

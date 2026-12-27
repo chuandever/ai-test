@@ -34,6 +34,10 @@ export interface CaseDefSpec {
 }
 
 export interface PlanSpec {
+  scope?: {
+    in_scope?: string[];
+    out_of_scope?: Array<{ item: string; reason: string } | string>;
+  };
   test_points: Array<{
     test_point_id: string;
     acceptance_criterion_ids?: string[];
@@ -164,6 +168,7 @@ export function writeTaskOutputs(projectDir: string, taskId: string, spec: TaskO
         schema: 'aitest/test-plan@1',
         plan_id: 'plan-1',
         task_id: taskId,
+        ...(spec.plan.scope !== undefined ? { scope: spec.plan.scope } : {}),
         test_points: spec.plan.test_points,
       }),
       'utf8',
