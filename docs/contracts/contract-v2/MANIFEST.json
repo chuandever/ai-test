@@ -2,7 +2,7 @@
   "contract": "contract-v2",
   "contract_revision": "增量草案 rev 9（baseline-v7，D-117，已冻结）",
   "archive_path": "docs/contracts/contract-v2",
-  "generated_at": "2026-12-27T22:00:00.000Z",
+  "generated_at": "2026-12-28T00:50:00.000Z",
   "single_source": {
     "schemas": "schemas/v1",
     "examples": "examples",
@@ -12,48 +12,56 @@
     {
       "file": "api-contract.md",
       "document_revision": "rev 9",
-      "doc_revision": 18,
-      "sha256": "bc8f62f45320154259052e0df32f58a2b43bb03ffe07ed16d7a3f9cc62fe17e5"
+      "doc_revision": 23,
+      "sha256": "d55543ae606cf76b61a2707f284f1c0f6143a1bb33f3d7090bcadfeaa26ceee1",
+      "published_doc_revision": 18,
+      "published_sha256": "bc8f62f45320154259052e0df32f58a2b43bb03ffe07ed16d7a3f9cc62fe17e5"
     },
     {
       "file": "design.md",
       "document_revision": "rev 9",
-      "doc_revision": 20,
-      "sha256": "946d050810396eacda52b9ed519c9bbbcdcc534468729cfe29face205af81320"
+      "doc_revision": 22,
+      "sha256": "91852fd42b86df6d6ddfc8f1e1035b650d5ba3cb64894e3e8d07d5cc9dae77fa",
+      "published_doc_revision": 20,
+      "published_sha256": "946d050810396eacda52b9ed519c9bbbcdcc534468729cfe29face205af81320"
     },
     {
       "file": "db-change.md",
       "document_revision": "rev 4",
-      "doc_revision": 5,
-      "sha256": "b2668a9d4280d41508c874e72de02180b8e42354976d2deef7cd37d1f5cd39e0"
+      "doc_revision": 9,
+      "sha256": "6ccee22c1875f743f5ecc77a165ab68753668a450eb222869e81d408e187bf7e",
+      "published_doc_revision": 5,
+      "published_sha256": "b2668a9d4280d41508c874e72de02180b8e42354976d2deef7cd37d1f5cd39e0"
     },
     {
       "file": "README.md",
       "document_revision": "rev 9",
-      "doc_revision": 18,
-      "sha256": "9dd7373a94a99c177b66daff079da42ace89bcdd341980ae92ffaaf2cf64988f"
+      "doc_revision": 20,
+      "sha256": "3c61141405e7ca8259777ac14405c4ed365680d0c3aa056578ae067bca7cbd91",
+      "published_doc_revision": 18,
+      "published_sha256": "9dd7373a94a99c177b66daff079da42ace89bcdd341980ae92ffaaf2cf64988f"
     }
   ],
   "files": [
     {
       "path": "docs/contracts/contract-v2/api-contract.md",
-      "sha256": "bc8f62f45320154259052e0df32f58a2b43bb03ffe07ed16d7a3f9cc62fe17e5",
-      "bytes": 196052
+      "sha256": "d55543ae606cf76b61a2707f284f1c0f6143a1bb33f3d7090bcadfeaa26ceee1",
+      "bytes": 196080
     },
     {
       "path": "docs/contracts/contract-v2/design.md",
-      "sha256": "946d050810396eacda52b9ed519c9bbbcdcc534468729cfe29face205af81320",
-      "bytes": 230869
+      "sha256": "91852fd42b86df6d6ddfc8f1e1035b650d5ba3cb64894e3e8d07d5cc9dae77fa",
+      "bytes": 230867
     },
     {
       "path": "docs/contracts/contract-v2/db-change.md",
-      "sha256": "b2668a9d4280d41508c874e72de02180b8e42354976d2deef7cd37d1f5cd39e0",
-      "bytes": 40097
+      "sha256": "6ccee22c1875f743f5ecc77a165ab68753668a450eb222869e81d408e187bf7e",
+      "bytes": 41242
     },
     {
       "path": "docs/contracts/contract-v2/README.md",
-      "sha256": "9dd7373a94a99c177b66daff079da42ace89bcdd341980ae92ffaaf2cf64988f",
-      "bytes": 100599
+      "sha256": "3c61141405e7ca8259777ac14405c4ed365680d0c3aa056578ae067bca7cbd91",
+      "bytes": 101632
     },
     {
       "path": "schemas/v1/brain-request.schema.json",
@@ -675,5 +683,34 @@
       "sha256": "8c4eed865749ce5cddaa5e4e7ddeb89f67a33180574c3a006d6a1951fe18ab52",
       "bytes": 1104
     }
-  ]
+  ],
+  "baseline_published": {
+    "baseline": "baseline-v7",
+    "decision": "D-117",
+    "published_at": "2026-12-27",
+    "source_documents": {
+      "api-contract.md": {
+        "doc_revision": 18,
+        "sha256": "bc8f62f45320154259052e0df32f58a2b43bb03ffe07ed16d7a3f9cc62fe17e5"
+      },
+      "design.md": {
+        "doc_revision": 20,
+        "sha256": "946d050810396eacda52b9ed519c9bbbcdcc534468729cfe29face205af81320"
+      },
+      "db-change.md": {
+        "doc_revision": 5,
+        "sha256": "b2668a9d4280d41508c874e72de02180b8e42354976d2deef7cd37d1f5cd39e0"
+      },
+      "README.md": {
+        "doc_revision": 18,
+        "sha256": "9dd7373a94a99c177b66daff079da42ace89bcdd341980ae92ffaaf2cf64988f"
+      }
+    },
+    "note": "发布态锚保留 D-117 发布时的 doc revision 与 SHA-256；文档收口（RE-1001-29）仅刷新状态元数据与 rev 9 口径措辞，契约语义未变。"
+  },
+  "metadata_refresh": {
+    "task": "RE-1001-29",
+    "baseline": "baseline-v7",
+    "note": "状态元数据从草案态刷新为发布态（D-117 / D-119 / D-121 N-3）；复审返工 Q1/Q2 补充 api-contract §11.1 rev 9 自检勾选与 README §2.3 rev 8 索引标题（api-contract rev 23 / README rev 20）；契约语义、Schema 与示例不变。"
+  }
 }

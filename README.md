@@ -876,3 +876,42 @@ policy:
 - zip/docx 解压前按中央目录累计大小与条目数，超过上限（总量 64 MB、条目 1000、单条目 32 MB）直接拒绝；损坏或非 zip 文件判 `blocked:tool`（`document_parse_failed`）。
 - CSV 逐行逐列比对，不一致时指出行列；docx 用内置 zip 读取 `word/document.xml` 抽取正文；不支持的格式（如 xlsx）判 `blocked:tool`（`document_format_unsupported`），不伪装通过。
 - 报告生成本身仍依赖写能力（下一版本），本轮只实现下载与只读比对。
+
+## 18. P2 写用例与写闭环（contract-v2）
+
+P2 以 `contract-v2` 增量启用写用例与写阶段清理/恢复（归档与版本锚见 `docs/contracts/README.md`；Schema 与示例以仓库根 `schemas/v1/` 与 `examples/` 为唯一源，共 24 个 Schema、23 个契约示例）。
+
+### 18.1 写用例编译
+
+- 写用例在 `aitest/case@1` 中声明 `write: true` / `phase: 2`，使用 `capability_claims` 引用项目 `capabilities/` 的写能力；步骤动作使用预留的 `seed_data` / `cleanup_data`。
+- 确定性编译器将写用例一对一编译为 `WritePlan`：主步骤与独立 `cleanup_steps[]` 清理阶段（主步骤失败或取消后仍执行清理）；编译产物落盘 `tasks/<id>/write-plans/<case_id>.yaml` 与 `tasks/<id>/write-plans/manifest.json`（`aitest/write-plans@1`）。
+- G4 静态校验与编译器统一边界：句柄模板统一为 `${<handle>.result.<JSON 字段路径>}`，只读动作不得携带写步骤专属字段，证据放置与清理回读约束在生成/校验期拦截（`case_static_invalid`）。
+
+### 18.2 `writePlanFor` 生产注入
+
+- `task start` / `task resume` 与 `eval run` 共用注入的 `writePlanFor` 生产工厂（`src/commands/writeExecutionDeps.ts`），负责写会话生命周期、编译失败预检与清理执行器注入。
+- 写审批（`aitest/write-approval@1`）支持 `capability_hashes` 绑定项目能力指纹与执行环境；旧审批（无该字段）按 legacy 兼容跳过环境相等校验，不阻断旧任务 resume。
+- 写任务进入执行阶段、首个用例开始前即写 `checkpoint.last_safe_state=EXECUTING`，首用例中断后可恢复。
+
+### 18.3 写阶段取消 / 恢复与写闭环
+
+- `task cancel` 四组合：默认 / `--resumable` × 无 / 有活动执行器。默认取消 `residue==0` 为 `CANCELLED`（退出码 0），`residue>0` 为 `BLOCKED` + `blocked_irreversible`（退出码 3，可 resume 重试清理）；活动执行器持锁时写入 `cancel.request.json` 并返回 `CANCEL_REQUESTED`（退出码 3），由执行器在步骤边界收口；终态任务 `--resumable` 拒绝。
+- `task resume` 复核写阶段检查点、重试残留清理并继续执行。
+- 清理账本 `cleanup-ledger.json`（`aitest/cleanup-ledger@1`）与写闭环证据 `write-closure.json`（`aitest/write-closure@1`）固化清理、回读与恢复结果；`task.json` 同步 `cleanup` / `cancellation` 与 `artifacts.write_plans_dir` / `artifacts.write_closure`。
+- `write_success_rate` 按写闭环健康口径统计：有账本条目要求每条 `residue=false` 且清理完成、`pending=0`；零账本条目（含 `expect_rejection`）按 rev 9 口径判定：已执行且 `completed=true`、含 `expect_rejection`、`ledger_totals.writes === 0`、`post_cleanup_total >= 1` 且全部 `post_cleanup_readback[]` 条目已执行且有有效观测（`result ∈ {passed, failed}`、非 `blocked`、`readback.skipped !== true`、`readback` / `assertions` 非空非占位），回读断言 `passed` / `failed` 不单独决定零账本闭环成功。
+
+### 18.4 评估写夹具与 B1–B5
+
+- `eval run` 支持写夹具：`evaluation-fixture` 的 `execution_mode` / `execution` / `write_approval`，写审批自动确认；评估报告汇总 `write_success_rate`、`evidence_completeness`、`false_pass`、`residue` 等指标与门禁。
+- 验证侧在 RealWorld 本地底座上完成 B1（校验缺失仍保存）、B2（越权编辑）、B4（删除后仍展示）、B5（校验提示缺失）的 clean / seeded 取证；分轮采集基线与 P2 收口结论见 `docs/iteration/2026-12-27-p2-closure.md`。
+
+### 18.5 rev 9 证据与判定口径
+
+- 失败步骤证据存在：写用例能力步骤 `data` 证据存在判定为绑定步骤已执行（`status ∈ {passed, failed}`，非 `blocked`；`readback.skipped=true` 视为跳过）且 `readback` / `assertions` 非空非占位，不再要求 `status=passed`；`evidence_gate@1` 计数/公式与「未执行/跳过/空观测判缺失」不放宽。
+- `expect_rejection` 失败报告：失败时 `error.message` 与 assertion `actual` 区分状态不符、状态命中但 `body_contains` 未命中与其他不符，并附响应体摘要/预览；triage 上下文 `failed_steps[]` 含 `error` / assertions / `readback`（不新增错误码，仍为步骤级 `EXPECTED_REJECTION_NOT_MET`）。
+
+### 18.6 构建来源与 Brain 配置口径
+
+- `tool_build.artifact_sha256` 为入口产物 `dist/cli.js` 的 SHA-256，由 `scripts/write-build-info.mjs` 在 `npm run build` 时与 `git_commit` 一并写入 `dist/build-info.json`；不是 `dist/` 全量产物清单摘要。解析顺序：环境变量 `AITEST_BUILD_COMMIT` / `AITEST_BUILD_ARTIFACT_SHA256` → `dist/build-info.json` → git HEAD / `dist/cli.js` sha256，取不到如实写 `unknown` / `source=none`。
+- Brain 桥接超时与输出上限（推荐复跑配置）：设置 `AITEST_BRAIN_TIMEOUT_MS=900000`、`AITEST_BRAIN_MAX_TOKENS=131072` 或 `65536`，与 `aitest.yaml` 的 `brain.timeout_ms: 900000` 一致；桥接默认输出上限低于思考模型需求（默认 `32768` 量级），未调高可能因输出上限被截断。仓库默认配置未改。
+- 契约版本按用途区分：Brain 适配器协议与 HTTP 头使用 `contract-v1`（`BrainBackendInfo.contract_version`、`X-Aitest-Contract`），仓库契约版本常量与新建任务使用 `contract-v2`（`CONTRACT_VERSION`、`task.json.version.contract_version`、`aitest brain check --json`）。
