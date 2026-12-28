@@ -2,7 +2,7 @@
   "contract": "contract-v2",
   "contract_revision": "增量草案 rev 9（baseline-v7，D-117，已冻结）",
   "archive_path": "docs/contracts/contract-v2",
-  "generated_at": "2026-12-28T00:45:00.000Z",
+  "generated_at": "2026-12-28T00:50:00.000Z",
   "single_source": {
     "schemas": "schemas/v1",
     "examples": "examples",
@@ -12,8 +12,8 @@
     {
       "file": "api-contract.md",
       "document_revision": "rev 9",
-      "doc_revision": 22,
-      "sha256": "f1836a54f9bdc1f3d1c6cb2d8699ea9364b4a5980bac417c265b26ad8936be9a",
+      "doc_revision": 23,
+      "sha256": "d55543ae606cf76b61a2707f284f1c0f6143a1bb33f3d7090bcadfeaa26ceee1",
       "published_doc_revision": 18,
       "published_sha256": "bc8f62f45320154259052e0df32f58a2b43bb03ffe07ed16d7a3f9cc62fe17e5"
     },
@@ -36,8 +36,8 @@
     {
       "file": "README.md",
       "document_revision": "rev 9",
-      "doc_revision": 19,
-      "sha256": "12bfeb422d72060f41d82b4354bf8d4a716a9c0f59e100a31c18a07d33255dcf",
+      "doc_revision": 20,
+      "sha256": "3c61141405e7ca8259777ac14405c4ed365680d0c3aa056578ae067bca7cbd91",
       "published_doc_revision": 18,
       "published_sha256": "9dd7373a94a99c177b66daff079da42ace89bcdd341980ae92ffaaf2cf64988f"
     }
@@ -45,8 +45,8 @@
   "files": [
     {
       "path": "docs/contracts/contract-v2/api-contract.md",
-      "sha256": "f1836a54f9bdc1f3d1c6cb2d8699ea9364b4a5980bac417c265b26ad8936be9a",
-      "bytes": 196059
+      "sha256": "d55543ae606cf76b61a2707f284f1c0f6143a1bb33f3d7090bcadfeaa26ceee1",
+      "bytes": 196080
     },
     {
       "path": "docs/contracts/contract-v2/design.md",
@@ -60,8 +60,8 @@
     },
     {
       "path": "docs/contracts/contract-v2/README.md",
-      "sha256": "12bfeb422d72060f41d82b4354bf8d4a716a9c0f59e100a31c18a07d33255dcf",
-      "bytes": 101647
+      "sha256": "3c61141405e7ca8259777ac14405c4ed365680d0c3aa056578ae067bca7cbd91",
+      "bytes": 101632
     },
     {
       "path": "schemas/v1/brain-request.schema.json",
@@ -711,6 +711,6 @@
   "metadata_refresh": {
     "task": "RE-1001-29",
     "baseline": "baseline-v7",
-    "note": "状态元数据从草案态刷新为发布态（D-117 / D-119 / D-121 N-3）；契约语义、Schema 与示例不变。"
+    "note": "状态元数据从草案态刷新为发布态（D-117 / D-119 / D-121 N-3）；复审返工 Q1/Q2 补充 api-contract §11.1 rev 9 自检勾选与 README §2.3 rev 8 索引标题（api-contract rev 23 / README rev 20）；契约语义、Schema 与示例不变。"
   }
 }

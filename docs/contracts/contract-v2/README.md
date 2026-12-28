@@ -29,10 +29,10 @@
 
 | 文档 | doc id | revision |
 |---|---|---|
-| `aitest contract-v2 草案 · api-contract.md（rev 4）` | `15e1b1f5-ac3c-4a5f-8040-69108f6b1feb` | 18（rev 9 发布，baseline-v7 / D-117；文档收口刷新为 rev 22，仅状态元数据） |
+| `aitest contract-v2 草案 · api-contract.md（rev 4）` | `15e1b1f5-ac3c-4a5f-8040-69108f6b1feb` | 18（rev 9 发布，baseline-v7 / D-117；文档收口刷新为 rev 23，仅状态元数据） |
 | `aitest contract-v2 草案 · design.md（rev 4）` | `28e539c7-d731-4c64-ad1d-e48357e8290d` | 20（rev 9 发布，baseline-v7 / D-117；文档收口刷新为 rev 22，仅状态元数据） |
 | `aitest contract-v2 草案 · db-change.md（rev 4）` | `4e62817d-6035-4312-bd67-05c7bb6ac0ea` | 5（rev 4，无变更；发布基线 baseline-v7 / D-117；文档收口刷新为 rev 9，仅状态元数据与 rev 9 口径同步） |
-| 本文件（索引/变更清单/任务卡 rev 9） | `6aa39c9d-7d61-403e-a1ef-2cb633b15043` | 18（rev 9 发布，baseline-v7 / D-117；文档收口刷新为 rev 19，仅状态元数据） |
+| 本文件（索引/变更清单/任务卡 rev 9） | `6aa39c9d-7d61-403e-a1ef-2cb633b15043` | 18（rev 9 发布，baseline-v7 / D-117；文档收口刷新为 rev 20，仅状态元数据） |
 
 ## 2. G1 返工处理索引（Q1–Q15）
 
@@ -110,7 +110,7 @@
 | **实现差异（实核 @7b80f391，需 RE-1001-36 收敛）** | `design.md` §15.2 rev 7 代码事实 / §15.13 | G4 当前不校验只读动作字段归属/动作必填（`http_get` 缺 `path`/`url` 可过 G4，至 auto-confirm `loadCaseFile` 才 `validation_failed`）；G4 不校验 `data`/`dom` 与绑定动作兼容（`data` 绑定 `http_get` 放行后 verdict 恒缺）；`evidenceGate` `API_STEP_ACTIONS`/`DATA_STEP_ACTIONS` 未识别运行期 `seed`/`query`/`cleanup`（写用例证据恒缺根因）；`legacyAdapter` 将部分 `assert_*` 推导为 `dom`；design 提示词未写只读批次能力表达与字段边界。**既有 UT 冲突（Q63，已按 D-099 选项 A 裁决）**：`tests/unit/design/legacyAdapter.test.ts:303-319` 以 `tc-01-aging-sort.yaml`（`assert_series_order` 步骤）断言 `expected_items` 的 `evidence_type` 均含 `dom`（`:314`）且 `validateCasesStatic(...).passed === true`（`:318`）；D-099 维持 rev 7 单源映射 `assert_* → data` 与 `dom` 绑定 `assert_*` → G4 `case_static_invalid`（所有 `source.kind` 一致，不设例外）；授权 RE-1001-36 更新 `:314` 期望 `dom`→`data`，保留 `:318` 作为替代保护并补断言 `data` 绑定 `assert_*` 通过、`dom` 绑定 `assert_*` 报 `case_static_invalid`，PR 描述按 §一.6 逐条登记；`legacyAdapter.inferEvidenceTypes` 复用共享映射、`assert_json` 同步补入 `DATA_STEP_ACTIONS`；`legacy_import` 归一输出中由 `assert_*` 覆盖的预期项 `evidence_type` 与合成 `evidence_plan.items[].type` 由 `dom` 变 `data`，历史/在途 `legacy_import` 归一用例需重新导入（影响面限历史/临时任务，P2 未发布）；详见 `design.md` §15.2/§15.13 Q63。其余差异由 RE-1001-36 按 rev 7 修复并收敛 |
 | **影响任务** | — | **RE-1001-36（后端修复）**：按 rev 7 实现（G4 动作字段/必填/证据映射校验、G4↔`evidenceGate` 单源映射与写能力步骤规则 7、design 上下文/提示词、`legacyAdapter` 对齐）+ 契约归档 rev 7 同步（`MANIFEST.json`、`contract-archive.test.ts` 冻结 SHA）+ UT；**AE-1975（P2-6 第三轮重跑）**：B1–B5 clean/seeded、A1 verdict、D-057 verdict 复核（已取得的 D-057 行为证据与 A1 五件套保留）；**AE-1976（P2-7 文档同步）**：按 rev 7 新口径同步文档；**AE-1982**：保持 backlog 不并入 |
 
-**rev 8 / baseline-v6 修订索引（RE-1001-37，D-104/D-105/D-106，2026-12-27；baseline-v6 待 G1 通过后由拆解员发布）**
+**rev 8 / baseline-v6 修订索引（RE-1001-37，D-104/D-105/D-106，2026-12-27；baseline-v6 已由 D-108 发布）**
 
 | 裁决 / 修订 | 位置 | 内容 |
 |---|---|---|

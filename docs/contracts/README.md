@@ -26,16 +26,17 @@
 ### 1.2 文档收口元数据刷新（RE-1001-29，2026-12-28）
 
 - 状态元数据从草案态（rev 9 草案 / 待 G1 复审 / baseline-v7 待发布）刷新为发布态，并同步修正 README §1 文档落位、§2.3 修订索引与 §9.4 自检勾选；`db-change.md` §9.4/§9.6 的 rev 9 口径措辞与 `api-contract.md` §6.10、`design.md` §15.10 对齐（失败步骤 `data` 证据存在判定、零账本 `write_success_rate` 成功口径、`expect_rejection` 失败报告与 triage 上下文）。契约语义、Schema 与示例未变更。
-- 刷新后 workspace 契约文档为 api rev 22 / design rev 22 / db-change rev 9 / README rev 19；仓库归档与 workspace 逐字节一致，SHA-256 与 `MANIFEST.json`、`tests/contract/contract-archive.test.ts` 冻结常量同步：
+- 刷新后 workspace 契约文档为 api rev 23 / design rev 22 / db-change rev 9 / README rev 20；仓库归档与 workspace 逐字节一致，SHA-256 与 `MANIFEST.json`、`tests/contract/contract-archive.test.ts` 冻结常量同步：
 
 | 文档 | 收口后 doc rev | 收口后 SHA-256 |
 |---|---|---|
-| `api-contract.md` | 22 | `f1836a54f9bdc1f3d1c6cb2d8699ea9364b4a5980bac417c265b26ad8936be9a` |
+| `api-contract.md` | 23 | `d55543ae606cf76b61a2707f284f1c0f6143a1bb33f3d7090bcadfeaa26ceee1` |
 | `design.md` | 22 | `91852fd42b86df6d6ddfc8f1e1035b650d5ba3cb64894e3e8d07d5cc9dae77fa` |
 | `db-change.md` | 9 | `6ccee22c1875f743f5ecc77a165ab68753668a450eb222869e81d408e187bf7e` |
-| `README.md` | 19 | `12bfeb422d72060f41d82b4354bf8d4a716a9c0f59e100a31c18a07d33255dcf` |
+| `README.md` | 20 | `3c61141405e7ca8259777ac14405c4ed365680d0c3aa056578ae067bca7cbd91` |
 
 - 历史发布锚保留：D-117 发布态 doc rev 与 SHA-256 见 §1.1，并记录在 `MANIFEST.json` 的 `baseline_published`。
+- 复审返工（Q1/Q2）：`api-contract.md` §11.1 rev 9 自检末项已勾选并回填发布事实（G1 pass / D-117 / PR #26 `7a9f46f9`，D-120/D-121），`README.md` §2.3 rev 8 索引标题改为「baseline-v6 已由 D-108 发布」；同步后 api-contract rev 23、README rev 20，`MANIFEST.json` 与冻结常量已更新。
 
 ## 2. contract-v1 只读留档
 
