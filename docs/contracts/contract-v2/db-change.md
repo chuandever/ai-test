@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 |---|---|
-| 契约版本 | `contract-v2`（增量草案 rev 1，基于 `contract-v1` rev 7；G1 通过并归档后生效） |
-| 日期 | 2026-12-26（contract-v2 增量 rev 4：G1 收尾复审 Q22–Q25；§1–§8 沿用 v1 r3） |
+| 契约版本 | `contract-v2`（增量 rev 4（无变更）；baseline-v7 / D-117 已发布（2026-12-27）；基于 `contract-v1` rev 7） |
+| 日期 | 2026-12-26（contract-v2 增量 rev 4：G1 收尾复审 Q22–Q25；§1–§8 沿用 v1 r3）；2026-12-27 随 baseline-v7 / D-117 发布（rev 9 无 Schema/存储变更，保持 rev 4） |
 | 作者 | 契约与架构设计 |
 | 适用 | 项目工作区（文件系统），无关系型数据库；P2 增量见 §9 |
 
@@ -388,7 +388,7 @@ function ensureWorkspaceV1(projectDir: string, defaults: ConfigV1): MigrationRep
   3. 新 `task.json` 的 `version.contract_version=contract-v2` 不满足旧 schema `const contract-v1`（若旧代码校验 task schema）→ 回滚前把新任务归档，旧任务不受影响；`cleanup`/`cancellation`/`artifacts` 新字段被旧代码忽略。
   4. `cleanup-ledger.json` 新根 `schema` 字段被旧 `CleanupLedger.fromSnapshot` 忽略（只读 `entries`）；`write-plans/`、`write-closure.json`、`cancel.request.json` 旧代码忽略。
   5. 已产生的写数据残留按账本清理后再回滚（旧代码仍可读旧账本；残留条目按人工/清理脚本处理）。
-- **兼容窗口与行为变更登记**：新任务使用 contract-v2；`contract-v1` 只读兼容窗口覆盖所有既有任务与用例；建议在根任务收口（P2 + S5 独立验证完成）后关闭 v1 兼容窗口。明文登记：① `task cancel` 无活动执行器默认 cancel：`residue==0` 保持 v1 `CANCELLED`（exit 0），**`residue>0` 由 v1 `CANCELLED` 改为 `BLOCKED` + `blocked_irreversible`（exit 3，可 `task resume` 重试清理）**；活动执行器持锁时默认 cancel 由 v1 `BLOCKED/task_locked` 改为写 `cancel.request.json` 返回 `CANCEL_REQUESTED`（exit 3）后收口 `CANCELLED`（无残留）或 `BLOCKED`（有残留）；终态任务 `--resumable` 拒绝 `USAGE/invalid_argument`；② `--resumable` 仅非终态写任务执行阶段可用，收口 `BLOCKED`（无残留 `blocked:tool` / 有残留 `blocked_irreversible`）；③ 含写用例任务执行阶段开始即写 `checkpoint.last_safe_state=EXECUTING`（首用例中断后可恢复）；④ 写用例 `cleanup.steps` 编译为独立 `WritePlan.cleanup_steps[]` 清理阶段（失败/取消仍执行，任一 cleanup/query 非 passed 后继续剩余步骤；同句柄重复 cleanup 预检拒绝）；⑤ `write_success_rate` 改按写闭环健康口径（不要求 verdict pass；写阶段 `readback.passed` 不参与；有账本条目要求每条 (`cleanup_required=false && attempted=false && status=applied`) 或 (`attempted=true && ok=true`) 且该用例 `cleanup.pending==0`；零条目 `expect_rejection` 要求已执行/`completed=true` 且 `post_cleanup_total>=1` 全 passed；`entrySucceeded` 改造）；⑥ `task.json.cleanup` 与 `cleanup_summary` 统一为含 `pending`/`readback` 的同形对象。
+- **兼容窗口与行为变更登记**：新任务使用 contract-v2；`contract-v1` 只读兼容窗口覆盖所有既有任务与用例；建议在根任务收口（P2 + S5 独立验证完成）后关闭 v1 兼容窗口。明文登记：① `task cancel` 无活动执行器默认 cancel：`residue==0` 保持 v1 `CANCELLED`（exit 0），**`residue>0` 由 v1 `CANCELLED` 改为 `BLOCKED` + `blocked_irreversible`（exit 3，可 `task resume` 重试清理）**；活动执行器持锁时默认 cancel 由 v1 `BLOCKED/task_locked` 改为写 `cancel.request.json` 返回 `CANCEL_REQUESTED`（exit 3）后收口 `CANCELLED`（无残留）或 `BLOCKED`（有残留）；终态任务 `--resumable` 拒绝 `USAGE/invalid_argument`；② `--resumable` 仅非终态写任务执行阶段可用，收口 `BLOCKED`（无残留 `blocked:tool` / 有残留 `blocked_irreversible`）；③ 含写用例任务执行阶段开始即写 `checkpoint.last_safe_state=EXECUTING`（首用例中断后可恢复）；④ 写用例 `cleanup.steps` 编译为独立 `WritePlan.cleanup_steps[]` 清理阶段（失败/取消仍执行，任一 cleanup/query 非 passed 后继续剩余步骤；同句柄重复 cleanup 预检拒绝）；⑤ `write_success_rate` 改按写闭环健康口径（不要求 verdict pass；写阶段 `readback.passed` 不参与；有账本条目要求每条 (`cleanup_required=false && attempted=false && status=applied`) 或 (`attempted=true && ok=true`) 且该用例 `cleanup.pending==0`；零条目 `expect_rejection` 要求已执行且 `completed=true`、含 `expect_rejection`、`ledger_totals.writes === 0`、`post_cleanup_total >= 1` 且全部 `post_cleanup_readback[]` 条目已执行且有有效观测（`result ∈ {passed, failed}`、非 `blocked`、`readback.skipped !== true`、`readback`/`assertions` 非空非占位；D-114 / rev 9 口径，见 `api-contract.md` §6.10 与 `design.md` §15.10）；`entrySucceeded` 改造）；⑥ `task.json.cleanup` 与 `cleanup_summary` 统一为含 `pending`/`readback` 的同形对象。
 
 ### 9.5 锁、耗时与容量（增量）
 
@@ -411,5 +411,6 @@ function ensureWorkspaceV1(projectDir: string, defaults: ConfigV1): MigrationRep
 | 账本回读 | 单测 + 真实 D-057 | 清理/恢复条目 `cleanup.readback.passed=true`；`write-closure.cleanup.residue=0`、`pending=0`、`attempted==ok`；`write-closure.readback.entries_passed==entries_total`、`post_cleanup_total>=1 && post_cleanup_passed==post_cleanup_total` |
 | 清理阶段 always_run | 单测 + 真实 D-057 | 主步骤失败/取消后 `cleanup_steps[]` 仍执行且 `post_cleanup_readback` 非空；`cleanup_data`/`query` 未登记句柄 skip passed（query skip 不计 `post_cleanup_total`）；任一 cleanup/query 非 passed 后继续剩余清理步骤；`cleanup_steps` 预检（动作/能力/句柄/重复 cleanup）通过 |
 | 取消四组合 | 单测 | 默认/`--resumable` × 无/有活动执行器的响应 `state`、退出码（默认无残留 0 / 有残留 3；`--resumable` 3；活动执行器 `CANCEL_REQUESTED` 3）、`task.json.state` 收口（默认残留>0 → `BLOCKED`+`blocked_irreversible`；无残留 → `CANCELLED`）与 §6.5 表一致；终态任务 `--resumable` 拒绝；首个写用例执行中 `--resumable` 取消后 `last_safe_state=EXECUTING` 且 resume 成功 |
-| 写闭环指标 | 单测 | `write_success_rate` 写闭环健康口径：零条目 `expect_rejection`（clean/seed 4xx 无提示均成功，且要求 `post_cleanup_total>=1` 全 passed，空读/全 skip 不得成功）、意外 2xx 写回读失败但清理成功仍计成功、`residue>0` 计失败、**pending 待清理条目不得计成功**（含 `cleanup.pending>0` 用例）；相关 `collect.ts` 测试更新 |
+| 写闭环指标 | 单测 | `write_success_rate` 写闭环健康口径：零条目 `expect_rejection`（已执行且 `completed=true`、含 `expect_rejection`、`ledger_totals.writes === 0`、`post_cleanup_total >= 1` 且全部 `post_cleanup_readback[]` 条目已执行且有有效观测，与回读断言 `passed`/`failed` 解耦；空读/全 skip/空观测不得成功；D-114 / rev 9 口径）、意外 2xx 写回读失败但清理成功仍计成功、`residue>0` 计失败、**pending 待清理条目不得计成功**（含 `cleanup.pending>0` 用例）；相关 `collect.ts` 测试更新 |
+| 失败步骤证据与 `expect_rejection` 失败报告 | 单测 + 真实 D-057 | 写用例能力步骤 `data` 存在为绑定步骤已执行（`status ∈ {passed, failed}`，非 `blocked`；`readback.skipped=true` 视为跳过）且 `readback`/`assertions` 非空非占位；`expect_rejection` 失败时 `error.message`/assertion `actual` 区分状态不符、状态命中但 `body_contains` 未命中与其他不符并附响应体预览；triage `failed_steps[]` 含 `error`/assertions/`readback`（D-114/D-115 / rev 9） |
 | 回滚 | 隔离副本回退 v1 代码 | 旧任务/旧用例可读；新能力步骤用例安全拒绝；新审批归档后旧流程可用 |

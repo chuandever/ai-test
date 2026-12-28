@@ -11,13 +11,13 @@ const V1_MANIFEST_FILE = path.join(V1_ARCHIVE_DIR, 'MANIFEST.json');
 
 const FROZEN_V2_DOC_SHAS: Record<string, string> = {
   'docs/contracts/contract-v2/api-contract.md':
-    'bc8f62f45320154259052e0df32f58a2b43bb03ffe07ed16d7a3f9cc62fe17e5',
+    'f1836a54f9bdc1f3d1c6cb2d8699ea9364b4a5980bac417c265b26ad8936be9a',
   'docs/contracts/contract-v2/design.md':
-    '946d050810396eacda52b9ed519c9bbbcdcc534468729cfe29face205af81320',
+    '91852fd42b86df6d6ddfc8f1e1035b650d5ba3cb64894e3e8d07d5cc9dae77fa',
   'docs/contracts/contract-v2/db-change.md':
-    'b2668a9d4280d41508c874e72de02180b8e42354976d2deef7cd37d1f5cd39e0',
+    '6ccee22c1875f743f5ecc77a165ab68753668a450eb222869e81d408e187bf7e',
   'docs/contracts/contract-v2/README.md':
-    '9dd7373a94a99c177b66daff079da42ace89bcdd341980ae92ffaaf2cf64988f',
+    '12bfeb422d72060f41d82b4354bf8d4a716a9c0f59e100a31c18a07d33255dcf',
 };
 
 const CONTRACT_EXAMPLE_PATTERN =
