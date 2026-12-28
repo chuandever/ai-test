@@ -1,0 +1,420 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/brain-response.schema.json",
+  "title": "aitest BrainResponse v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "request_id",
+    "task",
+    "status",
+    "output",
+    "warnings",
+    "echo"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "aitest/brain-response@1"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "task": {
+      "enum": [
+        "understand",
+        "plan",
+        "design",
+        "triage"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "partial",
+        "rejected"
+      ]
+    },
+    "output": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "system_model": {
+          "type": "object"
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "navigation_recipes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "test_plan": {
+          "type": "object"
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "coverage_map": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "test_point_id",
+              "case_ids"
+            ],
+            "properties": {
+              "test_point_id": {
+                "type": "string"
+              },
+              "case_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "attributions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/attribution"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "unknowns": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "not": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "verdict"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "pass"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "model": {
+          "type": "string"
+        },
+        "prompt_version": {
+          "type": "string"
+        },
+        "backend": {
+          "enum": [
+            "multica-agent",
+            "http",
+            "mock"
+          ]
+        }
+      }
+    },
+    "echo": {
+      "type": "object",
+      "required": [
+        "schema_id",
+        "context_hash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_id": {
+          "type": "string"
+        },
+        "context_hash": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "rejected"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "output": {
+            "type": "null"
+          },
+          "warnings": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "output": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "task",
+          "status"
+        ],
+        "properties": {
+          "task": {
+            "const": "understand"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "partial"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "output": {
+            "type": "object",
+            "required": [
+              "system_model",
+              "gaps",
+              "questions",
+              "navigation_recipes"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "task",
+          "status"
+        ],
+        "properties": {
+          "task": {
+            "const": "plan"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "partial"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "output": {
+            "type": "object",
+            "required": [
+              "test_plan",
+              "questions",
+              "gaps"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "task",
+          "status"
+        ],
+        "properties": {
+          "task": {
+            "const": "design"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "partial"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "output": {
+            "type": "object",
+            "required": [
+              "cases",
+              "coverage_map",
+              "questions",
+              "gaps"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "task",
+          "status"
+        ],
+        "properties": {
+          "task": {
+            "const": "triage"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "partial"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "output": {
+            "type": "object",
+            "required": [
+              "attributions",
+              "summary",
+              "questions",
+              "unknowns"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "attribution": {
+      "type": "object",
+      "required": [
+        "attribution_id",
+        "case_id",
+        "category",
+        "hypothesis",
+        "evidence_refs",
+        "confidence",
+        "suggested_next_action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attribution_id": {
+          "type": "string"
+        },
+        "case_id": {
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "product_defect",
+            "environment",
+            "data",
+            "test_defect",
+            "tool_capability",
+            "flaky",
+            "unknown"
+          ]
+        },
+        "hypothesis": {
+          "type": "string"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "supporting_expected_item_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "suggested_next_action": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

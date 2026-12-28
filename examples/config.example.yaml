@@ -1,0 +1,41 @@
+schema: aitest/config@1
+# 默认配置（惰性创建）：离线安全默认 mock，不固化任何具体 agent id / 地址 / 模型
+brain:
+  backend: mock                    # multica-agent | http | mock
+  agent_id: null                   # backend=multica-agent 时必填（部署方配置；参考见下）
+  base_url: null                   # backend=http 时必填，例如 http://127.0.0.1:8080
+  token_ref: null                  # backend=http 时必填；只允许 env:/file:
+  model: null                      # null 用后端默认
+  prompt_version: brain.v1
+  timeout_ms: 120000
+  max_attempts: 3
+  budget:
+    max_calls_per_task: 12
+    max_tokens_per_task: 200000
+    max_cost_usd_per_task: 5
+    cost_per_1k_tokens_usd: null
+orchestrator:
+  autonomy_default: L1
+  retry: { brain_attempts: 3, step_retries: 1, case_retries: 0 }
+  budgets: { max_seconds_per_task: 3600, max_cases: 50, max_pages: 50, max_writes: 10 }
+  gates:
+    expected_source_coverage: 1.0
+    expected_coverage: 1.0
+    evidence_completeness: 0.95
+knowledge:
+  dir: knowledge/v1
+  verify_on_use: true
+  stale_after_days: 30
+delivery:
+  formats: [json, markdown]
+  language: zh-CN
+
+# 部署示例（按需替换默认值；agent id 仅来自部署配置，不写入内核默认值）：
+# brain:
+#   backend: multica-agent
+#   agent_id: d26cdc67-4caf-403b-a3fc-8b1f45957212
+# 或
+# brain:
+#   backend: http
+#   base_url: http://127.0.0.1:8080
+#   token_ref: env:AITEST_BRAIN_TOKEN

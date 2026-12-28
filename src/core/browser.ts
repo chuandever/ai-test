@@ -108,28 +108,156 @@ export function storageStatePath(project: LoadedProject, host: string): string {
   return path.join(dir, `${safeSegment(host)}.json`);
 }
 
-async function launchBrowser(
-  project: LoadedProject,
-  headed: boolean,
-): Promise<{ browser: Browser; channel: string }> {
-  const preference = project.data.browser.channel;
-  const candidates: Array<'msedge' | 'chrome' | 'chromium'> =
-    preference === 'auto' ? ['msedge', 'chrome', 'chromium'] : [preference];
-  const failures: string[] = [];
-  for (const candidate of candidates) {
-    try {
-      const browser = await chromium.launch({
-        headless: !headed,
-        channel: candidate === 'chromium' ? undefined : candidate,
-        args: ['--disable-dev-shm-usage'],
-      });
-      return { browser, channel: candidate };
-    } catch (error) {
-      failures.push(`${candidate}: ${(error as Error).message.split('\n')[0]}`);
+const LAUNCH_RETRY_ATTEMPTS = 5;
+const LAUNCH_RETRY_BASE_DELAY_MS = 500;
+const LAUNCH_RETRY_MAX_DELAY_MS = 4000;
+const LAUNCH_ATTEMPT_TIMEOUT_MS = 15_000;
+const BROWSER_CLOSE_TIMEOUT_MS = 3_000;
+
+type BrowserChannel = 'msedge' | 'chrome' | 'chromium';
+
+const CHANNEL_LABELS: Record<BrowserChannel, string> = {
+  msedge: 'Edge',
+  chrome: 'Chrome',
+  chromium: '内置 Chromium',
+};
+
+export interface BrowserLaunchDeps {
+  launch: (options: {
+    headless: boolean;
+    channel?: BrowserChannel;
+    args: string[];
+    timeout: number;
+  }) => Promise<Browser>;
+  sleep: (ms: number) => Promise<void>;
+  close: (browser: Browser) => Promise<void>;
+  /** 单次尝试（启动 + 首会话准备）的总时限。 */
+  attemptTimeoutMs?: number;
+  /** 清理已启动浏览器时的等待上限。 */
+  closeTimeoutMs?: number;
+}
+
+const defaultLaunchDeps: BrowserLaunchDeps = {
+  launch: (options) => chromium.launch(options),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  close: (browser) => browser.close(),
+};
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}超时（${timeoutMs}ms）`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
     }
   }
+}
+
+/** 未安装浏览器属于确定性失败，继续重试只会无谓等待。 */
+export function isPermanentBrowserError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /is not found at|Executable doesn't exist|playwright install|Please run the following command|spawn .*ENOENT|Socket path too long/i.test(
+    message,
+  );
+}
+
+/**
+ * 共享主机上进程/线程配额被占满时，浏览器会在启动或首个页面创建阶段瞬态失败
+ * （Target crashed、进程被关闭、spawn EAGAIN、超时等）；短暂退避后重试可恢复。
+ */
+export function isTransientBrowserError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Target crashed|Target page, context or browser has been closed|Page crashed|browser has been closed|spawn .*EAGAIN|Resource temporarily unavailable|fork: retry|Cannot allocate memory|Timeout \d+ms exceeded|timed out|超时/i.test(
+    message,
+  );
+}
+
+function firstErrorMessage(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).split('\n')[0];
+}
+
+async function closeBrowserQuietly(
+  browser: Browser,
+  deps: BrowserLaunchDeps,
+  closeTimeoutMs: number,
+): Promise<void> {
+  await withTimeout(deps.close(browser), closeTimeoutMs, '关闭浏览器').catch(() => undefined);
+}
+
+/**
+ * 启动浏览器并完成首轮会话准备；启动或准备阶段遇到瞬态资源竞争时有界重试。
+ * 单次尝试（启动 + 准备）有统一时间上界，超时按瞬态失败处理并关闭已启动浏览器。
+ * 已确认安装的浏览器候选不会重复尝试；准备阶段非瞬态错误保持原样抛出，不改变错误语义。
+ */
+export async function launchBrowser<T>(
+  project: LoadedProject,
+  headed: boolean,
+  prepare: (browser: Browser) => Promise<T>,
+  deps: BrowserLaunchDeps = defaultLaunchDeps,
+): Promise<{ browser: Browser; channel: BrowserChannel; prepared: T }> {
+  const preference = project.data.browser.channel;
+  let candidates: BrowserChannel[] =
+    preference === 'auto' ? ['msedge', 'chrome', 'chromium'] : [preference];
+  const attemptTimeoutMs = deps.attemptTimeoutMs ?? LAUNCH_ATTEMPT_TIMEOUT_MS;
+  const closeTimeoutMs = deps.closeTimeoutMs ?? BROWSER_CLOSE_TIMEOUT_MS;
+  const attempted: BrowserChannel[] = [];
+  const failures: string[] = [];
+  for (let attempt = 1; attempt <= LAUNCH_RETRY_ATTEMPTS; attempt += 1) {
+    const retryable: BrowserChannel[] = [];
+    for (const candidate of candidates) {
+      attempted.push(candidate);
+      let browser: Browser | undefined;
+      try {
+        const attemptDeadline = Date.now() + attemptTimeoutMs;
+        browser = await deps.launch({
+          headless: !headed,
+          channel: candidate === 'chromium' ? undefined : candidate,
+          args: ['--disable-dev-shm-usage'],
+          timeout: attemptTimeoutMs,
+        });
+        const remaining = Math.max(1, attemptDeadline - Date.now());
+        const prepared = await withTimeout(prepare(browser), remaining, '浏览器会话准备');
+        return { browser, channel: candidate, prepared };
+      } catch (error) {
+        if (browser) {
+          await closeBrowserQuietly(browser, deps, closeTimeoutMs);
+        }
+        failures.push(`${candidate}（第 ${attempt} 次）: ${firstErrorMessage(error)}`);
+        if (!browser) {
+          if (isPermanentBrowserError(error)) {
+            continue;
+          }
+          retryable.push(candidate);
+        } else if (isTransientBrowserError(error)) {
+          retryable.push(candidate);
+        } else {
+          throw error;
+        }
+      }
+    }
+    candidates = retryable;
+    if (candidates.length === 0) {
+      break;
+    }
+    if (attempt < LAUNCH_RETRY_ATTEMPTS) {
+      const delay = Math.min(
+        LAUNCH_RETRY_MAX_DELAY_MS,
+        LAUNCH_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
+      );
+      await deps.sleep(delay);
+    }
+  }
+  const attemptedLabels = [...new Set(attempted)]
+    .map((candidate) => CHANNEL_LABELS[candidate])
+    .join(' / ');
   throw envError(
-    '无法启动浏览器（已依次尝试 Edge / Chrome / 内置 Chromium）',
+    `无法启动浏览器（已依次尝试 ${attemptedLabels}）`,
     `请安装 Microsoft Edge 或 Google Chrome；若使用内置 Chromium，先执行 npx playwright install chromium。启动失败详情：${failures.join(' | ')}`,
   );
 }
@@ -190,19 +318,26 @@ export async function openSession(
   const environment = requireEnvironment(project);
   const hosts = allowedHosts(project);
   const timeoutMs = options.timeoutMs ?? 30_000;
-  const { browser, channel } = await launchBrowser(project, options.headed ?? false);
   const statePath = storageStatePath(project, new URL(environment.base_url).hostname);
+  const { browser, channel, prepared } = await launchBrowser(
+    project,
+    options.headed ?? false,
+    async (launched) => {
+      const context = await launched.newContext({
+        viewport: { width: 1440, height: 900 },
+        ignoreHTTPSErrors: environment.tls === 'ignore',
+        ...(exists(statePath) && !options.ignoreStorageState ? { storageState: statePath } : {}),
+      });
+      context.setDefaultTimeout(timeoutMs);
+      context.setDefaultNavigationTimeout(timeoutMs);
+      const page = await context.newPage();
+      return { context, page };
+    },
+  );
+  const { context, page } = prepared;
   const requests: CapturedRequest[] = [];
   const violations: GuardViolation[] = [];
   const activePermits: ActivePermit[] = [];
-
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    ignoreHTTPSErrors: environment.tls === 'ignore',
-    ...(exists(statePath) && !options.ignoreStorageState ? { storageState: statePath } : {}),
-  });
-  context.setDefaultTimeout(timeoutMs);
-  context.setDefaultNavigationTimeout(timeoutMs);
 
   const network = options.capture
     ? new NetworkRecorder({
@@ -653,8 +788,6 @@ export async function openSession(
       loginStateKey: LOGIN_STATE_KEY,
     },
   );
-
-  const page = await context.newPage();
 
   const consoleFile = options.runDir ? path.join(options.runDir, 'console.jsonl') : undefined;
   if (consoleFile && options.runDir) {

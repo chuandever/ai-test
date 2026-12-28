@@ -1,8 +1,41 @@
 # 变更记录
 
+## P2 增量（contract-v2，2026-12-27）
+
+按 `contract-v2` rev 9（baseline-v7，D-114/D-115/D-117）交付任务级写用例与写阶段清理/恢复；不升 `contract-v3`、不新增 ErrorCode/reason_code、无 Schema 字段变更（24 Schema / 23 契约示例不变），旧用例 `case_hash` 与只读语义不变。
+
+### 写用例编译与执行
+
+- 新增写用例确定性编译器：`seed_data` / `cleanup_data` 能力步骤编译为 `WritePlan`，清理步骤进入独立 `cleanup_steps[]` 阶段（主步骤失败/取消仍执行）；落盘 `tasks/<id>/write-plans/<case_id>.yaml` 与 `manifest.json`（`aitest/write-plans@1`）。
+- `task start` / `task resume` 与 `eval run` 共同注入 `writePlanFor` 生产工厂，管理写会话生命周期与编译失败预检收口。
+- G4 静态校验与编译器统一边界：句柄模板唯一口径 `${<handle>.result.<JSON 字段路径>}`、只读动作字段边界、写用例证据放置与 `cleanup_steps[]` 只读回读校验（违反报 `case_static_invalid`）。
+- 写审批增量绑定可选的 `capability_hashes` 与执行环境；旧审批（无该字段）按 legacy 兼容。
+
+### 取消 / 恢复与写闭环
+
+- `task cancel` 四组合语义：默认取消 `residue==0` → `CANCELLED`（退出码 0），`residue>0` → `BLOCKED` + `blocked_irreversible`（退出码 3，可 resume 重试清理）；活动执行器持锁时写 `cancel.request.json` 并返回 `CANCEL_REQUESTED`（退出码 3）；支持 `--resumable` 与终态任务拒绝。
+- `task resume` 复核写阶段检查点（`checkpoint.last_safe_state=EXECUTING`）并恢复执行。
+- 清理账本 `cleanup-ledger.json`（`aitest/cleanup-ledger@1`）与写闭环证据 `write-closure.json`（`aitest/write-closure@1`）、`cancel.request.json`（`aitest/cancel-request@1`）落盘；`task.json` 新增 `cleanup` / `cancellation` / `artifacts.write_plans_dir` / `artifacts.write_closure`。
+
+### 评估写夹具与 B1–B5
+
+- `eval run` 支持写夹具（`execution_mode` / `execution` / `write_approval` 自动确认），按轮取最差覆盖/完整率门禁，报告汇总 `write_success_rate`、`evidence_completeness`、`false_pass`、`residue`。
+- `write_success_rate` 按写闭环健康口径统计；rev 9 口径：零账本条目要求已执行且 `completed=true`、含 `expect_rejection`、`ledger_totals.writes === 0`、`post_cleanup_total >= 1` 且全部 `post_cleanup_readback[]` 条目已执行且有有效观测（回读断言 `passed`/`failed` 不单独决定闭环成功）。
+- B1 / B2 / B4 / B5 clean 与 seeded 取证通过（分轮采集基线与证据见 `docs/iteration/2026-12-27-p2-closure.md`）。
+
+### 证据判定与归因
+
+- 失败步骤证据存在：写用例能力步骤 `data` 存在判定为绑定步骤已执行（`status ∈ {passed, failed}`，非 `blocked`；`readback.skipped=true` 视为跳过）且 `readback` / `assertions` 非空非占位（rev 9，D-114）。
+- `expect_rejection` 失败报告与 triage 上下文：区分状态不符、状态命中但 `body_contains` 未命中与其他不符，并附响应体摘要/预览；triage `failed_steps[]` 含 `error` / assertions / `readback`（rev 9，D-115）。
+- 工具构建来源 `tool_build{git_commit, artifact_sha256, source}` 写入运行元数据与评估报告；`artifact_sha256` 为入口产物 `dist/cli.js` 的 SHA-256（`dist/build-info.json`）。
+
+### 文档与归档
+
+- 新增 `docs/contracts/contract-v2/` 归档与 `MANIFEST.json`（4 篇冻结稿 + 24 Schema + 23 示例）；`contract-v1/` 保持只读留档；`docs/contracts/README.md` 记录归档索引、版本锚与口径。
+
 ## v0.6.0（2026-12-17）
 
-按 baseline-v24 / T-R3-v3 补齐判定出口并重写 17 条只读用例；不放宽只读守卫，不新增真实写能力。
+补齐判定出口并重写 17 条只读用例；不放宽只读守卫，不新增真实写能力。
 
 ### 新增能力出口
 
@@ -120,7 +153,7 @@
 ### 测试
 
 - 新增悬停、输入回读、按键、二次认证、下拉级联与多选、三种截图、失败继续、背景会话、下载与 CSV/docx 比对的单元与真实浏览器集成测试。
-- 新增 R3 回归夹具：tc-06（单一厂家数据不足）、tc-07（组合筛选第二个下拉）、tc-08（多选勾选）、tc-11（hover 提示）、tc-17（输入边界回读）。
+- 新增回归夹具：tc-06（单一厂家数据不足）、tc-07（组合筛选第二个下拉）、tc-08（多选勾选）、tc-11（hover 提示）、tc-17（输入边界回读）。
 - 全量测试、typecheck、lint、build、通用性扫描与覆盖率见交付评论。
 
 ## v0.4.2（2026-12-14）
@@ -608,7 +641,7 @@ v0.2.4 复审返工版本；v0.2.4 两个已发布包不改动。**该版本已�
 
 ## v0.2.2（2026-12-07）
 
-在 v0.2.1（R8–R10）基础上修复 AE-1046 对 v0.2.0 写能力的 3 个阻塞缺陷与 4 项基线不符（R11–R18），并落实 AE-1051 的 R9 验收补充（R9-a/R9-b）。v0.2.1 已交付包不改动。
+在 v0.2.1（R8–R10）基础上修复 v0.2.0 写能力的 3 个阻塞缺陷与 4 项基线不符（R11–R18），并落实 R9 验收补充（R9-a/R9-b）。v0.2.1 已交付包不改动。
 
 ### 修复
 
@@ -638,7 +671,7 @@ v0.2.4 复审返工版本；v0.2.4 两个已发布包不改动。**该版本已�
 
 ## v0.2.1（2026-12-07）
 
-在 v0.2.0 基础上修复 AE-1045 浏览器复验发现的 3 类缺陷（R8–R10）。不改变已交付的 v0.2.0 包内容，默认仍为只读，未放宽写授权。
+在 v0.2.0 基础上修复浏览器复验发现的 3 类缺陷（R8–R10）。不改变已交付的 v0.2.0 包内容，默认仍为只读，未放宽写授权。
 
 ### 修复
 

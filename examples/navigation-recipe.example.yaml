@@ -1,5 +1,5 @@
 # 复制到项目 recipes/navigation.yaml
-# 用于声明进入运行态所需的按钮/悬停子菜单，核心不内置任何项目选择器。
+# 用于声明进入目标页所需的按钮/悬停子菜单，核心不内置任何项目选择器。
 version: 1
 steps:
   - action: click

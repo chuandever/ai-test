@@ -1,0 +1,719 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/test-plan.schema.json",
+  "title": "aitest TestPlan v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "plan_id",
+    "task_id",
+    "system_model_id",
+    "model_hash",
+    "version",
+    "created_at",
+    "objective",
+    "scope",
+    "strategy",
+    "coverage_targets",
+    "test_points",
+    "data_plan",
+    "capability_plan",
+    "budgets",
+    "gates",
+    "unknowns",
+    "questions",
+    "sources"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "aitest/test-plan@1"
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "system_model_id": {
+      "type": "string"
+    },
+    "model_hash": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "objective": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "in_scope",
+        "out_of_scope"
+      ],
+      "properties": {
+        "in_scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "out_of_scope": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "item",
+              "reason"
+            ],
+            "properties": {
+              "item": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "strategy": {
+      "type": "object",
+      "required": [
+        "risk_formula",
+        "scale",
+        "high_risk_threshold",
+        "autonomy_level",
+        "phases"
+      ],
+      "properties": {
+        "risk_formula": {
+          "type": "string"
+        },
+        "scale": {
+          "const": "1-5"
+        },
+        "high_risk_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        },
+        "autonomy_level": {
+          "enum": [
+            "L1",
+            "L2",
+            "L3"
+          ]
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "phase",
+              "test_point_ids"
+            ],
+            "properties": {
+              "phase": {
+                "enum": [
+                  "readonly",
+                  "write_sandbox",
+                  "api_data",
+                  "visual_a11y"
+                ]
+              },
+              "test_point_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverage_targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "target_id",
+          "dimension",
+          "target_ref",
+          "target",
+          "rationale"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string"
+          },
+          "dimension": {
+            "enum": [
+              "acceptance_criterion",
+              "page",
+              "field",
+              "permission",
+              "state",
+              "rule",
+              "risk",
+              "method"
+            ]
+          },
+          "target_ref": {
+            "type": "string"
+          },
+          "target": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "rationale": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "test_points": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/testPoint"
+      }
+    },
+    "data_plan": {
+      "type": "object",
+      "required": [
+        "datasets",
+        "accounts"
+      ],
+      "properties": {
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "dataset_id",
+              "description"
+            ],
+            "properties": {
+              "dataset_id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "setup_ref": {
+                "type": "string"
+              },
+              "cleanup_ref": {
+                "type": "string"
+              },
+              "reset_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "role",
+              "credential_ref",
+              "source"
+            ],
+            "properties": {
+              "role": {
+                "type": "string"
+              },
+              "credential_ref": {
+                "type": "string",
+                "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "capability_plan": {
+      "type": "object",
+      "required": [
+        "required"
+      ],
+      "properties": {
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "capability",
+              "available",
+              "fallback",
+              "test_point_ids"
+            ],
+            "properties": {
+              "capability": {
+                "type": "string"
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "fallback": {
+                "enum": [
+                  "blocked",
+                  "manual",
+                  "skip"
+                ]
+              },
+              "test_point_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "required": [
+        "brain_calls",
+        "tokens",
+        "seconds",
+        "pages",
+        "writes",
+        "cases"
+      ],
+      "properties": {
+        "brain_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pages": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "writes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retries_per_step": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": [
+        "require_human_confirmation",
+        "require_write_authorization",
+        "evidence_policy"
+      ],
+      "properties": {
+        "require_human_confirmation": {
+          "type": "boolean"
+        },
+        "require_write_authorization": {
+          "type": "boolean"
+        },
+        "evidence_policy": {
+          "type": "object",
+          "required": [
+            "expected_source_coverage",
+            "expected_coverage",
+            "evidence_completeness",
+            "allow_manual_evidence"
+          ],
+          "properties": {
+            "expected_source_coverage": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "expected_coverage": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "evidence_completeness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "allow_manual_evidence": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unknown"
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/question"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sourceRef"
+      }
+    }
+  },
+  "$defs": {
+    "testPoint": {
+      "type": "object",
+      "required": [
+        "test_point_id",
+        "title",
+        "description",
+        "kind",
+        "method",
+        "priority",
+        "risk_score",
+        "acceptance_criterion_ids",
+        "oracle",
+        "preconditions",
+        "needs_write",
+        "capability_requirements"
+      ],
+      "properties": {
+        "test_point_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "functional",
+            "boundary",
+            "negative",
+            "permission",
+            "state_transition",
+            "data_invariant",
+            "contract",
+            "change_impact",
+            "a11y",
+            "visual",
+            "exploratory"
+          ]
+        },
+        "method": {
+          "enum": [
+            "equivalence_class",
+            "boundary_value",
+            "decision_table",
+            "state_transition",
+            "pairwise",
+            "scenario",
+            "error_guess",
+            "permission_matrix",
+            "data_invariant",
+            "contract_rule",
+            "change_impact"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2"
+          ]
+        },
+        "risk_score": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        },
+        "acceptance_criterion_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "page_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "field_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rule_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "permission_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interface_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "oracle": {
+          "type": "object",
+          "required": [
+            "expected_summary",
+            "evidence_types",
+            "source_refs"
+          ],
+          "properties": {
+            "expected_summary": {
+              "type": "string"
+            },
+            "evidence_types": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "enum": [
+                  "dom",
+                  "api",
+                  "data",
+                  "screenshot",
+                  "file",
+                  "manual"
+                ]
+              }
+            },
+            "source_refs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "description"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "data_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "needs_write": {
+          "type": "boolean"
+        },
+        "capability_requirements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimated_cases": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "out_of_scope_reason": {
+          "type": "string"
+        }
+      }
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "question_id",
+        "topic",
+        "question",
+        "blocking",
+        "ask_at"
+      ],
+      "properties": {
+        "question_id": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "ask_at": {
+          "enum": [
+            "onboarding",
+            "task",
+            "resume"
+          ]
+        },
+        "answer": {
+          "type": "string"
+        },
+        "answered_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "confirmed_by": {
+          "type": "string"
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "required": [
+        "unknown_id",
+        "topic",
+        "question",
+        "blocking",
+        "impact",
+        "suggested_action"
+      ],
+      "properties": {
+        "unknown_id": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "suggested_action": {
+          "type": "string"
+        },
+        "needed_from": {
+          "type": "string"
+        }
+      }
+    },
+    "sourceRef": {
+      "type": "object",
+      "required": [
+        "ref_id",
+        "kind",
+        "locator"
+      ],
+      "properties": {
+        "ref_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "requirement",
+            "doc",
+            "ui_design",
+            "runtime",
+            "code",
+            "user",
+            "knowledge"
+          ]
+        },
+        "locator": {
+          "type": "string"
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trust": {
+          "enum": [
+            "untrusted",
+            "verified"
+          ]
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

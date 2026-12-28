@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/knowledge-index.schema.json",
+  "title": "aitest knowledge index v1",
+  "type": "object",
+  "required": ["schema", "version", "updated_at", "recipes", "lessons"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/knowledge-index@1" },
+    "version": { "type": "integer", "minimum": 1 },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "profile": {
+      "type": ["object", "null"],
+      "properties": {
+        "profile_id": { "type": "string" },
+        "name": { "type": "string" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "stale": { "type": "boolean" }
+      }
+    },
+    "map": {
+      "type": ["object", "null"],
+      "properties": {
+        "map_id": { "type": "string" },
+        "verified_at": { "type": "string", "format": "date-time" },
+        "stale": { "type": "boolean" },
+        "page_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "recipes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["recipe_id", "title", "kind", "stale"],
+        "properties": {
+          "recipe_id": { "type": "string" },
+          "title": { "type": "string" },
+          "kind": { "enum": ["navigation", "login", "setup", "data_prep", "cleanup", "verification"] },
+          "stale": { "type": "boolean" },
+          "version": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lesson_id", "title", "status"],
+        "properties": {
+          "lesson_id": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "enum": ["active", "stale", "retracted"] }
+        }
+      }
+    }
+  }
+}

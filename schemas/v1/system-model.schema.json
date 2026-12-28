@@ -1,0 +1,1224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/system-model.schema.json",
+  "title": "aitest SystemModel v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "model_id",
+    "built_at",
+    "language",
+    "system_name",
+    "roles",
+    "entries",
+    "pages",
+    "nav_graph",
+    "fields",
+    "interfaces",
+    "permissions",
+    "states",
+    "rules",
+    "risks",
+    "conflicts",
+    "unknowns",
+    "gaps",
+    "sources",
+    "coverage"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "aitest/system-model@1"
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "built_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "language": {
+      "type": "string"
+    },
+    "system_name": {
+      "type": "string"
+    },
+    "version_ref": {
+      "type": "string"
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/role"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/page"
+      }
+    },
+    "nav_graph": {
+      "$ref": "#/$defs/navGraph"
+    },
+    "fields": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/field"
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/interface"
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/permission"
+      }
+    },
+    "states": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/state"
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/risk"
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/conflict"
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unknown"
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gap"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sourceRef"
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "material_ids_used",
+        "material_ids_unmodeled"
+      ],
+      "properties": {
+        "material_ids_used": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "material_ids_unmodeled": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sourceRef": {
+      "type": "object",
+      "required": [
+        "ref_id",
+        "kind",
+        "locator"
+      ],
+      "properties": {
+        "ref_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "requirement",
+            "doc",
+            "ui_design",
+            "runtime",
+            "code",
+            "user",
+            "knowledge"
+          ]
+        },
+        "locator": {
+          "type": "string"
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trust": {
+          "enum": [
+            "untrusted",
+            "verified"
+          ]
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "role": {
+      "type": "object",
+      "required": [
+        "role_id",
+        "name",
+        "permission_ids",
+        "source_refs"
+      ],
+      "properties": {
+        "role_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "permission_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "entry_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "entry_id",
+        "url",
+        "auth_required",
+        "source_refs"
+      ],
+      "properties": {
+        "entry_id": {
+          "type": "string"
+        },
+        "role_id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "auth_required": {
+          "type": "boolean"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "pageIdentityCard": {
+      "type": "object",
+      "required": [
+        "page_id",
+        "url_pattern",
+        "title",
+        "breadcrumb_signature",
+        "menu_path_signature",
+        "key_selectors",
+        "field_signature_hash",
+        "state"
+      ],
+      "properties": {
+        "page_id": {
+          "type": "string",
+          "pattern": "^pg-"
+        },
+        "url_pattern": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "breadcrumb_signature": {
+          "type": "string"
+        },
+        "menu_path_signature": {
+          "type": "string"
+        },
+        "key_selectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "selector",
+              "role"
+            ],
+            "properties": {
+              "selector": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "field_signature_hash": {
+          "type": "string"
+        },
+        "disambiguator": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "view",
+            "edit",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": [
+        "page_id",
+        "title",
+        "url_pattern",
+        "url_examples",
+        "route_kind",
+        "menu_path",
+        "breadcrumbs",
+        "headings",
+        "identity_card",
+        "nav_node_ids",
+        "field_ids",
+        "interface_ids",
+        "rule_ids",
+        "capabilities",
+        "status",
+        "confidence",
+        "source_refs"
+      ],
+      "properties": {
+        "page_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url_pattern": {
+          "type": "string"
+        },
+        "url_examples": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "route_kind": {
+          "enum": [
+            "static",
+            "list",
+            "detail",
+            "form",
+            "dashboard",
+            "other"
+          ]
+        },
+        "menu_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "breadcrumbs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "headings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "identity_card": {
+          "$ref": "#/$defs/pageIdentityCard"
+        },
+        "nav_node_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "field_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interface_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rule_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state_id": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "object",
+          "required": [
+            "can_read",
+            "can_write",
+            "write_ops"
+          ],
+          "properties": {
+            "can_read": {
+              "type": "boolean"
+            },
+            "can_write": {
+              "type": "boolean"
+            },
+            "write_ops": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "inferred",
+            "conflicting",
+            "unknown"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "navGraph": {
+      "type": "object",
+      "required": [
+        "nodes",
+        "edges",
+        "recipe_ids"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "node_id",
+              "page_id",
+              "label",
+              "menu_path",
+              "selectors",
+              "reachable_by",
+              "verified"
+            ],
+            "properties": {
+              "node_id": {
+                "type": "string"
+              },
+              "page_id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "parent_node_id": {
+                "type": "string"
+              },
+              "menu_path": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "selectors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hover_parent": {
+                "type": "boolean"
+              },
+              "reachable_by": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "url",
+                      "menu_click",
+                      "recipe"
+                    ]
+                  },
+                  "recipe_id": {
+                    "type": "string"
+                  }
+                }
+              },
+              "requires_role_id": {
+                "type": "string"
+              },
+              "state_before": {
+                "type": "string"
+              },
+              "verified": {
+                "type": "boolean"
+              },
+              "last_verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "edge_id",
+              "from_node_id",
+              "to_node_id",
+              "action",
+              "verified"
+            ],
+            "properties": {
+              "edge_id": {
+                "type": "string"
+              },
+              "from_node_id": {
+                "type": "string"
+              },
+              "to_node_id": {
+                "type": "string"
+              },
+              "action": {
+                "enum": [
+                  "click",
+                  "hover",
+                  "goto",
+                  "recipe"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "selector": {
+                "type": "string"
+              },
+              "recipe_id": {
+                "type": "string"
+              },
+              "verified": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "recipe_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "field_id",
+        "page_id",
+        "label",
+        "selector",
+        "control",
+        "data_type",
+        "required",
+        "constraints",
+        "sensitive",
+        "source_refs"
+      ],
+      "properties": {
+        "field_id": {
+          "type": "string"
+        },
+        "page_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "html_name": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "field",
+            "filter",
+            "search",
+            "submit",
+            "other"
+          ]
+        },
+        "control": {
+          "enum": [
+            "input",
+            "textarea",
+            "select",
+            "checkbox",
+            "radio",
+            "file",
+            "button",
+            "other"
+          ]
+        },
+        "data_type": {
+          "enum": [
+            "string",
+            "number",
+            "date",
+            "enum",
+            "boolean",
+            "array",
+            "unknown"
+          ]
+        },
+        "required": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "default": {},
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "min_length",
+                  "max_length",
+                  "pattern",
+                  "min",
+                  "max",
+                  "enum",
+                  "required",
+                  "format",
+                  "custom"
+                ]
+              },
+              "value": {},
+              "message": {
+                "type": "string"
+              },
+              "source_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "validation_messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "text",
+              "trigger",
+              "source_ref"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "trigger": {
+                "type": "string"
+              },
+              "source_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "observed": {
+          "type": "object"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "interface": {
+      "type": "object",
+      "required": [
+        "interface_id",
+        "method",
+        "path",
+        "purpose",
+        "called_from_page_ids",
+        "source_refs"
+      ],
+      "properties": {
+        "interface_id": {
+          "type": "string"
+        },
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "HEAD",
+            "OPTIONS"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "url_pattern": {
+          "type": "string"
+        },
+        "purpose": {
+          "enum": [
+            "query",
+            "auth",
+            "create",
+            "update",
+            "delete",
+            "other"
+          ]
+        },
+        "request_schema": {
+          "type": "object"
+        },
+        "response_schema": {
+          "type": "object"
+        },
+        "auth_required": {
+          "type": "boolean"
+        },
+        "called_from_page_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tunnel": {
+          "type": "object"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "permission": {
+      "type": "object",
+      "required": [
+        "permission_id",
+        "resource",
+        "action",
+        "rule_text",
+        "enforced_at",
+        "source_refs"
+      ],
+      "properties": {
+        "permission_id": {
+          "type": "string"
+        },
+        "role_id": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "read",
+            "create",
+            "update",
+            "delete",
+            "other"
+          ]
+        },
+        "rule_text": {
+          "type": "string"
+        },
+        "enforced_at": {
+          "enum": [
+            "ui",
+            "api",
+            "both",
+            "unknown"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "state_id",
+        "scope",
+        "name",
+        "values",
+        "transitions",
+        "page_ids",
+        "source_refs"
+      ],
+      "properties": {
+        "state_id": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "page",
+            "entity",
+            "flow"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "trigger",
+              "source_ref"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "trigger": {
+                "type": "string"
+              },
+              "permission_id": {
+                "type": "string"
+              },
+              "source_ref": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "page_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "rule_id",
+        "statement",
+        "type",
+        "scope",
+        "testable",
+        "source_refs",
+        "confidence",
+        "status"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string"
+        },
+        "statement": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "validation",
+            "behavior",
+            "data_invariant",
+            "permission",
+            "state",
+            "display",
+            "other"
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "page_id": {
+              "type": "string"
+            },
+            "field_id": {
+              "type": "string"
+            },
+            "interface_id": {
+              "type": "string"
+            },
+            "entity": {
+              "type": "string"
+            }
+          }
+        },
+        "testable": {
+          "type": "boolean"
+        },
+        "expected_observable": {
+          "enum": [
+            "dom",
+            "api",
+            "data",
+            "screenshot",
+            "file"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "inferred",
+            "conflicting",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "risk": {
+      "type": "object",
+      "required": [
+        "risk_id",
+        "title",
+        "area",
+        "likelihood",
+        "impact",
+        "score",
+        "rationale",
+        "source_refs"
+      ],
+      "properties": {
+        "risk_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "area": {
+          "type": "string"
+        },
+        "likelihood": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "impact": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "test_point_hint": {
+          "type": "string"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "conflict": {
+      "type": "object",
+      "required": [
+        "conflict_id",
+        "topic",
+        "claims",
+        "resolution"
+      ],
+      "properties": {
+        "conflict_id": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "claims": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "source_ref",
+              "statement"
+            ],
+            "properties": {
+              "source_ref": {
+                "type": "string"
+              },
+              "statement": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "resolution": {
+          "enum": [
+            "unresolved",
+            "chosen",
+            "deferred"
+          ]
+        },
+        "chosen_claim_ref": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "required": [
+        "unknown_id",
+        "topic",
+        "question",
+        "blocking",
+        "impact",
+        "suggested_action"
+      ],
+      "properties": {
+        "unknown_id": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "suggested_action": {
+          "type": "string"
+        },
+        "needed_from": {
+          "type": "string"
+        }
+      }
+    },
+    "gap": {
+      "type": "object",
+      "required": [
+        "gap_id",
+        "code",
+        "severity",
+        "area",
+        "message",
+        "impact"
+      ],
+      "properties": {
+        "gap_id": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "blocking",
+            "degrading",
+            "info"
+          ]
+        },
+        "area": {
+          "enum": [
+            "requirement",
+            "access",
+            "environment",
+            "data",
+            "code",
+            "design",
+            "delivery"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "needed_from": {
+          "type": "string"
+        },
+        "question_id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

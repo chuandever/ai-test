@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-06-manufacturer-filter
 title: tc-06 生产厂家下拉多选筛选
-description: 依据 T-R3-06；先确认厂家列有区分力，再勾选并逐行核对取值属于勾选集。
+description: 先确认厂家列有区分力，再勾选并逐行核对取值属于勾选集。
 read_only: true
 expected_items:
   - id: e-vendor-distinct

@@ -1,0 +1,88 @@
+schema: aitest/case@1
+id: tc-auth-guard-001
+title: 未登录访问文章列表被重定向到登录页
+description: 未登录直接访问受限页面时应跳转登录页且不展示文章列表数据
+read_only: true
+plan_id: plan-1a2b3c4d
+test_point_ids: [tp-auth-guard]
+risk_refs: [risk-auth-bypass]
+requirement_ids: [AC-1]
+knowledge_refs: []
+source:
+  kind: generated
+  generator: aitest-brain
+  prompt_version: brain.v1
+  model: deepseek-v4.1-flash-1214
+  generated_at: '2026-12-25T05:46:10.000Z'
+preconditions:
+  - id: pre-auth-guard
+    description: 浏览器处于未登录状态
+expected_items:
+  - id: ei-1
+    description: 访问 /articles 后跳转到登录页（URL 包含 /login）
+    criterion: machine
+    source:
+      kind: requirement
+      ref: AC-1
+      locator: req:REQ-001#L1-L4
+      quote: 未登录访问受限页面应跳转登录页
+    evidence_type: [dom, screenshot]
+    step_ids: [check-url]
+    acceptance_criterion_ids: [AC-1]
+  - id: ei-2
+    description: 未登录时文章列表容器不可见
+    criterion: machine
+    source:
+      kind: rule
+      ref: rule-login-required
+      locator: system-model.json#rules/rule-login-required
+    evidence_type: [dom]
+    step_ids: [check-list-hidden]
+    acceptance_criterion_ids: [AC-1]
+evidence_plan:
+  items:
+    - evidence_id: ev-1
+      type: dom
+      step_id: check-url
+      expected_item_ids: [ei-1]
+      purpose: 证明最终 URL 落在登录页
+      required: true
+    - evidence_id: ev-2
+      type: dom
+      step_id: check-list-hidden
+      expected_item_ids: [ei-2]
+      purpose: 证明未登录时文章列表不可见（DOM 读数为 0 行）
+      required: true
+    - evidence_id: ev-3
+      type: screenshot
+      step_id: check-url
+      expected_item_ids: [ei-1]
+      purpose: 失败/阻塞时页面截图取证
+      required: false
+  min_completeness: 0.95
+steps:
+  - id: open-articles
+    action: goto
+    path: /articles
+    knowledge_refs: []
+  - id: check-url
+    action: expect_url
+    contains: /login
+    covers: [ei-1]
+    evidence:
+      types: [dom, screenshot]
+      on: failure
+    requirement_ids: [AC-1]
+  - id: check-list-hidden
+    action: expect_count
+    selector: '[data-testid="article-row"]'
+    equals: 0
+    covers: [ei-2]
+    evidence:
+      types: [dom]
+      on: failure
+    requirement_ids: [AC-1]
+metadata:
+  created_at: '2026-12-25T05:46:10.000Z'
+  tags: [auth, permission]
+  version: 1

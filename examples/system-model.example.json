@@ -1,0 +1,368 @@
+{
+  "schema": "aitest/system-model@1",
+  "model_id": "model-1a2b3c4d",
+  "built_at": "2026-12-25T05:45:40.000Z",
+  "language": "zh-CN",
+  "system_name": "示例内容系统",
+  "version_ref": "commit:abc1234",
+  "roles": [
+    {
+      "role_id": "role-guest",
+      "name": "访客",
+      "description": "未登录用户",
+      "permission_ids": ["perm-read-articles"],
+      "entry_ids": ["entry-login"],
+      "source_refs": ["src-req-1"]
+    },
+    {
+      "role_id": "role-user",
+      "name": "登录用户",
+      "description": "已注册并登录的用户",
+      "permission_ids": ["perm-read-articles", "perm-create-article", "perm-edit-own-article"],
+      "entry_ids": ["entry-login", "entry-articles"],
+      "source_refs": ["src-req-1"]
+    }
+  ],
+  "entries": [
+    {
+      "entry_id": "entry-login",
+      "role_id": "role-guest",
+      "url": "http://127.0.0.1:4173/login",
+      "auth_required": false,
+      "source_refs": ["src-page-login"]
+    },
+    {
+      "entry_id": "entry-articles",
+      "role_id": "role-user",
+      "url": "http://127.0.0.1:4173/articles",
+      "auth_required": true,
+      "source_refs": ["src-page-articles"]
+    }
+  ],
+  "pages": [
+    {
+      "page_id": "pg-login-a1b2c3d4",
+      "title": "登录",
+      "url_pattern": "/login",
+      "url_examples": ["http://127.0.0.1:4173/login"],
+      "route_kind": "form",
+      "menu_path": [],
+      "breadcrumbs": [],
+      "headings": ["登录"],
+      "identity_card": {
+        "page_id": "pg-login-a1b2c3d4",
+        "url_pattern": "/login",
+        "title": "登录",
+        "breadcrumb_signature": "",
+        "menu_path_signature": "",
+        "key_selectors": [
+          { "selector": "#username", "role": "field" },
+          { "selector": "#password", "role": "field" }
+        ],
+        "field_signature_hash": "e3b0c44298fc",
+        "disambiguator": "唯一登录页",
+        "state": "unknown"
+      },
+      "nav_node_ids": [],
+      "field_ids": ["fld-login-username", "fld-login-password"],
+      "interface_ids": ["if-login"],
+      "rule_ids": ["rule-login-required"],
+      "capabilities": { "can_read": true, "can_write": false, "write_ops": [] },
+      "status": "observed",
+      "confidence": "high",
+      "source_refs": ["src-req-1", "src-page-login"]
+    },
+    {
+      "page_id": "pg-articles-a1b2c3d4",
+      "title": "文章列表",
+      "url_pattern": "/articles",
+      "url_examples": ["http://127.0.0.1:4173/articles"],
+      "route_kind": "list",
+      "menu_path": ["文章"],
+      "breadcrumbs": ["首页", "文章"],
+      "headings": ["文章列表"],
+      "identity_card": {
+        "page_id": "pg-articles-a1b2c3d4",
+        "url_pattern": "/articles",
+        "title": "文章列表",
+        "breadcrumb_signature": "首页>文章",
+        "menu_path_signature": "文章",
+        "key_selectors": [
+          { "selector": "[data-testid=\"article-list\"]", "role": "container" },
+          { "selector": "[data-testid=\"article-row\"]", "role": "row" }
+        ],
+        "field_signature_hash": "b1946ac92492",
+        "disambiguator": "菜单路径「文章」+ 面包屑「首页>文章」",
+        "state": "view"
+      },
+      "nav_node_ids": ["nav-articles"],
+      "field_ids": ["fld-article-title"],
+      "interface_ids": ["if-list-articles", "if-create-article"],
+      "rule_ids": ["rule-title-length", "rule-auth-redirect"],
+      "state_id": "state-article",
+      "capabilities": { "can_read": true, "can_write": true, "write_ops": ["create", "update", "delete"] },
+      "status": "observed",
+      "confidence": "high",
+      "source_refs": ["src-req-1", "src-page-articles", "src-code-1"]
+    }
+  ],
+  "nav_graph": {
+    "nodes": [
+      {
+        "node_id": "nav-login",
+        "page_id": "pg-login-a1b2c3d4",
+        "label": "登录",
+        "menu_path": [],
+        "selectors": ["#submit"],
+        "reachable_by": { "kind": "url" },
+        "verified": true,
+        "last_verified_at": "2026-12-25T05:45:38.000Z"
+      },
+      {
+        "node_id": "nav-articles",
+        "page_id": "pg-articles-a1b2c3d4",
+        "label": "文章",
+        "menu_path": ["文章"],
+        "selectors": ["nav a[href='/articles']"],
+        "reachable_by": { "kind": "menu_click" },
+        "requires_role_id": "role-user",
+        "verified": true,
+        "last_verified_at": "2026-12-25T05:45:38.000Z"
+      }
+    ],
+    "edges": [
+      {
+        "edge_id": "edge-login-to-articles",
+        "from_node_id": "nav-login",
+        "to_node_id": "nav-articles",
+        "action": "click",
+        "label": "登录",
+        "selector": "#submit",
+        "verified": true
+      }
+    ],
+    "recipe_ids": ["rcp-login-a1b2c3d4"]
+  },
+  "fields": [
+    {
+      "field_id": "fld-login-username",
+      "page_id": "pg-login-a1b2c3d4",
+      "label": "用户名",
+      "name": "username",
+      "html_name": "username",
+      "selector": "#username",
+      "role": "field",
+      "control": "input",
+      "data_type": "string",
+      "required": true,
+      "constraints": [],
+      "sensitive": false,
+      "source_refs": ["src-page-login"]
+    },
+    {
+      "field_id": "fld-login-password",
+      "page_id": "pg-login-a1b2c3d4",
+      "label": "密码",
+      "name": "password",
+      "html_name": "password",
+      "selector": "#password",
+      "role": "field",
+      "control": "input",
+      "data_type": "string",
+      "required": true,
+      "constraints": [],
+      "sensitive": true,
+      "source_refs": ["src-page-login"]
+    },
+    {
+      "field_id": "fld-article-title",
+      "page_id": "pg-articles-a1b2c3d4",
+      "label": "标题",
+      "name": "title",
+      "html_name": "title",
+      "selector": "#article-title",
+      "role": "field",
+      "control": "input",
+      "data_type": "string",
+      "required": true,
+      "constraints": [
+        { "kind": "max_length", "value": 100, "message": "标题不能超过 100 个字符", "source_ref": "src-req-1" }
+      ],
+      "sensitive": false,
+      "source_refs": ["src-req-1", "src-page-articles"]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "if-login",
+      "method": "POST",
+      "path": "/api/users/login",
+      "purpose": "auth",
+      "auth_required": false,
+      "called_from_page_ids": ["pg-login-a1b2c3d4"],
+      "source_refs": ["src-page-login", "src-code-1"]
+    },
+    {
+      "interface_id": "if-list-articles",
+      "method": "GET",
+      "path": "/api/articles",
+      "purpose": "query",
+      "auth_required": false,
+      "called_from_page_ids": ["pg-articles-a1b2c3d4"],
+      "source_refs": ["src-page-articles"]
+    },
+    {
+      "interface_id": "if-create-article",
+      "method": "POST",
+      "path": "/api/articles",
+      "purpose": "create",
+      "auth_required": true,
+      "called_from_page_ids": ["pg-articles-a1b2c3d4"],
+      "source_refs": ["src-req-1", "src-code-1"]
+    }
+  ],
+  "permissions": [
+    {
+      "permission_id": "perm-read-articles",
+      "role_id": "role-guest",
+      "resource": "article",
+      "action": "read",
+      "rule_text": "访客可读取文章列表与详情",
+      "enforced_at": "both",
+      "source_refs": ["src-req-1"]
+    },
+    {
+      "permission_id": "perm-create-article",
+      "role_id": "role-user",
+      "resource": "article",
+      "action": "create",
+      "rule_text": "仅登录用户可创建文章",
+      "enforced_at": "api",
+      "source_refs": ["src-req-1"]
+    },
+    {
+      "permission_id": "perm-edit-own-article",
+      "role_id": "role-user",
+      "resource": "article",
+      "action": "update",
+      "rule_text": "用户只能编辑自己的文章",
+      "enforced_at": "unknown",
+      "source_refs": ["src-req-1"]
+    }
+  ],
+  "states": [
+    {
+      "state_id": "state-article",
+      "scope": "entity",
+      "name": "文章状态",
+      "values": ["draft", "published"],
+      "transitions": [
+        { "from": "draft", "to": "published", "trigger": "发布", "permission_id": "perm-edit-own-article", "source_ref": "src-req-1" }
+      ],
+      "page_ids": ["pg-articles-a1b2c3d4"],
+      "source_refs": ["src-req-1"]
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "rule-login-required",
+      "statement": "未登录访问受限页面应跳转登录页",
+      "type": "permission",
+      "scope": { "page_id": "pg-articles-a1b2c3d4" },
+      "testable": true,
+      "expected_observable": "dom",
+      "source_refs": ["src-req-1"],
+      "confidence": "high",
+      "status": "observed"
+    },
+    {
+      "rule_id": "rule-title-length",
+      "statement": "文章标题为必填且最长 100 字符",
+      "type": "validation",
+      "scope": { "page_id": "pg-articles-a1b2c3d4", "field_id": "fld-article-title" },
+      "testable": true,
+      "expected_observable": "dom",
+      "source_refs": ["src-req-1"],
+      "confidence": "high",
+      "status": "observed"
+    },
+    {
+      "rule_id": "rule-auth-redirect",
+      "statement": "未登录访问 /articles 重定向到 /login",
+      "type": "behavior",
+      "scope": { "page_id": "pg-articles-a1b2c3d4" },
+      "testable": true,
+      "expected_observable": "dom",
+      "source_refs": ["src-page-articles"],
+      "confidence": "medium",
+      "status": "inferred"
+    }
+  ],
+  "risks": [
+    {
+      "risk_id": "risk-title-boundary",
+      "title": "标题长度边界校验可能缺失",
+      "area": "表单校验",
+      "likelihood": 3,
+      "impact": 3,
+      "score": 9,
+      "rationale": "需求明确规定最长 100 字符，边界容易漏测",
+      "test_point_hint": "标题 100/101 字符边界",
+      "source_refs": ["src-req-1"]
+    },
+    {
+      "risk_id": "risk-auth-bypass",
+      "title": "未登录访问受限页面可能未拦截",
+      "area": "权限",
+      "likelihood": 3,
+      "impact": 5,
+      "score": 15,
+      "rationale": "权限规则涉及前端与服务端双重校验",
+      "test_point_hint": "未登录访问列表/详情",
+      "source_refs": ["src-req-1", "src-page-articles"]
+    }
+  ],
+  "conflicts": [
+    {
+      "conflict_id": "conf-001",
+      "topic": "标题最大长度",
+      "claims": [
+        { "source_ref": "src-req-1", "statement": "需求写最长 100 字符" },
+        { "source_ref": "src-code-1", "statement": "前端校验写 maxlength=120" }
+      ],
+      "resolution": "unresolved",
+      "note": "以需求为准还是实现为准需人工确认；用例以需求为预期并标记冲突"
+    }
+  ],
+  "unknowns": [
+    {
+      "unknown_id": "unk-001",
+      "topic": "编辑他人文章的拦截层级",
+      "question": "越权编辑他人文章时是前端隐藏入口还是接口返回 403？",
+      "blocking": false,
+      "impact": "影响权限用例的预期证据类型（DOM vs API）",
+      "suggested_action": "在权限用例中同时断言页面行为与接口状态码，证据不足记 blocked",
+      "needed_from": "任务方"
+    }
+  ],
+  "gaps": [
+    {
+      "gap_id": "gap-002",
+      "code": "missing_api_doc",
+      "severity": "degrading",
+      "area": "requirement",
+      "message": "未提供接口文档，接口契约来自运行时捕获与源码索引",
+      "impact": "接口字段约束置信度为 medium"
+    }
+  ],
+  "sources": [
+    { "ref_id": "src-req-1", "kind": "requirement", "locator": "req:REQ-001#L1-L12", "trust": "untrusted" },
+    { "ref_id": "src-page-login", "kind": "runtime", "locator": "page:http://127.0.0.1:4173/login", "trust": "verified" },
+    { "ref_id": "src-page-articles", "kind": "runtime", "locator": "page:http://127.0.0.1:4173/articles", "trust": "verified" },
+    { "ref_id": "src-code-1", "kind": "code", "locator": "code:demo@abc1234:src/views/ArticleList.tsx:42", "trust": "untrusted" }
+  ],
+  "coverage": {
+    "material_ids_used": ["mat-001"],
+    "material_ids_unmodeled": []
+  }
+}

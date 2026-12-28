@@ -41,6 +41,12 @@ describe('assertions', () => {
     expect(urlAssertion('http://a/b', { contains: '/b' }).passed).toBe(true);
     expect(urlAssertion('http://a/b', { equals: 'http://a/b' }).passed).toBe(true);
     expect(urlAssertion('http://a/b', { equals: 'http://a/c' }).passed).toBe(false);
+    // 相对路径 equals 按当前站点源解析后比较
+    expect(urlAssertion('http://a/', { equals: '/' }).passed).toBe(true);
+    expect(urlAssertion('http://a/b?x=1', { equals: '/b?x=1' }).passed).toBe(true);
+    expect(urlAssertion('http://a/b?x=1', { equals: '/' }).passed).toBe(false);
+    expect(urlAssertion('http://a/b#hash', { equals: '/b' }).passed).toBe(true);
+    expect(urlAssertion('not-a-url', { equals: '/' }).passed).toBe(false);
   });
 
   it('JSON 路径取值', () => {

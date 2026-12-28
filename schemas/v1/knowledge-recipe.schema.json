@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/knowledge-recipe.schema.json",
+  "title": "aitest Knowledge Recipe v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "recipe_id",
+    "title",
+    "kind",
+    "version",
+    "created_at",
+    "updated_at",
+    "verified_at",
+    "preconditions",
+    "steps",
+    "postconditions",
+    "validity",
+    "confidence",
+    "sources",
+    "tags"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "const": "aitest/knowledge-recipe@1"
+    },
+    "recipe_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "title": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "navigation",
+        "login",
+        "setup",
+        "data_prep",
+        "cleanup",
+        "verification"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "verified_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source_task_id": {
+      "type": "string"
+    },
+    "version_ref": {
+      "type": "string"
+    },
+    "preconditions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "step_id",
+          "action"
+        ],
+        "properties": {
+          "step_id": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "goto",
+              "click",
+              "hover",
+              "fill",
+              "select",
+              "press",
+              "wait",
+              "login",
+              "http_get",
+              "http_request",
+              "expect_visible",
+              "expect_text",
+              "expect_url",
+              "expect_response",
+              "seed_data",
+              "cleanup_data",
+              "assert_json",
+              "assert_data"
+            ]
+          },
+          "selector": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "value_ref": {
+            "type": "string",
+            "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|file:[^#]+#[^#]+)$"
+          },
+          "expect_url_contains": {
+            "type": "string"
+          },
+          "wait_selector": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "postconditions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "url_contains": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cleanup_ref": {
+      "type": "string"
+    },
+    "validity": {
+      "type": "object",
+      "required": [
+        "verify_on_use"
+      ],
+      "properties": {
+        "verify_on_use": {
+          "const": true
+        },
+        "version_ref": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "confidence": {
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

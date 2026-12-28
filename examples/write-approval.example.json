@@ -1,0 +1,27 @@
+{
+  "schema": "aitest/write-approval@1",
+  "task_id": "task-20261225-1a2b3c4d",
+  "capability_ids": ["article.create", "article.update", "article.delete"],
+  "scopes": ["sandbox.articles"],
+  "environment": "local",
+  "approval_ref": "CR-2026-001",
+  "approved_by": "operator",
+  "approved_at": "2026-12-25T05:48:00.000Z",
+  "irreversible": false,
+  "write_policy_hash": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b",
+  "capability_hashes": [
+    {
+      "capability_id": "article.create",
+      "sha256": "1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30313233343536373839"
+    },
+    {
+      "capability_id": "article.update",
+      "sha256": "2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041424344454647484950"
+    },
+    {
+      "capability_id": "article.delete",
+      "sha256": "3c3d3e3f40414243444546474849505152535455565758595a5b5c5d5e5f6061"
+    }
+  ],
+  "note": "仅授权本地沙箱环境的文章创建/更新/删除，运行后自动清理"
+}

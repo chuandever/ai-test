@@ -274,7 +274,7 @@ describe('写计划执行', () => {
       project,
       plan([
         { id: 'seed', action: 'seed', capability: 'items.create', handle: 'item', input: { name: '记录 A' } },
-        { id: 'read', action: 'query', capability: 'items.get', input: { id: '${item.id}' }, expect: { json_path: 'name', equals: '记录 A' } },
+        { id: 'read', action: 'query', capability: 'items.get', input: { id: '${item.result.id}' }, expect: { json_path: 'name', equals: '记录 A' } },
         { id: 'cleanup', action: 'cleanup', handle: 'item' },
       ]),
       [createCap, getCap],
@@ -300,6 +300,30 @@ describe('写计划执行', () => {
       'GET /api/items/1',
     ]);
     expect(audit.events.some((event) => event.kind === 'apply' && event.decision === 'allow')).toBe(true);
+  });
+
+  it('句柄模板仅支持 ${<handle>.result.<path>}，简写运行期不再解析', async () => {
+    const items = new Map<number, MemoryItem>();
+    const driver = new FakeWriteDriver(memoryHandler({ items }));
+    const result = await run(
+      projectWith(),
+      plan([
+        { id: 'seed', action: 'seed', capability: 'items.create', handle: 'item', input: { name: '记录 A' } },
+        {
+          id: 'read',
+          action: 'query',
+          capability: 'items.get',
+          input: { id: '${item.id}' },
+          expect: { json_path: 'name', exists: true },
+        },
+        { id: 'cleanup', action: 'cleanup', handle: 'item' },
+      ]),
+      [createCap, getCap],
+      driver,
+    );
+    expect(result.status).toBe('failed');
+    expect(result.steps[1]?.error?.message ?? '').toContain('模板变量不存在');
+    expect(result.write?.cleanup.residue).toEqual([]);
   });
 
   it('写后回读不一致：失败并自动清理', async () => {
@@ -421,6 +445,54 @@ describe('写计划执行', () => {
     expect(result.status).toBe('passed');
     expect(result.steps[0]?.readback).toMatchObject({ before: '旧站点', after: '新站点' });
     expect(settings.siteName).toBe('旧站点');
+  });
+
+  it('配置写命中敏感键时清理上下文只保留脱敏原值并标记 sensitive', async () => {
+    const state = { apiKey: 'real-secret-key' };
+    const driver = new FakeWriteDriver((request) => {
+      const url = new URL(request.url, 'http://demo.test');
+      if (url.pathname === '/api/settings') {
+        if (request.method === 'GET') {
+          return { status: 200, body: { ...state } };
+        }
+        const body = (request.body ?? {}) as { apiKey?: string };
+        state.apiKey = String(body.apiKey ?? state.apiKey);
+        return { status: 200, body: { ...state } };
+      }
+      return { status: 404, body: {} };
+    });
+    const secretCap = cap({
+      id: 'settings.secret',
+      title: '保存密钥',
+      effect: 'write',
+      kind: 'config',
+      operation: 'config.save',
+      scope: 'config',
+      inputs: { api_key: { type: 'string', required: true } },
+      before: { path: '/api/settings', json_path: 'apiKey' },
+      request: { method: 'POST', path: '/api/settings', body: { apiKey: '${input.api_key}' } },
+      readback: { path: '/api/settings', json_path: 'apiKey', equals: '${input.api_key}' },
+      reversible: 'restore',
+      restore: {
+        method: 'POST',
+        path: '/api/settings',
+        body: { apiKey: '${before.value}' },
+        readback: { path: '/api/settings', json_path: 'apiKey', equals: '${before.value}' },
+      },
+    });
+    const result = await run(
+      projectWith(),
+      plan([
+        { id: 'save', action: 'save', capability: 'settings.secret', handle: 'secret', input: { api_key: 'new-secret' } },
+      ]),
+      [secretCap],
+      driver,
+    );
+    expect(result.status).toBe('passed');
+    expect(state.apiKey).toBe('real-secret-key');
+    const context = result.write?.actions[0]?.cleanup_context;
+    expect(context?.before).toEqual({ value: '***', body: null, sensitive: true });
+    expect(context?.run).toEqual({ id: 'apply-test', short: 'test' });
   });
 
   it('配置写 before 不一致时在写入前失败', async () => {
@@ -1852,5 +1924,90 @@ describe('same_as 缺少 before 的保护', () => {
     expect(result.status).toBe('failed');
     expect(result.steps[0]?.error?.code).toBe('CONFIG');
     expect(result.steps[0]?.error?.message).toMatch(/same_as: before/);
+  });
+});
+
+describe('写能力凭据引用模板', () => {
+  it('计划输入引用 secret 模板时按配置错误拒绝，避免凭据进入清理上下文', async () => {
+    const project = projectWith();
+    const secretCap = cap({
+      id: 'items.secret-input',
+      title: '输入引用秘密',
+      effect: 'write',
+      operation: 'data.seed',
+      scope: 'data',
+      inputs: { name: { type: 'string', required: true } },
+      request: { method: 'POST', path: '/api/items', body: { name: '${input.name}' } },
+      readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+      reversible: 'cleanup',
+      cleanup: { method: 'DELETE', path: '/api/items/${result.id}', readback: { path: '/api/items/${result.id}', exists: false } },
+    });
+    const result = await run(
+      project,
+      plan([{ id: 'seed', action: 'seed', capability: 'items.secret-input', handle: 'item', input: { name: '${secret:env:APPLY_INPUT_TOKEN}' } }]),
+      [secretCap],
+      new FakeWriteDriver(() => ({ status: 201, body: { id: 1 } })),
+    );
+    expect(result.status).toBe('failed');
+    expect(result.steps[0]?.error?.code).toBe('CONFIG');
+    expect(result.steps[0]?.error?.message).toContain('不能引用秘密模板');
+  });
+
+  it('请求头中的 secret 引用按进程环境变量与项目目录解析，明文不进入执行结果', async () => {
+    const project = projectWith();
+    const secretDir = path.join(project.dir, 'secrets');
+    fs.mkdirSync(secretDir, { recursive: true });
+    fs.writeFileSync(path.join(secretDir, 'apply-token.txt'), 'file-secret-value\n', 'utf8');
+    const envKey = 'AITEST_APPLY_TEST_TOKEN';
+    const previous = process.env[envKey];
+    process.env[envKey] = 'env-secret-value';
+    try {
+      const secretCap = cap({
+        id: 'items.secret',
+        title: '带凭据头创建',
+        effect: 'write',
+        operation: 'data.seed',
+        scope: 'data',
+        inputs: { name: { type: 'string', required: true } },
+        request: {
+          method: 'POST',
+          path: '/api/items',
+          headers: {
+            Authorization: 'Token ${secret:env:AITEST_APPLY_TEST_TOKEN}',
+            'X-File-Token': '${secret:file:secrets/apply-token.txt}',
+          },
+          body: { name: '${input.name}' },
+        },
+        readback: { path: '/api/items/${result.id}', json_path: 'name', equals: '${input.name}' },
+        reversible: 'cleanup',
+        cleanup: {
+          method: 'DELETE',
+          path: '/api/items/${result.id}',
+          headers: { Authorization: 'Token ${secret:env:AITEST_APPLY_TEST_TOKEN}' },
+          readback: { path: '/api/items/${result.id}', exists: false },
+        },
+      });
+      const items = new Map<number, MemoryItem>();
+      const driver = new FakeWriteDriver(memoryHandler({ items }));
+      const result = await run(
+        project,
+        plan([{ id: 'seed', action: 'seed', capability: 'items.secret', handle: 'item', input: { name: '新项' } }]),
+        [secretCap],
+        driver,
+      );
+      expect(result.status).toBe('passed');
+      const post = driver.requests.find((request) => request.method === 'POST');
+      expect(post?.headers?.Authorization).toBe('Token env-secret-value');
+      expect(post?.headers?.['X-File-Token']).toBe('file-secret-value');
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain('env-secret-value');
+      expect(serialized).not.toContain('file-secret-value');
+    } finally {
+      if (previous === undefined) {
+        delete process.env[envKey];
+      } else {
+        process.env[envKey] = previous;
+      }
+    }
   });
 });

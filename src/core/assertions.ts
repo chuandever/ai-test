@@ -82,11 +82,26 @@ export function countAssertion(actual: number, expected: CountExpectation): Asse
 
 export function urlAssertion(actualUrl: string, options: { contains?: string; equals?: string }): AssertionResult {
   if (options.equals !== undefined) {
+    const expected = options.equals.trim();
+    let passed = actualUrl === expected;
+    // 相对路径（如 "/"）按当前站点源解析后与绝对 URL 比较，兼容手写/历史用例；
+    // 生成用例仍由 G4 要求写完整 URL。
+    if (!passed && expected.startsWith('/')) {
+      try {
+        const actual = new URL(actualUrl);
+        const expectedUrl = new URL(expected, actual.origin);
+        const actualKey = `${actual.origin}${actual.pathname}${actual.search}`;
+        const expectedKey = `${expectedUrl.origin}${expectedUrl.pathname}${expectedUrl.search}`;
+        passed = actualKey === expectedKey;
+      } catch {
+        passed = false;
+      }
+    }
     return {
       kind: 'url',
       expected: options.equals,
       actual: actualUrl,
-      passed: actualUrl === options.equals,
+      passed,
     };
   }
   const expected = options.contains ?? '';

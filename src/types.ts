@@ -409,7 +409,21 @@ export interface GuardViolation {
 export interface AuditEvent {
   ts: string;
   run_id: string;
-  kind: 'login' | 'explore' | 'case' | 'apply' | 'source' | 'kb' | 'profile' | 'auth' | 'policy';
+  kind:
+    | 'login'
+    | 'explore'
+    | 'case'
+    | 'apply'
+    | 'source'
+    | 'kb'
+    | 'profile'
+    | 'auth'
+    | 'policy'
+    | 'task'
+    | 'brain'
+    | 'knowledge'
+    | 'confirm'
+    | 'verdict';
   action: string;
   effect: 'read' | 'write' | 'session' | 'metadata';
   decision: 'allow' | 'deny';
@@ -518,10 +532,19 @@ export interface RunStateInfo {
   evidence?: string;
 }
 
+export type ToolBuildSource = 'env' | 'build-info' | 'git' | 'artifact' | 'none';
+
+export interface ToolBuildInfo {
+  git_commit: string;
+  artifact_sha256: string;
+  source: ToolBuildSource;
+}
+
 export interface RunVersionInfo {
   tool: string;
   sources: Array<{ name: string; commit: string | null }>;
   environment?: string | null;
+  tool_build?: ToolBuildInfo;
 }
 
 export interface ResourceHashInfo {
@@ -657,6 +680,18 @@ export interface CaseStep {
   data_gate?: 'not_backfilled' | 'not_distinct' | 'missing_tier' | 'missing_threshold';
   /** 档位门禁要求的档位文案（如 高/中/低）。 */
   tiers?: string[];
+  /** 能力步骤引用的项目能力 ID。 */
+  capability?: string;
+  /** 写/清理步骤声明的句柄名。 */
+  handle?: string;
+  /** 能力步骤输入。 */
+  input?: Record<string, unknown>;
+  /** 只读能力步骤的断言。 */
+  expect?: CapabilityCheckSpec;
+  /** 写能力步骤的预期拒绝断言。 */
+  expect_rejection?: ExpectRejectionSpec;
+  /** 写请求幂等键模板。 */
+  idempotency_key?: string;
   [key: string]: unknown;
 }
 
@@ -666,14 +701,92 @@ export interface ManualEvidence {
   evidence?: string;
 }
 
+export type CaseEvidenceType = 'dom' | 'api' | 'data' | 'screenshot' | 'file' | 'manual';
+
+export interface ExpectedItemSource {
+  kind:
+    | 'requirement'
+    | 'rule'
+    | 'interface_contract'
+    | 'permission'
+    | 'state'
+    | 'ui_design'
+    | 'legacy_case'
+    | 'knowledge';
+  ref: string;
+  locator?: string;
+  quote?: string;
+  [key: string]: unknown;
+}
+
 export interface ExpectedItem {
   id: string;
   description: string;
   /** machine：必须由断言/回读覆盖；manual：必须有人工确认记录。 */
   criterion: 'machine' | 'manual';
+  source?: ExpectedItemSource;
+  evidence_type?: CaseEvidenceType[];
+  acceptance_criterion_ids?: string[];
   manual_evidence?: ManualEvidence;
   /** 可选的显式步骤映射；步骤上的 covers 与此并集生效。 */
   step_ids?: string[];
+}
+
+export interface CaseEvidencePlanItem {
+  evidence_id: string;
+  type: CaseEvidenceType;
+  step_id: string;
+  expected_item_ids?: string[];
+  purpose: string;
+  required: boolean;
+  [key: string]: unknown;
+}
+
+export interface CaseEvidencePlan {
+  items: CaseEvidencePlanItem[];
+  min_completeness?: number;
+  [key: string]: unknown;
+}
+
+export interface CaseSourceV1 {
+  kind: 'generated' | 'legacy_import' | 'manual';
+  generator?: 'aitest-brain' | 'human';
+  prompt_version?: string;
+  model?: string;
+  generated_at?: string;
+  source_file?: string;
+  source_sha256?: string;
+  [key: string]: unknown;
+}
+
+export interface CasePreconditionV1 {
+  id: string;
+  description: string;
+  data_ref?: string;
+  capability_ref?: string;
+  [key: string]: unknown;
+}
+
+export interface CapabilityClaimV1 {
+  capability: string;
+  available_at_design_time: boolean;
+  fallback: 'blocked' | 'manual' | 'skip';
+  [key: string]: unknown;
+}
+
+export interface CaseCleanupV1 {
+  steps: CaseStep[];
+  always_run: true;
+  [key: string]: unknown;
+}
+
+export interface CaseMetadataV1 {
+  created_at?: string;
+  updated_at?: string;
+  tags?: string[];
+  owner?: string;
+  version?: number;
+  [key: string]: unknown;
 }
 
 export interface DataPrecondition {
@@ -710,6 +823,15 @@ export interface CaseDefinition {
   requirement_ids?: string[];
   /** 用例级知识条目 ID，步骤未单独声明时继承。 */
   knowledge_refs?: string[];
+  plan_id?: string;
+  test_point_ids?: string[];
+  risk_refs?: string[];
+  source?: CaseSourceV1;
+  preconditions?: CasePreconditionV1[];
+  capability_claims?: CapabilityClaimV1[];
+  evidence_plan?: CaseEvidencePlan;
+  cleanup?: CaseCleanupV1;
+  metadata?: CaseMetadataV1;
   expected_items?: ExpectedItem[];
   data_preconditions?: DataPrecondition[];
   capture?: CaseCaptureSpec;
@@ -877,6 +999,11 @@ export interface CapabilityLoadResult {
 
 export type WriteActionName = 'seed' | 'save' | 'invoke' | 'query' | 'cleanup' | 'goto' | 'login';
 
+export interface ExpectRejectionSpec {
+  status: number[];
+  body_contains?: string;
+}
+
 export interface WritePlanStep {
   id: string;
   action: WriteActionName;
@@ -884,6 +1011,7 @@ export interface WritePlanStep {
   input?: Record<string, unknown>;
   handle?: string;
   expect?: CapabilityCheckSpec;
+  expect_rejection?: ExpectRejectionSpec;
   idempotency_key?: string;
   path?: string;
   url?: string;
@@ -898,6 +1026,20 @@ export interface WritePlan {
   scope?: string;
   approval_ref?: string;
   steps: WritePlanStep[];
+  /** 独立清理阶段：主步骤结束后总是按声明顺序执行。 */
+  cleanup_steps?: WritePlanStep[];
+}
+
+/** 写动作的清理上下文：中断后据此重新渲染清理/恢复请求并执行回读。 */
+export interface WriteActionCleanupContext {
+  capability: string;
+  handle?: string;
+  kind: 'cleanup' | 'restore';
+  input: Record<string, unknown>;
+  result: unknown;
+  before?: { value: unknown; body: unknown; sensitive?: boolean };
+  /** 写动作所在运行的标识，供恢复模板引用 run.id / run.short。 */
+  run?: { id: string; short: string };
 }
 
 export interface WriteActionRecord {
@@ -921,6 +1063,7 @@ export interface WriteActionRecord {
     passed: boolean;
     values: Record<string, unknown>;
   };
+  cleanup_context?: WriteActionCleanupContext;
 }
 
 export interface CleanupRecord {
@@ -933,7 +1076,16 @@ export interface CleanupRecord {
   ok: boolean;
   message?: string;
   residue?: string;
+  readback?: { passed: boolean; values?: Record<string, unknown>; message?: string };
   at: string;
+}
+
+export interface PostCleanupReadbackRecord {
+  step_id: string;
+  capability?: string;
+  result: 'passed' | 'failed' | 'blocked';
+  readback?: Record<string, unknown>;
+  assertions?: AssertionResult[];
 }
 
 export interface WriteRunInfo {
@@ -952,4 +1104,6 @@ export interface WriteRunInfo {
     records: CleanupRecord[];
     residue: CleanupRecord[];
   };
+  /** 清理阶段只读回读的结果汇总（跳过的回读不计入）。 */
+  post_cleanup_readback?: PostCleanupReadbackRecord[];
 }

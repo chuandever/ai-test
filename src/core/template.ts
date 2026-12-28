@@ -1,9 +1,11 @@
 import { configError } from './errors.js';
+import { resolveSecretRef } from './secrets.js';
 
 export type TemplateScope = Record<string, unknown>;
 
 const EXACT_PATTERN = /^\$\{([A-Za-z0-9_.-]+)\}$/;
-const EMBEDDED_PATTERN = /\$\{([A-Za-z0-9_.-]+)\}/g;
+const EMBEDDED_PATTERN = /\$\{(secret:(?:env:[A-Za-z_][A-Za-z0-9_]*|file:[^}]+)|[A-Za-z0-9_.-]+)\}/g;
+const SECRET_PATTERN = /^\$\{(secret:(?:env:[A-Za-z_][A-Za-z0-9_]*|file:[^}]+))\}$/;
 
 function readPath(scope: TemplateScope, path: string): unknown {
   const segments = path.split('.');
@@ -17,7 +19,19 @@ function readPath(scope: TemplateScope, path: string): unknown {
   return current;
 }
 
+/** `${secret:env:VAR}` / `${secret:file:路径#键}`：只解析凭据引用，明文不进入计划与证据。 */
+function secretValue(scope: TemplateScope, ref: string): string {
+  const resolver = scope.$secret;
+  if (typeof resolver === 'function') {
+    return (resolver as (reference: string) => string)(ref);
+  }
+  return resolveSecretRef(ref, { env: process.env, baseDir: process.cwd() });
+}
+
 export function templateValue(scope: TemplateScope, path: string): unknown {
+  if (path.startsWith('secret:')) {
+    return secretValue(scope, path.slice('secret:'.length));
+  }
   const value = readPath(scope, path);
   if (value === undefined) {
     throw configError(
@@ -47,6 +61,10 @@ function stringify(value: unknown): string {
  */
 export function renderTemplate(value: unknown, scope: TemplateScope): unknown {
   if (typeof value === 'string') {
+    const secretExact = SECRET_PATTERN.exec(value);
+    if (secretExact?.[1]) {
+      return templateValue(scope, secretExact[1]);
+    }
     const exact = EXACT_PATTERN.exec(value);
     if (exact?.[1]) {
       return templateValue(scope, exact[1]);
@@ -70,4 +88,20 @@ export function renderTemplate(value: unknown, scope: TemplateScope): unknown {
 
 export function addTemplateScope(scope: TemplateScope, key: string, value: unknown): TemplateScope {
   return { ...scope, [key]: value };
+}
+
+/** 判断模板值中是否包含 `${secret:...}` 凭据引用（递归遍历字符串/数组/对象）。 */
+export function containsSecretReference(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value.includes('${secret:');
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsSecretReference(item));
+  }
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((item) =>
+      containsSecretReference(item),
+    );
+  }
+  return false;
 }

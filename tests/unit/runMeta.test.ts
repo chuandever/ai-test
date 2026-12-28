@@ -40,5 +40,8 @@ describe('run metadata', () => {
     expect(version.tool).toBe(TOOL_VERSION);
     expect(version.sources).toEqual([]);
     expect(version.environment).toBe('http://demo.test');
+    expect(version.tool_build?.git_commit).toMatch(/^[0-9a-f]{7,40}$|^unknown$/);
+    expect(version.tool_build?.artifact_sha256).toMatch(/^[0-9a-f]{64}$|^unknown$/);
+    expect(version.tool_build?.source).toMatch(/^(env|build-info|git|artifact|none)$/);
   });
 });

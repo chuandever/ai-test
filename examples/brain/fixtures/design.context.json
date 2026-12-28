@@ -1,0 +1,92 @@
+{
+  "language": "zh-CN",
+  "system_model_delta": {
+    "roles": [
+      {
+        "id": "role-user",
+        "name": "普通用户",
+        "permissions": ["查看自己的待办", "新建待办"]
+      }
+    ],
+    "pages": [
+      {
+        "id": "page-login",
+        "name": "登录页",
+        "path": "/login",
+        "description": "用户名密码登录"
+      },
+      {
+        "id": "page-todos",
+        "name": "我的待办",
+        "path": "/todos",
+        "description": "展示当前用户的待办列表"
+      }
+    ],
+    "flows": [
+      {
+        "id": "flow-login",
+        "name": "登录流程",
+        "steps": ["打开 /login", "输入用户名和密码", "点击登录", "跳转到 /todos"]
+      }
+    ],
+    "fields": [
+      {
+        "page_id": "page-login",
+        "name": "用户名",
+        "type": "text",
+        "required": true,
+        "constraints": ["非空"]
+      },
+      {
+        "page_id": "page-login",
+        "name": "密码",
+        "type": "password",
+        "required": true,
+        "constraints": ["非空"]
+      },
+      {
+        "page_id": "page-todos",
+        "name": "标题",
+        "type": "text",
+        "required": true,
+        "constraints": ["长度 1-50"]
+      }
+    ],
+    "rules": [
+      {
+        "id": "rule-1",
+        "description": "未登录访问 /todos 跳转 /login 并提示“请先登录”",
+        "source": "REQ-TODO-001#1"
+      },
+      {
+        "id": "rule-2",
+        "description": "新建待办标题必填，长度 1-50，超长提示“标题长度不能超过 50 个字符”",
+        "source": "REQ-TODO-001#3"
+      }
+    ]
+  },
+  "test_points": [
+    {
+      "id": "TP-1",
+      "description": "未登录访问待办列表被拦截并提示",
+      "risk": "high",
+      "source": "REQ-TODO-001#1"
+    },
+    {
+      "id": "TP-2",
+      "description": "登录后列表展示标题与状态两列",
+      "risk": "medium",
+      "source": "REQ-TODO-001#2"
+    },
+    {
+      "id": "TP-3",
+      "description": "新建待办标题边界：空、1 字符、50 字符、51 字符",
+      "risk": "high",
+      "source": "REQ-TODO-001#3"
+    }
+  ],
+  "existing_knowledge": {
+    "evidence_types": ["DOM", "接口", "数据", "截图", "文件"],
+    "notes": "本次只做只读验证；新建相关测试点只输出预期与步骤，不代表执行授权。"
+  }
+}

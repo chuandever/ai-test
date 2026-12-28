@@ -31,15 +31,24 @@ import {
   isCaseCapability,
   missingCapabilities,
 } from './caseCapabilities.js';
-import { isSecretRef, resolveSecretRef } from './secrets.js';
+import { resolveSecretRef } from './secrets.js';
 import { parseDocument } from './document.js';
+import { validateStepRequiredFields } from './caseStepRules.js';
 import type {
   AssertionResult,
   BlockedCategory,
   CaseCaptureSpec,
+  CaseCleanupV1,
   CaseDefinition,
+  CaseEvidencePlan,
+  CaseEvidenceType,
+  CaseMetadataV1,
   CaseMigrationInfo,
+  CasePreconditionV1,
+  CaseSourceV1,
   CaseStep,
+  CapabilityClaimV1,
+  ExpectedItemSource,
   CaptureInterfaceSpec,
   ConsoleEntry,
   DataPrecondition,
@@ -382,6 +391,9 @@ export const INTERACTION_ACTIONS = new Set([
 
 /** 该步骤是否声明了可复核的断言或回读；证据门禁与覆盖率校验共用。 */
 export function stepHasExpectation(step: CaseStep): boolean {
+  if (step.action === 'seed_data' || step.action === 'cleanup_data') {
+    return true;
+  }
   const readback = step.readback as ReadbackSpec | undefined;
   if (
     readback &&
@@ -524,6 +536,105 @@ function parseReadback(value: unknown, errors: string[], stepId: string): Readba
 }
 
 const COVER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const CASE_EVIDENCE_TYPES = new Set(['dom', 'api', 'data', 'screenshot', 'file', 'manual']);
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseExpectedItemSource(
+  value: unknown,
+  errors: string[],
+  scope: string,
+): ExpectedItemSource | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecordValue(value)) {
+    errors.push(`${scope} 的 source 必须是对象`);
+    return undefined;
+  }
+  const kind = asString(value.kind);
+  const ref = asString(value.ref);
+  if (!kind || !ref) {
+    errors.push(`${scope} 的 source 需要非空的 kind 与 ref`);
+    return undefined;
+  }
+  return structuredClone(value) as unknown as ExpectedItemSource;
+}
+
+function parseEvidenceTypes(
+  value: unknown,
+  errors: string[],
+  scope: string,
+): CaseEvidenceType[] | undefined {
+  const list = parseIdList(value, 'evidence_type', errors, scope);
+  if (list === undefined) {
+    return undefined;
+  }
+  for (const item of list) {
+    if (!CASE_EVIDENCE_TYPES.has(item)) {
+      errors.push(`${scope} 的 evidence_type 含不支持的类型：${item}`);
+    }
+  }
+  return list as CaseEvidenceType[];
+}
+
+function parseOptionalObject(
+  value: unknown,
+  field: string,
+  errors: string[],
+  scope: string,
+): Record<string, unknown> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecordValue(value)) {
+    errors.push(`${scope} 的 ${field} 必须是对象`);
+    return undefined;
+  }
+  return structuredClone(value);
+}
+
+function parseOptionalObjectArray(
+  value: unknown,
+  field: string,
+  errors: string[],
+  scope: string,
+): Array<Record<string, unknown>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    errors.push(`${scope} 的 ${field} 必须是对象数组`);
+    return undefined;
+  }
+  const result: Array<Record<string, unknown>> = [];
+  value.forEach((item, index) => {
+    if (!isRecordValue(item)) {
+      errors.push(`${scope} 的 ${field}[${index}] 必须是对象`);
+      return;
+    }
+    result.push(structuredClone(item));
+  });
+  return result;
+}
+
+function parseCaseSource(
+  value: unknown,
+  errors: string[],
+): CaseSourceV1 | undefined {
+  const record = parseOptionalObject(value, 'source', errors, '用例');
+  if (!record) {
+    return undefined;
+  }
+  const kind = asString(record.kind);
+  if (!kind || !['generated', 'legacy_import', 'manual'].includes(kind)) {
+    errors.push('用例的 source.kind 只能是 generated、legacy_import 或 manual');
+    return undefined;
+  }
+  return record as unknown as CaseSourceV1;
+}
 
 function parseExpectedItems(value: unknown, errors: string[]): ExpectedItem[] | undefined {
   if (value === undefined) {
@@ -589,10 +700,23 @@ function parseExpectedItems(value: unknown, errors: string[]): ExpectedItem[] | 
       errors.push(`预期项 ${id} 是 machine，不应提供 manual_evidence`);
     }
     const stepIds = parseIdList(record.step_ids, 'step_ids', errors, `预期项 ${id}`);
+    const source = parseExpectedItemSource(record.source, errors, `预期项 ${id}`);
+    const evidenceType = parseEvidenceTypes(record.evidence_type, errors, `预期项 ${id}`);
+    const acceptanceCriterionIds = parseIdList(
+      record.acceptance_criterion_ids,
+      'acceptance_criterion_ids',
+      errors,
+      `预期项 ${id}`,
+    );
     items.push({
       id,
       description: description ?? '',
       criterion: criterion ?? 'machine',
+      ...(source ? { source } : {}),
+      ...(evidenceType !== undefined ? { evidence_type: evidenceType } : {}),
+      ...(acceptanceCriterionIds !== undefined
+        ? { acceptance_criterion_ids: acceptanceCriterionIds }
+        : {}),
       ...(manualEvidence ? { manual_evidence: manualEvidence } : {}),
       ...(stepIds && stepIds.length > 0 ? { step_ids: stepIds } : {}),
     });
@@ -854,6 +978,59 @@ function parseMigration(value: unknown, errors: string[]): CaseMigrationInfo | u
   };
 }
 
+function parseCapabilityStepFields(
+  stepRecord: Record<string, unknown>,
+  action: string,
+  stepId: string,
+  errors: string[],
+): void {
+  if (action !== 'seed_data' && action !== 'cleanup_data') {
+    return;
+  }
+  if (stepRecord.capability !== undefined && !asString(stepRecord.capability)) {
+    errors.push(`步骤 ${stepId} 的 capability 必须是非空字符串`);
+  }
+  if (stepRecord.handle !== undefined && !asString(stepRecord.handle)) {
+    errors.push(`步骤 ${stepId} 的 handle 必须是非空字符串`);
+  }
+  if (stepRecord.input !== undefined) {
+    const input = stepRecord.input;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      errors.push(`步骤 ${stepId} 的 input 必须是对象`);
+    }
+  }
+  if (stepRecord.expect !== undefined) {
+    const expect = stepRecord.expect;
+    if (!expect || typeof expect !== 'object' || Array.isArray(expect)) {
+      errors.push(`步骤 ${stepId} 的 expect 必须是对象`);
+    }
+  }
+  if (stepRecord.expect_rejection !== undefined) {
+    const rejection = stepRecord.expect_rejection;
+    if (!rejection || typeof rejection !== 'object' || Array.isArray(rejection)) {
+      errors.push(`步骤 ${stepId} 的 expect_rejection 必须是对象`);
+    } else {
+      const record = rejection as Record<string, unknown>;
+      const status = record.status;
+      if (
+        !Array.isArray(status) ||
+        status.length === 0 ||
+        status.some(
+          (code) => typeof code !== 'number' || !Number.isInteger(code) || code < 400 || code > 499,
+        )
+      ) {
+        errors.push(`步骤 ${stepId} 的 expect_rejection.status 必须是非空数组且每项为 400–499 整数`);
+      }
+      if (record.body_contains !== undefined && !asString(record.body_contains)) {
+        errors.push(`步骤 ${stepId} 的 expect_rejection.body_contains 必须是非空字符串`);
+      }
+    }
+  }
+  if (stepRecord.idempotency_key !== undefined && !asString(stepRecord.idempotency_key)) {
+    errors.push(`步骤 ${stepId} 的 idempotency_key 必须是非空字符串`);
+  }
+}
+
 export function parseCaseDefinition(raw: unknown): CaseValidation {
   const errors: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -876,6 +1053,46 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
   }
   const requirementIds = parseIdList(record.requirement_ids, 'requirement_ids', errors, '用例');
   const knowledgeRefs = parseIdList(record.knowledge_refs, 'knowledge_refs', errors, '用例');
+  let planId: string | undefined;
+  if (record.plan_id !== undefined) {
+    planId = asString(record.plan_id);
+    if (!planId) {
+      errors.push('用例的 plan_id 必须是非空字符串');
+    }
+  }
+  const testPointIds = parseIdList(record.test_point_ids, 'test_point_ids', errors, '用例');
+  const riskRefs = parseIdList(record.risk_refs, 'risk_refs', errors, '用例');
+  const caseSource = parseCaseSource(record.source, errors);
+  const preconditions = parseOptionalObjectArray(
+    record.preconditions,
+    'preconditions',
+    errors,
+    '用例',
+  ) as unknown as CasePreconditionV1[] | undefined;
+  const capabilityClaims = parseOptionalObjectArray(
+    record.capability_claims,
+    'capability_claims',
+    errors,
+    '用例',
+  ) as unknown as CapabilityClaimV1[] | undefined;
+  const evidencePlan = parseOptionalObject(
+    record.evidence_plan,
+    'evidence_plan',
+    errors,
+    '用例',
+  ) as unknown as CaseEvidencePlan | undefined;
+  const cleanup = parseOptionalObject(
+    record.cleanup,
+    'cleanup',
+    errors,
+    '用例',
+  ) as unknown as CaseCleanupV1 | undefined;
+  const metadata = parseOptionalObject(
+    record.metadata,
+    'metadata',
+    errors,
+    '用例',
+  ) as unknown as CaseMetadataV1 | undefined;
   const readOnly = record.read_only;
   if (readOnly !== undefined && typeof readOnly !== 'boolean') {
     errors.push('read_only 必须是布尔值');
@@ -928,7 +1145,8 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       return;
     }
     const action = asString(stepRecord.action);
-    if (!action || !(CASE_ACTIONS as readonly string[]).includes(action)) {
+    const capabilityAction = action === 'seed_data' || action === 'cleanup_data';
+    if (!action || (!(CASE_ACTIONS as readonly string[]).includes(action) && !capabilityAction)) {
       errors.push(`步骤 #${index + 1} 的 action 不支持：${String(stepRecord.action)}，可选：${CASE_ACTIONS.join(', ')}`);
       return;
     }
@@ -938,6 +1156,7 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
     }
     seenIds.add(stepId);
     const step: CaseStep = { ...stepRecord, id: stepId, action };
+    parseCapabilityStepFields(stepRecord, action, stepId, errors);
     const stepRequirementIds = parseIdList(
       stepRecord.requirement_ids,
       'requirement_ids',
@@ -956,240 +1175,8 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
     if (stepKnowledgeRefs) {
       step.knowledge_refs = stepKnowledgeRefs;
     }
-    if (action === 'goto' && !asString(step.url) && !asString(step.path)) {
-      errors.push(`步骤 ${stepId} 需要 url 或 path`);
-    }
-    if (action === 'click_link' && !asString(step.text)) {
-      errors.push(`步骤 ${stepId} 需要 text`);
-    }
-    if (action === 'click' && !asString(step.selector)) {
-      errors.push(`步骤 ${stepId} 需要 selector`);
-    }
-    if (action === 'select' || action === 'choose') {
-      if (!asString(step.selector)) {
-        errors.push(`步骤 ${stepId} 需要 selector`);
-      }
-      const values = step.values;
-      if (values !== undefined) {
-        if (!Array.isArray(values) || values.length === 0 || values.some((item) => !asString(item))) {
-          errors.push(`步骤 ${stepId} 的 values 必须是非空的字符串数组`);
-        }
-        if (asString(step.text) || asString(step.value)) {
-          errors.push(`步骤 ${stepId} 不能同时声明 values 与 text/value`);
-        }
-      } else if (!asString(step.text) && !asString(step.value)) {
-        errors.push(`步骤 ${stepId} 需要 text、value 或 values（下拉选项）`);
-      }
-    }
-    if (action === 'fill') {
-      const valueRef = asString(step.value_ref);
-      if (!asString(step.selector)) {
-        errors.push(`步骤 ${stepId} 需要 selector`);
-      }
-      if (valueRef !== undefined) {
-        if (!isSecretRef(valueRef)) {
-          errors.push(
-            `步骤 ${stepId} 的 value_ref 必须是凭据引用（env:变量名 或 file:路径#键），不能写明文`,
-          );
-        }
-        if (typeof step.value === 'string') {
-          errors.push(`步骤 ${stepId} 不能同时声明 value 与 value_ref`);
-        }
-      } else if (typeof step.value !== 'string') {
-        errors.push(`步骤 ${stepId} 需要字符串 value 或 value_ref`);
-      }
-    }
-    if (action === 'hover' && !asString(step.selector)) {
-      errors.push(`步骤 ${stepId} 需要 selector`);
-    }
-    if (action === 'press') {
-      const key = asString(step.key);
-      if (!key) {
-        errors.push(`步骤 ${stepId} 需要 key（Enter / Escape / Tab）`);
-      } else if (!['Enter', 'Escape', 'Tab'].includes(key) && !/^[A-Za-z0-9]$/.test(key)) {
-        errors.push(`步骤 ${stepId} 的 key 只支持 Enter、Escape、Tab 或单个可打印字符，当前为 ${key}`);
-      }
-    }
-    if (action === 'expect_value') {
-      if (!asString(step.selector)) {
-        errors.push(`步骤 ${stepId} 需要 selector`);
-      }
-      if (!asString(step.contains) && step.equals === undefined && !asString(step.regex)) {
-        errors.push(`步骤 ${stepId} 需要 contains、equals 或 regex 之一`);
-      }
-    }
-    if (action === 'auth_prompt') {
-      for (const field of [
-        'username_selector',
-        'password_selector',
-        'submit_selector',
-        'username_ref',
-        'password_ref',
-      ]) {
-        if (!asString(step[field])) {
-          errors.push(`步骤 ${stepId} 需要 ${field}`);
-        }
-      }
-      for (const field of ['username_ref', 'password_ref']) {
-        const ref = asString(step[field]);
-        if (ref && !isSecretRef(ref)) {
-          errors.push(`步骤 ${stepId} 的 ${field} 必须是凭据引用（env:… 或 file:…），不能写明文`);
-        }
-      }
-      const expectOutcome = asString(step.expect_outcome);
-      if (expectOutcome && !['success', 'failure', 'either'].includes(expectOutcome)) {
-        errors.push(`步骤 ${stepId} 的 expect_outcome 只支持 success、failure、either`);
-      }
-    }
-    if (['expect_visible', 'expect_text', 'expect_count'].includes(action) && !asString(step.selector)) {
-      errors.push(`步骤 ${stepId} 需要 selector`);
-    }
-    if (action === 'expect_text' && !asString(step.contains) && step.equals === undefined && !asString(step.regex)) {
-      errors.push(`步骤 ${stepId} 需要 contains、equals 或 regex 之一`);
-    }
-    if (action === 'expect_count') {
-      const equals = asNumberValue(step.equals);
-      const min = asNumberValue(step.min);
-      const max = asNumberValue(step.max);
-      if (equals === undefined && min === undefined && max === undefined) {
-        errors.push(`步骤 ${stepId} 需要 equals、min 或 max 之一`);
-      }
-    }
-    if (action === 'expect_url' && !asString(step.contains) && !asString(step.equals)) {
-      errors.push(`步骤 ${stepId} 需要 contains 或 equals`);
-    }
-    if (step.option_timeout_ms !== undefined) {
-      const optionTimeout = asNumberValue(step.option_timeout_ms);
-      if (optionTimeout === undefined || optionTimeout < 1) {
-        errors.push(`步骤 ${stepId} 的 option_timeout_ms 必须是不小于 1 的数字（毫秒）`);
-      }
-    }
-    if (step.timeout_ms !== undefined) {
-      const timeout = asNumberValue(step.timeout_ms);
-      if (timeout === undefined || timeout < 0) {
-        errors.push(`步骤 ${stepId} 的 timeout_ms 必须是不小于 0 的数字`);
-      }
-    }
-    if (step.poll_interval !== undefined) {
-      const interval = asNumberValue(step.poll_interval);
-      if (interval === undefined || interval < 1) {
-        errors.push(`步骤 ${stepId} 的 poll_interval 必须是不小于 1 的数字（毫秒）`);
-      }
-    }
-    if (action === 'http_get' && !asString(step.url) && !asString(step.path)) {
-      errors.push(`步骤 ${stepId} 需要 url 或 path`);
-    }
-    if (action === 'download') {
-      const hasTrigger = Boolean(asString(step.selector));
-      const hasUrl = Boolean(asString(step.url) ?? asString(step.path));
-      if (hasTrigger === hasUrl) {
-        errors.push(`步骤 ${stepId} 需要 selector（点击下载）或 url/path（直接拉取）二选一`);
-      }
-      const maxBytes = asNumberValue(step.max_bytes);
-      if (step.max_bytes !== undefined && (maxBytes === undefined || maxBytes < 1)) {
-        errors.push(`步骤 ${stepId} 的 max_bytes 必须是不小于 1 的数字`);
-      }
-    }
-    if (action === 'expect_file' || action === 'expect_document') {
-      if (!asString(step.file_from) && !asString(step.path)) {
-        errors.push(`步骤 ${stepId} 需要 file_from（下载步骤 id）或 path`);
-      }
-      const sha = asString(step.sha256);
-      if (sha && !/^[a-f0-9]{64}$/i.test(sha)) {
-        errors.push(`步骤 ${stepId} 的 sha256 必须是 64 位十六进制`);
-      }
-    }
-    if (action === 'expect_document') {
-      const format = asString(step.format);
-      if (format && !['auto', 'csv', 'json', 'text', 'txt', 'docx'].includes(format)) {
-        errors.push(`步骤 ${stepId} 的 format 只支持 auto、csv、json、text、docx`);
-      }
-      const hasCondition =
-        (Array.isArray(step.contains) && step.contains.length > 0) ||
-        (Array.isArray(step.not_contains) && step.not_contains.length > 0) ||
-        Boolean(asString(step.json_path)) ||
-        Boolean(asString(step.table_selector));
-      if (!hasCondition) {
-        errors.push(
-          `步骤 ${stepId} 需要 contains、not_contains、json_path 或 table_selector 之一`,
-        );
-      }
-      if (step.has_header !== undefined && typeof step.has_header !== 'boolean') {
-        errors.push(`步骤 ${stepId} 的 has_header 必须是布尔值`);
-      }
-      for (const field of ['contains', 'not_contains']) {
-        const value = step[field];
-        if (value !== undefined) {
-          if (!Array.isArray(value) || value.some((item) => !asString(item))) {
-            errors.push(`步骤 ${stepId} 的 ${field} 必须是字符串数组`);
-          }
-        }
-      }
-    }
-    if (action === 'screenshot') {
-      const mode = asString(step.mode);
-      if (mode && !['viewport', 'full', 'element'].includes(mode)) {
-        errors.push(`步骤 ${stepId} 的 mode 只支持 viewport、full、element`);
-      }
-      if (mode === 'element' && !asString(step.selector)) {
-        errors.push(`步骤 ${stepId} 使用 element 截图时必须声明 selector`);
-      }
-    }
-    if (action === 'assert_data_distinct') {
-      if (!asString(step.selector)) {
-        errors.push(`步骤 ${stepId} 需要 selector`);
-      }
-      const minDistinct = asNumberValue(step.min_distinct);
-      if (minDistinct === undefined || minDistinct < 2) {
-        errors.push(`步骤 ${stepId} 的 min_distinct 必须是不小于 2 的整数`);
-      }
-      if (step.data_gate !== undefined) {
-        const gate = asString(step.data_gate);
-        if (
-          !gate ||
-          !['not_backfilled', 'not_distinct', 'missing_tier', 'missing_threshold'].includes(gate)
-        ) {
-          errors.push(
-            `步骤 ${stepId} 的 data_gate 只支持 not_backfilled、not_distinct、missing_tier、missing_threshold`,
-          );
-        } else {
-          step.data_gate = gate as CaseStep['data_gate'];
-        }
-      }
-      if (step.tiers !== undefined) {
-        const tiers = step.tiers;
-        if (!Array.isArray(tiers) || tiers.length === 0 || tiers.some((item) => !asString(item))) {
-          errors.push(`步骤 ${stepId} 的 tiers 必须是非空字符串数组`);
-        }
-        if (step.data_gate !== 'missing_tier') {
-          errors.push(`步骤 ${stepId} 的 tiers 只能与 data_gate: missing_tier 同时使用`);
-        }
-      }
-      if (step.data_gate === 'missing_tier' && step.tiers === undefined) {
-        errors.push(`步骤 ${stepId} 使用 data_gate: missing_tier 时必须声明 tiers`);
-      }
-    }
-    if (action === 'wait_for_response' || action === 'expect_response') {
-      const hasMatcher =
-        asString(step.interface) ||
-        asString(step.url_contains) ||
-        asString(step.url_equals) ||
-        asString(step.url_regex);
-      if (!hasMatcher) {
-        errors.push(
-          `步骤 ${stepId} 需要 interface、url_contains、url_equals 或 url_regex 之一`,
-        );
-      }
-      if (asString(step.url_regex)) {
-        try {
-          new RegExp(String(step.url_regex));
-        } catch (error) {
-          errors.push(`步骤 ${stepId} 的 url_regex 不合法：${(error as Error).message}`);
-        }
-      }
-      if (step.expect !== undefined && parseHttpExpectation(step.expect) === undefined) {
-        errors.push(`步骤 ${stepId} 的 expect 必须是对象`);
-      }
+    for (const issue of validateStepRequiredFields(stepRecord, action, stepId)) {
+      errors.push(issue.message);
     }
     const covers = parseIdList(stepRecord.covers, 'covers', errors, `步骤 ${stepId}`);
     if (covers && covers.length > 0) {
@@ -1404,6 +1391,15 @@ export function parseCaseDefinition(raw: unknown): CaseValidation {
       ...(requires && requires.length > 0 ? { requires } : {}),
       ...(requirementIds && requirementIds.length > 0 ? { requirement_ids: requirementIds } : {}),
       ...(knowledgeRefs && knowledgeRefs.length > 0 ? { knowledge_refs: knowledgeRefs } : {}),
+      ...(planId ? { plan_id: planId } : {}),
+      ...(testPointIds !== undefined ? { test_point_ids: testPointIds } : {}),
+      ...(riskRefs !== undefined ? { risk_refs: riskRefs } : {}),
+      ...(caseSource ? { source: caseSource } : {}),
+      ...(preconditions !== undefined ? { preconditions } : {}),
+      ...(capabilityClaims !== undefined ? { capability_claims: capabilityClaims } : {}),
+      ...(evidencePlan !== undefined ? { evidence_plan: evidencePlan } : {}),
+      ...(cleanup !== undefined ? { cleanup } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
       ...(expectedItems && expectedItems.length > 0 ? { expected_items: expectedItems } : {}),
       ...(dataPreconditions && dataPreconditions.length > 0
         ? { data_preconditions: dataPreconditions }

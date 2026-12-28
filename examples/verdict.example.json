@@ -1,0 +1,59 @@
+{
+  "schema": "aitest/verdict@1",
+  "verdict_id": "vrd-1a2b3c4d",
+  "task_id": "task-20261225-1a2b3c4d",
+  "case_id": "tc-auth-guard-001",
+  "run_id": "20261225-054600-1a2b3c4d",
+  "decided_at": "2026-12-25T05:46:30.000Z",
+  "decided_by": "deterministic_judge",
+  "status": "blocked",
+  "reason_code": "blocked_environment",
+  "expected_items": [
+    {
+      "expected_item_id": "ei-1",
+      "status": "verified",
+      "criterion": "machine",
+      "step_ids": ["check-url"],
+      "assertions": [
+        { "kind": "url_contains", "expected": "/login", "actual": "http://127.0.0.1:4173/login", "passed": true }
+      ],
+      "evidence_refs": [
+        "tasks/task-20261225-1a2b3c4d/runs/20261225-054600-1a2b3c4d/result.json",
+        "tasks/task-20261225-1a2b3c4d/runs/20261225-054600-1a2b3c4d/screenshots/step-check-url.png"
+      ]
+    },
+    {
+      "expected_item_id": "ei-2",
+      "status": "unverified",
+      "criterion": "machine",
+      "step_ids": ["check-list-hidden"],
+      "assertions": [],
+      "evidence_refs": [],
+      "reason": "步骤 check-list-hidden 被环境错误阻塞，未取得 DOM 读数（ev-2 缺失）"
+    }
+  ],
+  "evidence_gate": {
+    "formula_version": "evidence_gate@1",
+    "required": 3,
+    "present": 2,
+    "completeness": 0.6667,
+    "passed": false,
+    "gaps": ["missing:ev-2:dom"]
+  },
+  "summary": { "total": 2, "verified": 1, "failed": 0, "unverified": 1 },
+  "attribution": {
+    "attribution_id": "att-1a2b3c4d",
+    "case_id": "tc-auth-guard-001",
+    "category": "environment",
+    "hypothesis": "页面加载超时导致步骤 check-list-hidden 被环境阻塞，非产品缺陷",
+    "evidence_refs": [
+      "tasks/task-20261225-1a2b3c4d/runs/20261225-054600-1a2b3c4d/audit.jsonl",
+      "tasks/task-20261225-1a2b3c4d/runs/20261225-054600-1a2b3c4d/result.json"
+    ],
+    "confidence": "medium",
+    "supporting_expected_item_ids": ["ei-2"],
+    "suggested_next_action": "检查本地环境可达性与页面就绪超时配置后重跑该用例"
+  },
+  "triage_source": "brain",
+  "warnings": ["RunResult.status=blocked，环境阻塞导致证据不完整；不得判定为 pass"]
+}

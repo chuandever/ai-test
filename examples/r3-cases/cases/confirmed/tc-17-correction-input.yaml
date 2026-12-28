@@ -1,7 +1,7 @@
 schema: aitest/case@1
 id: r3-tc-17-correction-input
 title: tc-17 寿命修正输入框：默认 0、箭头、手动输入、0/100 边界、失焦钳制
-description: 依据 T-R3-17；边界一律用点击后取值不变证明，不用 disabled 样式代替。
+description: 边界一律用点击后取值不变证明，不用 disabled 样式代替。
 read_only: true
 expected_items:
   - id: e-default-zero

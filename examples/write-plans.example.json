@@ -1,0 +1,31 @@
+{
+  "schema": "aitest/write-plans@1",
+  "task_id": "task-20261226-5e6f7a8b",
+  "plans": [
+    {
+      "case_id": "tc-article-crud-write",
+      "path": "tasks/task-20261226-5e6f7a8b/write-plans/tc-article-crud-write.yaml",
+      "sha256": "4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c",
+      "compiled_at": "2026-12-26T10:00:00.000Z",
+      "capability_ids": ["article.create", "article.get", "article.list", "article.update"],
+      "capability_hashes": [
+        {
+          "capability_id": "article.create",
+          "sha256": "1a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30313233343536373839"
+        },
+        {
+          "capability_id": "article.get",
+          "sha256": "5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d"
+        },
+        {
+          "capability_id": "article.list",
+          "sha256": "6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e"
+        },
+        {
+          "capability_id": "article.update",
+          "sha256": "2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041424344454647484950"
+        }
+      ]
+    }
+  ]
+}

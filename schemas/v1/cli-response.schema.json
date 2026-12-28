@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/cli-response.schema.json",
+  "title": "aitest CLI JSON response v1",
+  "type": "object",
+  "required": ["schema", "status", "command"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "aitest/cli-response@1" },
+    "status": { "enum": ["ok", "error"] },
+    "command": { "type": "string" },
+    "data": {},
+    "error": {
+      "type": "object",
+      "required": ["code", "message", "retryable"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "USAGE", "NOT_FOUND", "CONFIG", "CONFIG_MISSING_INPUT", "BLOCKED",
+            "IRREVERSIBLE_DENIED", "DATA_MISSING_ACCOUNT", "OUT_OF_PHASE_WRITE",
+            "FAILED", "ENV", "INPUT_INVALID", "BRAIN_REQUEST_INVALID",
+            "BRAIN_UNAVAILABLE", "BRAIN_AUTH_FAILED", "BRAIN_TIMEOUT",
+            "BRAIN_RATE_LIMITED", "BRAIN_SCHEMA_INVALID", "BRAIN_SEMANTIC_INVALID",
+            "BRAIN_REFUSED", "BRAIN_BUDGET_EXCEEDED", "KNOWLEDGE_STALE", "EVAL_INVALID"
+          ]
+        },
+        "reason_code": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9_]*$" },
+        "message": { "type": "string" },
+        "hint": { "type": ["string", "null"] },
+        "details": { "type": ["object", "null"] },
+        "retryable": { "type": "boolean" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "ok" } } },
+      "then": { "required": ["data"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "error" } } },
+      "then": { "required": ["error"] }
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/schemas/v1/write-closure.schema.json",
+  "title": "aitest write closure v1",
+  "type": "object",
+  "required": ["schema", "task_id", "generated_at", "cases", "cleanup", "readback", "residue"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "aitest/write-closure@1" },
+    "task_id": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "cases": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/closureCase" }
+    },
+    "cleanup": {
+      "type": "object",
+      "required": ["attempted", "ok", "residue", "pending"],
+      "additionalProperties": false,
+      "properties": {
+        "attempted": { "type": "integer", "minimum": 0 },
+        "ok": { "type": "integer", "minimum": 0 },
+        "residue": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "readback": {
+      "type": "object",
+      "required": ["entries_total", "entries_passed", "post_cleanup_total", "post_cleanup_passed"],
+      "additionalProperties": false,
+      "properties": {
+        "entries_total": { "type": "integer", "minimum": 0 },
+        "entries_passed": { "type": "integer", "minimum": 0 },
+        "post_cleanup_total": { "type": "integer", "minimum": 0 },
+        "post_cleanup_passed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "residue": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/cleanupResidue" }
+    },
+    "cancel": {
+      "type": "object",
+      "required": ["requested_at", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "requested_at": { "type": "string", "format": "date-time" },
+        "mode": { "enum": ["cancel", "resumable"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "resume": {
+      "type": "object",
+      "required": ["resumed_at", "final_state", "completed_before", "remaining_cases"],
+      "additionalProperties": false,
+      "properties": {
+        "resumed_at": { "type": "string", "format": "date-time" },
+        "final_state": { "type": "string" },
+        "completed_before": { "type": "integer", "minimum": 0 },
+        "remaining_cases": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "ledgerTotals": {
+      "type": "object",
+      "required": ["writes", "cleaned", "restored", "applied", "aborted", "residue"],
+      "additionalProperties": false,
+      "properties": {
+        "writes": { "type": "integer", "minimum": 0 },
+        "cleaned": { "type": "integer", "minimum": 0 },
+        "restored": { "type": "integer", "minimum": 0 },
+        "applied": { "type": "integer", "minimum": 0 },
+        "aborted": { "type": "integer", "minimum": 0 },
+        "residue": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cleanupResidue": {
+      "type": "object",
+      "required": ["ledger_id", "case_id", "operation", "reason"],
+      "additionalProperties": true,
+      "properties": {
+        "ledger_id": { "type": "string", "minLength": 1 },
+        "case_id": { "type": "string", "minLength": 1 },
+        "operation": { "type": "string", "minLength": 1 },
+        "target": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "readback": {
+      "type": "object",
+      "required": ["passed"],
+      "additionalProperties": true,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "values": { "type": "object" },
+        "message": { "type": "string" }
+      }
+    },
+    "closureEntry": {
+      "type": "object",
+      "required": ["ledger_id", "operation", "status", "residue", "cleanup"],
+      "additionalProperties": true,
+      "properties": {
+        "ledger_id": { "type": "string", "minLength": 1 },
+        "step_id": { "type": "string" },
+        "operation": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["aborted", "applied", "cleaned", "restored", "residue"] },
+        "residue": { "type": "boolean" },
+        "cleanup": {
+          "type": "object",
+          "required": ["attempted", "ok", "kind"],
+          "additionalProperties": true,
+          "properties": {
+            "attempted": { "type": "boolean" },
+            "ok": { "type": "boolean" },
+            "kind": { "enum": ["cleanup", "restore"] },
+            "method": { "type": "string" },
+            "url": { "type": "string" },
+            "status": { "type": "number" },
+            "readback": { "$ref": "#/$defs/readback" }
+          }
+        }
+      }
+    },
+    "postCleanupReadback": {
+      "type": "object",
+      "required": ["step_id", "result"],
+      "additionalProperties": true,
+      "properties": {
+        "step_id": { "type": "string", "minLength": 1 },
+        "capability": { "type": "string" },
+        "result": { "enum": ["passed", "failed", "blocked"] },
+        "readback": { "type": "object" },
+        "assertions": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "closureCase": {
+      "type": "object",
+      "required": [
+        "case_id", "run_id", "status", "completed", "ledger_totals", "entries",
+        "post_cleanup_readback"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "case_id": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["passed", "failed", "blocked"] },
+        "completed": { "type": "boolean" },
+        "ledger_totals": { "$ref": "#/$defs/ledgerTotals" },
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/closureEntry" }
+        },
+        "post_cleanup_readback": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/postCleanupReadback" }
+        }
+      }
+    }
+  }
+}

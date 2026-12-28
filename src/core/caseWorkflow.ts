@@ -96,6 +96,10 @@ export interface ConfirmCaseInput {
   strict?: boolean;
   /** 显式接受迁移草稿；未提供时拒绝确认带迁移标记的用例。 */
   acceptMigration?: boolean;
+  /** 任务级命名空间：确认记录与确认副本使用 `<namespace>__<case_id>` 文件名，与既有用例确认隔离。 */
+  namespace?: string;
+  /** 确认记录 source_file 的相对基准目录（任务级确认传任务目录）；缺省按项目目录。 */
+  sourceRelativeBase?: string;
 }
 
 export interface ConfirmCaseResult {
@@ -135,6 +139,48 @@ export function validateCaseId(id: string): void {
 
 export function caseRelative(project: LoadedProject, file: string): string {
   return relativePosix(project.dir, path.resolve(file));
+}
+
+function relativeWithin(baseDir: string, file: string): string | undefined {
+  const relative = relativePosix(path.resolve(baseDir), path.resolve(file));
+  if (
+    relative === '' ||
+    relative === '..' ||
+    relative.startsWith('../') ||
+    path.isAbsolute(relative)
+  ) {
+    return undefined;
+  }
+  return relative;
+}
+
+function hasParentTraversal(value: string): boolean {
+  return (
+    value === '..' ||
+    value.startsWith('../') ||
+    value.includes('/../') ||
+    value.endsWith('/..') ||
+    path.isAbsolute(value)
+  );
+}
+
+function sourceFileRelativeTo(
+  project: LoadedProject,
+  file: string,
+  baseDir?: string,
+): string {
+  if (baseDir === undefined) {
+    return caseRelative(project, file);
+  }
+  const fromBase = relativeWithin(baseDir, file);
+  if (fromBase !== undefined) {
+    return fromBase;
+  }
+  const fromProject = relativeWithin(project.dir, file);
+  if (fromProject !== undefined) {
+    return fromProject;
+  }
+  return path.basename(file);
 }
 
 function locationOf(project: LoadedProject, file: string): CaseLocation {
@@ -193,16 +239,36 @@ export function resolveCase(project: LoadedProject, reference: string): Resolved
   };
 }
 
-export function confirmationPath(project: LoadedProject, caseId: string): string {
+const CONFIRMATION_NAMESPACE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function confirmationKey(caseId: string, namespace?: string): string {
   validateCaseId(caseId);
-  return path.join(caseDirs(project).confirmations, `${caseId}.json`);
+  if (namespace === undefined || namespace === '') {
+    return caseId;
+  }
+  if (!CONFIRMATION_NAMESPACE_PATTERN.test(namespace)) {
+    throw usageError(
+      `确认命名空间不合法：${namespace}`,
+      '命名空间只能包含字母、数字、点、下划线和短横线，且以字母或数字开头',
+    );
+  }
+  return `${namespace}__${caseId}`;
+}
+
+export function confirmationPath(
+  project: LoadedProject,
+  caseId: string,
+  namespace?: string,
+): string {
+  return path.join(caseDirs(project).confirmations, `${confirmationKey(caseId, namespace)}.json`);
 }
 
 export function loadConfirmation(
   project: LoadedProject,
   caseId: string,
+  namespace?: string,
 ): CaseConfirmation | undefined {
-  const file = confirmationPath(project, caseId);
+  const file = confirmationPath(project, caseId, namespace);
   const record = readJsonFileOptional<CaseConfirmation>(file);
   if (!record) {
     return undefined;
@@ -382,6 +448,27 @@ export function checkCase(
     });
   }
 
+  // 生成用例的 requirement_ids 可引用输入来源引用（如 req:<material>#<anchor>），由设计期追溯索引校验；
+  // 这类引用不是项目需求条目，确认阶段只给警告，不阻断。
+  const sourceRefId = /^(?:req|doc|ui|ui_design|code|runtime|legacy_case|note|requirement):[^\s]+$/;
+  const generatedCase = definition.source?.kind === 'generated';
+  const reportMissingRequirement = (id: string, stepId?: string): void => {
+    if (generatedCase && sourceRefId.test(id)) {
+      warnings.push({
+        level: 'warning',
+        code: 'REQUIREMENT_SOURCE_REF',
+        message: `生成用例引用输入来源引用（非项目需求条目）：${id}`,
+        ...(stepId ? { step_id: stepId } : {}),
+      });
+      return;
+    }
+    errors.push({
+      level: 'error',
+      code: 'REQUIREMENT_NOT_FOUND',
+      message: stepId ? `步骤存在未知需求：${id}` : `用例引用的需求不存在：${id}`,
+      ...(stepId ? { step_id: stepId } : {}),
+    });
+  };
   for (const id of caseRequirements) {
     let found = false;
     try {
@@ -390,11 +477,7 @@ export function checkCase(
       found = false;
     }
     if (!found) {
-      errors.push({
-        level: 'error',
-        code: 'REQUIREMENT_NOT_FOUND',
-        message: `用例引用的需求不存在：${id}`,
-      });
+      reportMissingRequirement(id);
     }
   }
   const seenKnowledge = new Set<string>();
@@ -424,12 +507,7 @@ export function checkCase(
         found = false;
       }
       if (!found) {
-        errors.push({
-          level: 'error',
-          code: 'REQUIREMENT_NOT_FOUND',
-          message: `步骤存在未知需求：${id}`,
-          step_id: step.id,
-        });
+        reportMissingRequirement(id, step.id);
       }
     }
     for (const id of step.knowledge_refs ?? []) {
@@ -527,9 +605,6 @@ export function checkCase(
       );
       continue;
     }
-    if (capture.response === 'all') {
-      continue;
-    }
     const interfaceId = typeof step.interface === 'string' ? step.interface : undefined;
     if (interfaceId && !capture.interfaces.some((item) => item.id === interfaceId)) {
       gateIssue(
@@ -537,6 +612,9 @@ export function checkCase(
         `步骤 ${step.id} 引用了未声明的捕获接口：${interfaceId}`,
         step.id,
       );
+      continue;
+    }
+    if (capture.response === 'all') {
       continue;
     }
     if (!interfaceId) {
@@ -638,8 +716,12 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
   }
 
   const dirs = caseDirs(project);
-  const confirmedFile = path.join(dirs.confirmed, `${resolved.definition.id}.yaml`);
-  const existing = loadConfirmation(project, resolved.definition.id);
+  const confirmedFile = path.join(
+    dirs.confirmed,
+    `${confirmationKey(resolved.definition.id, input.namespace)}.yaml`,
+  );
+  const sourceFile = sourceFileRelativeTo(project, resolved.file, input.sourceRelativeBase);
+  const existing = loadConfirmation(project, resolved.definition.id, input.namespace);
   const currentHash = sha256File(resolved.file);
   if (
     existing &&
@@ -647,6 +729,20 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
     existing.case_id === resolved.definition.id &&
     exists(confirmedFile)
   ) {
+    if (
+      input.sourceRelativeBase !== undefined &&
+      existing.source_file !== undefined &&
+      hasParentTraversal(existing.source_file)
+    ) {
+      const normalized: CaseConfirmation = { ...existing, source_file: sourceFile };
+      writeJsonFile(confirmationPath(project, resolved.definition.id, input.namespace), normalized);
+      return {
+        confirmation: normalized,
+        file: confirmedFile,
+        relative: caseRelative(project, confirmedFile),
+        already: true,
+      };
+    }
     return {
       confirmation: existing,
       file: confirmedFile,
@@ -684,10 +780,10 @@ export function confirmCase(input: ConfirmCaseInput): ConfirmCaseResult {
         }
       : {}),
     ...(path.resolve(resolved.file) !== path.resolve(confirmedFile)
-      ? { source_file: resolved.relative }
+      ? { source_file: sourceFile }
       : {}),
   };
-  writeJsonFile(confirmationPath(project, resolved.definition.id), confirmation);
+  writeJsonFile(confirmationPath(project, resolved.definition.id, input.namespace), confirmation);
   return {
     confirmation,
     file: confirmedFile,
@@ -862,14 +958,61 @@ function listCaseFiles(dir: string): string[] {
     .map((name) => path.join(dir, name));
 }
 
+const TASK_LOCATION_DIR = '.locations';
+
+function registeredTaskIds(project: LoadedProject): string[] {
+  const tasksDir = path.join(project.dir, 'tasks');
+  if (!isDirectory(tasksDir)) {
+    return [];
+  }
+  const ids = new Set<string>();
+  for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name !== TASK_LOCATION_DIR) {
+      ids.add(entry.name);
+    }
+  }
+  const locationDir = path.join(tasksDir, TASK_LOCATION_DIR);
+  if (isDirectory(locationDir)) {
+    for (const name of fs.readdirSync(locationDir)) {
+      if (name.endsWith('.json')) {
+        ids.add(name.slice(0, -'.json'.length));
+      }
+    }
+  }
+  return [...ids];
+}
+
+function isTaskNamespaceCopy(
+  project: LoadedProject,
+  file: string,
+  taskIds: readonly string[],
+): boolean {
+  const stem = path.basename(file).replace(/\.ya?ml$/i, '');
+  if (!stem.includes('__')) {
+    return false;
+  }
+  const relative = caseRelative(project, file);
+  const record = readJsonFileOptional<CaseConfirmation>(
+    path.join(caseDirs(project).confirmations, `${stem}.json`),
+  );
+  if (record && record.case_file === relative) {
+    return record.case_id !== stem;
+  }
+  return taskIds.some((taskId) => stem.startsWith(`${taskId}__`));
+}
+
 export function listCases(project: LoadedProject): CaseListEntry[] {
   const dirs = caseDirs(project);
   const entries: CaseListEntry[] = [];
+  const taskIds = registeredTaskIds(project);
   for (const [dir, location] of [
     [dirs.draft, 'draft'],
     [dirs.confirmed, 'confirmed'],
   ] as Array<[string, CaseLocation]>) {
     for (const file of listCaseFiles(dir)) {
+      if (location === 'confirmed' && isTaskNamespaceCopy(project, file, taskIds)) {
+        continue;
+      }
       let definition: CaseDefinition;
       try {
         const parsed = parseCaseDefinition(YAML.parse(readTextFile(file)));

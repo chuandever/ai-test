@@ -1,0 +1,74 @@
+{
+  "schema": "aitest/cleanup-ledger@1",
+  "entries": [
+    {
+      "ledger_id": "wl-1a2b3c4d",
+      "case_id": "tc-article-crud-write",
+      "step_id": "s1",
+      "operation": "article.create",
+      "scope": "sandbox.articles",
+      "target": "http://127.0.0.1:3000/api/articles",
+      "before": null,
+      "after": { "slug": "e2e-demo-1", "title": "e2e-demo-1" },
+      "readback": {
+        "passed": true,
+        "values": { "request": { "status": 201 }, "slug_exists": true }
+      },
+      "cleanup": {
+        "attempted": true,
+        "ok": true,
+        "kind": "cleanup",
+        "method": "DELETE",
+        "url": "http://127.0.0.1:3000/api/articles/e2e-demo-1",
+        "status": 204,
+        "readback": {
+          "passed": true,
+          "values": { "request": { "status": 404 } }
+        }
+      },
+      "cleanup_required": true,
+      "status": "cleaned",
+      "residue": false,
+      "at": "2026-12-26T10:00:05.000Z"
+    },
+    {
+      "ledger_id": "wl-5e6f7a8b",
+      "case_id": "tc-article-crud-write",
+      "step_id": "s3",
+      "operation": "article.update",
+      "scope": "sandbox.articles",
+      "target": "http://127.0.0.1:3000/api/articles/e2e-demo-1",
+      "before": { "title": "e2e-demo-1" },
+      "after": { "title": "e2e-updated-demo-1" },
+      "readback": {
+        "passed": true,
+        "values": { "request": { "status": 200 }, "title": "e2e-updated-demo-1" }
+      },
+      "cleanup": {
+        "attempted": true,
+        "ok": true,
+        "kind": "restore",
+        "method": "PUT",
+        "url": "http://127.0.0.1:3000/api/articles/e2e-demo-1",
+        "status": 200,
+        "readback": {
+          "passed": true,
+          "values": { "request": { "status": 200 }, "title": "e2e-demo-1" }
+        }
+      },
+      "cleanup_required": true,
+      "status": "restored",
+      "residue": false,
+      "at": "2026-12-26T10:00:08.000Z"
+    }
+  ],
+  "residue": [],
+  "totals": {
+    "writes": 2,
+    "cleaned": 1,
+    "restored": 1,
+    "applied": 2,
+    "aborted": 0,
+    "residue": 0
+  }
+}

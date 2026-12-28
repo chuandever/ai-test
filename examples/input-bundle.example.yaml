@@ -1,0 +1,95 @@
+schema: aitest/input-bundle@1
+bundle_id: bundle-1a2b3c4d
+created_at: '2026-12-25T05:45:25.123Z'
+project:
+  name: demo-content
+  description: 示例内容系统
+  language: zh-CN
+  version_ref: commit:abc1234
+task:
+  goal: 验证注册、登录、文章创建与编辑的只读闭环
+  scope:
+    in_scope:
+      - 注册与登录
+      - 文章创建与列表/详情展示
+    out_of_scope:
+      - 评论
+      - 收藏
+  acceptance_criteria:
+    - id: AC-1
+      text: 已注册用户可登录并进入应用主页
+      source_ref: req:REQ-001#L1-L4
+    - id: AC-2
+      text: 登录用户可创建文章并在列表与详情中看到该文章
+      source_ref: req:REQ-001#L5-L12
+  autonomy_level: L1
+  execution_mode: readonly
+  delivery:
+    formats: [json, markdown]
+    language: zh-CN
+    include_evidence: true
+target:
+  environments:
+    - id: local
+      base_url: http://127.0.0.1:4173
+      allowed_hosts: [127.0.0.1]
+      auth:
+        enabled: true
+        login_path: /login
+        success_url_contains: /app
+        credential_refs:
+          username: env:AITEST_USER
+          password: env:AITEST_PASSWORD
+      reset:
+        mode: script
+        ref: scripts/reset-data.sh
+  entry_points:
+    - url: http://127.0.0.1:4173/login
+materials:
+  - material_id: mat-001
+    kind: requirement
+    adapter: text-markdown
+    source:
+      kind: file
+      locator: requirements/REQ-001.md
+      sha256: 5f0a4d3c2b1e9a8f7c6d5e4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f
+    title: 文章功能需求摘录
+    content_ref: inputs/bundle-1a2b3c4d/materials/mat-001.md
+    extracted:
+      status: ok
+      summary: 注册登录与文章创建/列表/详情需求
+    trust: untrusted
+    captured_at: '2026-12-25T05:45:25.123Z'
+execution:
+  write_policy:
+    status: denied
+    allowed_ops: []
+    allowed_environments: [local]
+    allowed_scopes: []
+    max_writes_per_run: 0
+    rollback: auto
+    forbidden_ops: ['*']
+    allow_irreversible: false
+  capabilities_available:
+    - cell_series_read
+    - icon_segment_read
+  existing_case_refs: []
+gaps:
+  - gap_id: gap-001
+    code: missing_ui_design
+    severity: degrading
+    area: design
+    message: 未提供 UI 设计稿，页面信息以运行时观察为准
+    impact: 视觉回归无法覆盖，视觉判断置信度降低
+assumptions:
+  - assumption_id: as-001
+    statement: 默认只有普通用户角色，无后台管理入口
+    source_refs: [req:REQ-001#L1]
+    confidence: medium
+    status: accepted
+provenance:
+  built_by: aitest
+  tool_version: 1.0.0
+  source_hashes:
+    - ref: requirements/REQ-001.md
+      sha256: 5f0a4d3c2b1e9a8f7c6d5e4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f

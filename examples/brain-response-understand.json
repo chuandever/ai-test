@@ -1,0 +1,194 @@
+{
+  "schema": "aitest/brain-response@1",
+  "request_id": "br-20261225-a1b2c3d4",
+  "task": "understand",
+  "status": "ok",
+  "output": {
+    "system_model": {
+      "schema": "aitest/system-model@1",
+      "model_id": "model-1a2b3c4d",
+      "built_at": "2026-12-25T05:45:40.000Z",
+      "language": "zh-CN",
+      "system_name": "示例内容系统",
+      "version_ref": "commit:abc1234",
+      "roles": [
+        {
+          "role_id": "role-guest",
+          "name": "访客",
+          "permission_ids": [],
+          "entry_ids": [
+            "entry-login"
+          ],
+          "source_refs": [
+            "src-req-1"
+          ]
+        }
+      ],
+      "entries": [
+        {
+          "entry_id": "entry-login",
+          "role_id": "role-guest",
+          "url": "http://127.0.0.1:4173/login",
+          "auth_required": false,
+          "source_refs": [
+            "src-page-1"
+          ]
+        }
+      ],
+      "pages": [
+        {
+          "page_id": "pg-login-a1b2c3d4",
+          "title": "登录",
+          "url_pattern": "/login",
+          "url_examples": [
+            "http://127.0.0.1:4173/login"
+          ],
+          "route_kind": "form",
+          "menu_path": [],
+          "breadcrumbs": [],
+          "headings": [
+            "登录"
+          ],
+          "identity_card": {
+            "page_id": "pg-login-a1b2c3d4",
+            "url_pattern": "/login",
+            "title": "登录",
+            "breadcrumb_signature": "",
+            "menu_path_signature": "",
+            "key_selectors": [
+              {
+                "selector": "#username",
+                "role": "field"
+              },
+              {
+                "selector": "#password",
+                "role": "field"
+              }
+            ],
+            "field_signature_hash": "e3b0c44298fc",
+            "disambiguator": "唯一登录页",
+            "state": "unknown"
+          },
+          "nav_node_ids": [],
+          "field_ids": [
+            "fld-username",
+            "fld-password"
+          ],
+          "interface_ids": [],
+          "rule_ids": [
+            "rule-login-required"
+          ],
+          "capabilities": {
+            "can_read": true,
+            "can_write": false,
+            "write_ops": []
+          },
+          "status": "observed",
+          "confidence": "high",
+          "source_refs": [
+            "src-req-1",
+            "src-page-1"
+          ]
+        }
+      ],
+      "nav_graph": {
+        "nodes": [],
+        "edges": [],
+        "recipe_ids": []
+      },
+      "fields": [
+        {
+          "field_id": "fld-username",
+          "page_id": "pg-login-a1b2c3d4",
+          "label": "用户名",
+          "selector": "#username",
+          "role": "field",
+          "control": "input",
+          "data_type": "string",
+          "required": true,
+          "constraints": [],
+          "sensitive": false,
+          "source_refs": [
+            "src-page-1"
+          ]
+        },
+        {
+          "field_id": "fld-password",
+          "page_id": "pg-login-a1b2c3d4",
+          "label": "密码",
+          "selector": "#password",
+          "role": "field",
+          "control": "input",
+          "data_type": "string",
+          "required": true,
+          "constraints": [],
+          "sensitive": true,
+          "source_refs": [
+            "src-page-1"
+          ]
+        }
+      ],
+      "interfaces": [],
+      "permissions": [],
+      "states": [],
+      "rules": [
+        {
+          "rule_id": "rule-login-required",
+          "statement": "登录页用户名与密码为必填项",
+          "type": "validation",
+          "scope": {
+            "page_id": "pg-login-a1b2c3d4"
+          },
+          "testable": true,
+          "expected_observable": "dom",
+          "source_refs": [
+            "src-req-1"
+          ],
+          "confidence": "high",
+          "status": "observed"
+        }
+      ],
+      "risks": [],
+      "conflicts": [],
+      "unknowns": [],
+      "gaps": [],
+      "sources": [
+        {
+          "ref_id": "src-req-1",
+          "kind": "requirement",
+          "locator": "req:REQ-001#L1-L12",
+          "trust": "untrusted"
+        },
+        {
+          "ref_id": "src-page-1",
+          "kind": "runtime",
+          "locator": "page:http://127.0.0.1:4173/login",
+          "trust": "verified"
+        }
+      ],
+      "coverage": {
+        "material_ids_used": [
+          "mat-001"
+        ],
+        "material_ids_unmodeled": []
+      }
+    },
+    "gaps": [],
+    "questions": [],
+    "navigation_recipes": []
+  },
+  "warnings": [],
+  "usage": {
+    "input_tokens": 1200,
+    "output_tokens": 850,
+    "total_tokens": 2050,
+    "latency_ms": 3200,
+    "model": "deepseek-v4.1-flash-1214",
+    "prompt_version": "brain.v1",
+    "backend": "multica-agent"
+  },
+  "echo": {
+    "schema_id": "aitest/brain-response@1#understand",
+    "context_hash": "sha256:9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b"
+  }
+}
